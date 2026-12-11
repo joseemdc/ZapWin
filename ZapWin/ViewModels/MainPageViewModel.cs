@@ -1,0 +1,5188 @@
+using System.Collections.Concurrent;
+using System.Collections.ObjectModel;
+using System.Diagnostics;
+using System.Text;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.Storage;
+using Windows.System;
+using Windows.UI;
+using ZapWin.Models;
+using ZapWin.Services;
+
+namespace ZapWin.ViewModels;
+
+public enum NavSection
+{
+    Chats,
+    Unread,
+    Archived,
+    Calls,
+    Statuses,
+    Starred,
+    Communities,
+    Link,
+    Settings,
+    Wallpaper
+}
+
+public sealed partial class MainPageViewModel : ObservableObject, IDisposable
+{
+    private static readonly HashSet<string> ImageExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"
+    };
+
+    private readonly CoreBridgeService _core = new();
+    private readonly NotificationService _notifications = new();
+    private readonly AudioPlayerService _audio = new();
+    private readonly VoiceRecorderService _recorder = new();
+    private readonly VideoCallService _videoCall = new();
+    private readonly GifSearchService _gifs = new();
+    private readonly TrayAndBadgeService _tray = new();
+    private readonly AccountAndSettingsService _settings = new();
+    private readonly Dictionary<string, List<MessageDto>> _demoMessages = [];
+    private readonly Dictionary<string, List<MessageDto>> _demoChannelMessages = [];
+    private readonly Dictionary<string, DateTimeOffset> _typingExpiry = [];
+    private readonly Dictionary<string, string> _chatDrafts = [];
+    private readonly Dictionary<string, string> _avatarCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (IncomingNotificationPayload Payload, DateTimeOffset CreatedAt)> _pendingNotificationToasts = new(StringComparer.Ordinal);
+    private readonly RichPreviewService _richPreview = new();
+    private string? _pendingAutoPlayMessageId;
+    private string? _pendingOpenDocumentId;
+    private List<StickerDto> _rawSyncedStickers = [];
+    private TaskCompletionSource<List<MessageReceiptDto>>? _pendingReceiptsTcs;
+    private string? _pendingReceiptsMsgId;
+    private readonly List<CallEntryDto> _demoCalls = [];
+    private readonly List<ChatItem> _allChats = [];
+    private readonly ConcurrentQueue<CoreEventEnvelope> _eventQueue = new();
+    private int _eventDrainScheduled;
+    private bool _deferChatListRefresh;
+    private bool _chatListRefreshDirty;
+    private CancellationTokenSource? _chatSwitchCts;
+    private Microsoft.UI.Dispatching.DispatcherQueue? _dispatcher;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _callTimer;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _typingTimer;
+    private DateTimeOffset? _callConnectedAt;
+    private DateTimeOffset _lastOutgoingTypingSent = DateTimeOffset.MinValue;
+    private string? _lastOutgoingTypingChatId;
+    private string? _lastDraftChatId;
+    private int? _activeVideoPort;
+    private bool _isRefreshingChats;
+    private bool _isRestoringDraft;
+    private bool _isSyncingDisappearing;
+    private bool _isSyncingStartup;
+    private bool _settingsLoaded;
+    private bool _isEffectiveDarkTheme;
+    private bool _disposed;
+
+    public event Action<bool>? ScrollToBottomRequested;
+    public event Action<MessageItem>? ScrollToMessageRequested;
+    public event Action<ElementTheme>? ThemeChangeRequested;
+    public event Action? BringWindowToFrontRequested;
+    public event Action? ExitApplicationRequested;
+    public event Action<string?>? LightboxVideoSourceChanged;
+    public event Action<int, int, byte[]>? LocalVideoFrameReady;
+    public event Action<int, int, byte[]>? RemoteVideoFrameReady;
+
+    public ObservableCollection<ChatItem> FilteredChats { get; } = [];
+    public ObservableCollection<MessageItem> Messages { get; } = [];
+    public ObservableCollection<SearchResultItem> MessageSearchResults { get; } = [];
+    public ObservableCollection<AccountProfile> Accounts { get; } = [];
+    public ObservableCollection<CallEntryItem> CallHistory { get; } = [];
+    public ObservableCollection<MessageItem> StarredMessages { get; } = [];
+    public ObservableCollection<CommunityItem> Communities { get; } = [];
+    public ObservableCollection<ChannelItem> Channels { get; } = [];
+    public ObservableCollection<MessageItem> ChannelMessages { get; } = [];
+    public ObservableCollection<MessageItem> SharedMediaItems { get; } = [];
+    public ObservableCollection<StickerPackItem> StickerPack { get; } = [];
+    public ObservableCollection<StickerPackItem> SyncedStickers { get; } = [];
+    public ObservableCollection<EmojiEntry> EmojiEntries { get; } = [];
+    public ObservableCollection<GifPickerItem> GifResults { get; } = [];
+    public ObservableCollection<StatusStoryItem> StatusStories { get; } = [];
+    public ObservableCollection<ContactItem> Contacts { get; } = [];
+    public ObservableCollection<GroupMemberItem> SelectedGroupMembers { get; } = [];
+    public ObservableCollection<GroupMemberItem> MentionSuggestions { get; } = [];
+    public ObservableCollection<WallpaperSwatchItem> WallpaperSwatches { get; } = [];
+
+    private readonly Dictionary<string, string> _pendingMentions = new(StringComparer.OrdinalIgnoreCase);
+    private int _mentionTriggerIndex = -1;
+    private int _mentionQueryLength;
+
+    [ObservableProperty]
+    public partial bool IsMentionPopupOpen { get; set; }
+
+    [ObservableProperty]
+    public partial int SelectedMentionIndex { get; set; } = -1;
+
+    [ObservableProperty]
+    public partial bool IsDemoMode { get; set; }
+
+    [ObservableProperty]
+    public partial ConnectionPhase ConnectionState { get; set; } = ConnectionPhase.Starting;
+
+    [ObservableProperty]
+    public partial string StatusSummary { get; set; } = "Iniciando motor nativo…";
+
+    [ObservableProperty]
+    public partial string TitleBarSubtitle { get; set; } = "Iniciando…";
+
+    [ObservableProperty]
+    public partial string MeDisplayName { get; set; } = "Sin vincular";
+
+    [ObservableProperty]
+    public partial string MeJid { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial ImageSource? MeAvatarImage { get; set; }
+
+    private string _meRawJid = string.Empty;
+
+    public double SavedChatListWidth
+    {
+        get => _settings.Data.ChatListWidth is >= 240 and <= 560 ? _settings.Data.ChatListWidth.Value : 336.0;
+        set
+        {
+            var clamped = Math.Clamp(value, 240.0, 560.0);
+            _settings.Data.ChatListWidth = Math.Round(clamped);
+            _settings.Save();
+        }
+    }
+
+    public static IReadOnlyList<(string Glyph, string Name, string Category)> AllEmojis => FullEmojiCatalog;
+
+    [ObservableProperty]
+    public partial string ActiveAccountLabel { get; set; } = "Principal";
+
+    [ObservableProperty]
+    public partial string ActiveAccountInitials { get; set; } = "PR";
+
+    [ObservableProperty]
+    public partial int SyncProgress { get; set; }
+
+    [ObservableProperty]
+    public partial bool IsSyncing { get; set; }
+
+    [ObservableProperty]
+    public partial BitmapImage? QrImage { get; set; }
+
+    [ObservableProperty]
+    public partial bool IsWaitingForQr { get; set; }
+
+    [ObservableProperty]
+    public partial string PairCode { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial string PhoneNumberInput { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial bool UsePhonePairing { get; set; }
+
+    [ObservableProperty]
+    public partial string ErrorBannerMessage { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial bool HasError { get; set; }
+
+    [ObservableProperty]
+    public partial NavSection ActiveSection { get; set; } = NavSection.Chats;
+
+    [ObservableProperty]
+    public partial int SelectedFilterIndex { get; set; }
+
+    [ObservableProperty]
+    public partial string SearchQuery { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial int TotalUnreadCount { get; set; }
+
+    [ObservableProperty]
+    public partial ChatItem? SelectedChat { get; set; }
+
+    [ObservableProperty]
+    public partial string ComposerText { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial QuotedPreview? ReplyingTo { get; set; }
+
+    [ObservableProperty]
+    public partial MessageItem? EditingMessage { get; set; }
+
+    [ObservableProperty]
+    public partial PendingAttachment? PendingAttachment { get; set; }
+
+    [ObservableProperty]
+    public partial bool? IsSendViewOnceChecked { get; set; } = false;
+
+    [ObservableProperty]
+    public partial bool IsRecordingVoice { get; set; }
+
+    [ObservableProperty]
+    public partial string RecordingDurationText { get; set; } = "0:00";
+
+    [ObservableProperty]
+    public partial bool IsChatSearchOpen { get; set; }
+
+    [ObservableProperty]
+    public partial string ChatSearchQuery { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial bool IsLightboxOpen { get; set; }
+
+    [ObservableProperty]
+    public partial ImageSource? LightboxImage { get; set; }
+
+    [ObservableProperty]
+    public partial string LightboxCaption { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial string? LightboxFilePath { get; set; }
+
+    [ObservableProperty]
+    public partial bool IsLightboxVideo { get; set; }
+
+    // --- Phase 4: Info Drawer, Pagination & VoIP Calls ---
+    [ObservableProperty]
+    public partial bool IsInfoPaneOpen { get; set; }
+
+    [ObservableProperty]
+    public partial bool HasMoreOlderMessages { get; set; }
+
+    [ObservableProperty]
+    public partial bool IsLoadingOlderMessages { get; set; }
+
+    [ObservableProperty]
+    public partial bool ShowScrollToBottomButton { get; set; }
+
+    public string LoadOlderButtonText => IsLoadingOlderMessages
+        ? "Cargando mensajes del teléfono…"
+        : "Cargar mensajes anteriores";
+
+    [ObservableProperty]
+    public partial int SelectedChatDisappearingIndex { get; set; }
+
+    [ObservableProperty]
+    public partial string ActiveCallId { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial string ActiveCallChatId { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial string ActiveCallPeerName { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial string ActiveCallPhase { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial bool ActiveCallIsVideo { get; set; }
+
+    [ObservableProperty]
+    public partial bool IsCallMuted { get; set; }
+
+    [ObservableProperty]
+    public partial bool IsCallCameraEnabled { get; set; } = true;
+
+    [ObservableProperty]
+    public partial bool HasRemoteVideoFrame { get; set; }
+
+    [ObservableProperty]
+    public partial bool HasLocalVideoFrame { get; set; }
+
+    [ObservableProperty]
+    public partial string CameraStatusText { get; set; } = "Tu cámara";
+
+    [ObservableProperty]
+    public partial string EmojiSearchQuery { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial string GifSearchQuery { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial bool IsSearchingGifs { get; set; }
+
+    [ObservableProperty]
+    public partial StatusStoryItem? ActiveStatusStory { get; set; }
+
+    [ObservableProperty]
+    public partial string CallElapsedText { get; set; } = "00:00";
+
+    [ObservableProperty]
+    public partial int CommunitiesSubTabIndex { get; set; }
+
+    [ObservableProperty]
+    public partial ChannelItem? SelectedChannel { get; set; }
+
+    [ObservableProperty]
+    public partial string SelectedGroupDescription { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial bool HasPinConfigured { get; set; }
+
+    [ObservableProperty]
+    public partial bool IsAppLocked { get; set; }
+
+    [ObservableProperty]
+    public partial string LockErrorMessage { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial bool NotificationsEnabled { get; set; } = true;
+
+    [ObservableProperty]
+    public partial int DirectSoundIndex { get; set; }
+
+    [ObservableProperty]
+    public partial int GroupSoundIndex { get; set; } = 1;
+
+    [ObservableProperty]
+    public partial double NotificationVolumePercent { get; set; } = 85;
+
+    [ObservableProperty]
+    public partial string CustomSoundFileName { get; set; } = "Ningún archivo elegido";
+
+    [ObservableProperty]
+    public partial bool HasCustomSoundFile { get; set; }
+
+    public string NotificationVolumeLabel => $"{(int)Math.Round(NotificationVolumePercent)}%";
+
+    [ObservableProperty]
+    public partial bool MinimizeToTrayOnClose { get; set; } = true;
+
+    [ObservableProperty]
+    public partial bool LaunchOnStartup { get; set; }
+
+    [ObservableProperty]
+    public partial string StartupStatusText { get; set; } = "Abre ZapWin automáticamente al iniciar sesión en Windows.";
+
+    [ObservableProperty]
+    public partial int SelectedThemeIndex { get; set; }
+
+    [ObservableProperty]
+    public partial Color ActiveWallpaperColor { get; set; } = WallpaperPalette.LightDefaultColor;
+
+    [ObservableProperty]
+    public partial bool ShowWallpaperDoodles { get; set; } = true;
+
+    [ObservableProperty]
+    public partial string CustomWallpaperPath { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial string WallpaperSummaryText { get; set; } = "Tema · con dibujos";
+
+    public bool HasPairCode => !string.IsNullOrWhiteSpace(PairCode);
+    public bool HasQrImage => QrImage is not null;
+    public bool HasTotalUnread => TotalUnreadCount > 0;
+    public bool HasSelectedChat => SelectedChat is not null;
+    public bool IsReplying => ReplyingTo is not null;
+    public bool IsEditing => EditingMessage is not null;
+    public bool HasPendingAttachment => PendingAttachment is not null;
+    public bool IsSendViewOnceEnabled => IsSendViewOnceChecked == true;
+    public bool ShowAttachmentViewOnceToggle => PendingAttachment is not null && PendingAttachment.SupportsViewOnce;
+    public bool HasLockError => !string.IsNullOrEmpty(LockErrorMessage);
+    public ImageSource? SelectedChatAvatarImage => SelectedChat?.AvatarImage;
+    public ImageSource? PendingAttachmentThumbnail => PendingAttachment?.Thumbnail;
+    public bool HasSearchResults => MessageSearchResults.Count > 0;
+    public bool HasCallHistory => CallHistory.Count > 0;
+    public bool HasStarredMessages => StarredMessages.Count > 0;
+    public bool HasCommunities => Communities.Count > 0;
+    public bool HasChannels => Channels.Count > 0;
+    public bool HasSelectedChannel => SelectedChannel is not null;
+    public bool HasChannelMessages => ChannelMessages.Count > 0;
+    public bool ShowCommunitiesSubTab => CommunitiesSubTabIndex == 0;
+    public bool ShowChannelsSubTab => CommunitiesSubTabIndex == 1;
+    public bool HasSharedMedia => SharedMediaItems.Count > 0;
+    public bool IsLightboxImage => !IsLightboxVideo && LightboxImage is not null;
+    public bool HasIncomingCall => ActiveCallPhase == "incoming";
+    public bool HasActiveCallBanner => ActiveCallPhase is "dialing" or "ringing" or "connecting" or "active" && !ActiveCallIsVideo;
+    public bool ShowVideoCallOverlay => ActiveCallIsVideo && ActiveCallPhase is "dialing" or "ringing" or "connecting" or "active";
+    public bool CanStartVoiceCall => SelectedChat is not null && !SelectedChat.IsGroup && string.IsNullOrEmpty(ActiveCallPhase) && (IsDemoMode || ConnectionState == ConnectionPhase.Connected);
+    public bool ShowSelectedChatBlockButton => SelectedChat is not null && !SelectedChat.IsGroup;
+    public bool ShowSelectedChatGroupInfo => SelectedChat is not null && SelectedChat.IsGroup;
+    public bool HasGroupMembers => SelectedGroupMembers.Count > 0;
+    public bool HasGroupDescription => !string.IsNullOrWhiteSpace(SelectedGroupDescription);
+    public string SelectedChatBlockButtonText => SelectedChat?.BlockButtonText ?? "Bloquear contacto";
+    public string SelectedChatMuteButtonText => SelectedChat?.MuteMenuText ?? "Silenciar chat";
+    public string SelectedChatPinButtonText => SelectedChat?.PinMenuText ?? "Fijar arriba";
+    public string SelectedChatArchiveButtonText => SelectedChat?.ArchiveMenuText ?? "Archivar";
+    public string SelectedChatPhoneOrJid => SelectedChat?.PhoneOrJidLabel ?? string.Empty;
+    public bool HasSelectedChatPhone => SelectedChat is not null && !SelectedChat.IsGroup && !string.IsNullOrWhiteSpace(SelectedChat.PhoneOrJidLabel);
+    public string CallMuteGlyph => IsCallMuted ? "\uE74F" : "\uE720";
+    public string CallMuteLabel => IsCallMuted ? "Activar micro" : "Silenciar";
+    public string CallCameraGlyph => IsCallCameraEnabled ? "\uE714" : "\uE711";
+    public string CallCameraLabel => IsCallCameraEnabled ? "Apagar cámara" : "Encender cámara";
+    public string CallStatusText => ActiveCallPhase switch
+    {
+        "incoming" => ActiveCallIsVideo ? "Videollamada entrante…" : "Llamada de voz entrante…",
+        "dialing" => ActiveCallIsVideo ? "Iniciando videollamada…" : "Llamando…",
+        "ringing" => "Sonando…",
+        "connecting" => ActiveCallIsVideo ? "Conectando vídeo cifrado…" : "Conectando audio cifrado…",
+        "active" => ActiveCallIsVideo ? $"Videollamada · {CallElapsedText}" : $"En llamada · {CallElapsedText}",
+        _ => string.Empty
+    };
+    public bool CanSendMessage =>
+        SelectedChat is not null &&
+        (!string.IsNullOrWhiteSpace(ComposerText) || PendingAttachment is not null) &&
+        (IsDemoMode || ConnectionState == ConnectionPhase.Connected);
+    public bool CanRecordVoice => SelectedChat is not null && !IsRecordingVoice && (IsDemoMode || ConnectionState == ConnectionPhase.Connected);
+    public bool IsLiveConnected => !IsDemoMode && ConnectionState == ConnectionPhase.Connected;
+    public bool ShowCallsView => ActiveSection == NavSection.Calls;
+    public bool ShowStatusesView => ActiveSection == NavSection.Statuses;
+    public bool ShowStarredView => ActiveSection == NavSection.Starred;
+    public bool ShowCommunitiesView => ActiveSection == NavSection.Communities;
+    public bool ShowLinkView => ActiveSection == NavSection.Link || (!IsDemoMode && !HasSelectedChat && ActiveSection is NavSection.Chats or NavSection.Unread or NavSection.Archived && ConnectionState is ConnectionPhase.Unlinked or ConnectionPhase.LoggedOut or ConnectionPhase.Starting or ConnectionPhase.Connecting or ConnectionPhase.Failed);
+    public bool ShowSettingsView => ActiveSection == NavSection.Settings;
+    public bool ShowWallpaperView => ActiveSection == NavSection.Wallpaper;
+    public bool HasCustomWallpaper => !string.IsNullOrWhiteSpace(CustomWallpaperPath) && File.Exists(CustomWallpaperPath);
+    public bool HasSyncedStickers => SyncedStickers.Count > 0 || _rawSyncedStickers.Count > 0;
+    public bool HasGifResults => GifResults.Count > 0;
+    public bool HasStatuses => StatusStories.Count > 0;
+    public bool IsStatusViewerOpen => ActiveStatusStory is not null;
+    public string ActiveStatusSenderName => ActiveStatusStory?.SenderName ?? string.Empty;
+    public string ActiveStatusTime => ActiveStatusStory?.FormattedTime ?? string.Empty;
+    public string ActiveStatusText => ActiveStatusStory?.Text ?? string.Empty;
+    public Brush ActiveStatusBackgroundBrush => ActiveStatusStory?.BackgroundBrush ?? new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0x00, 0x5C, 0x4B));
+    public ImageSource? ActiveStatusMediaImage => ActiveStatusStory?.MediaImage;
+    public bool ActiveStatusIsText => ActiveStatusStory?.IsTextStatus ?? true;
+    public bool ActiveStatusHasCaption => ActiveStatusStory?.HasCaption ?? false;
+    public bool ShowConversationView => !ShowLinkView && !ShowSettingsView && !ShowWallpaperView && !ShowCallsView && !ShowStatusesView && !ShowStarredView && !ShowCommunitiesView && HasSelectedChat;
+    public bool ShowEmptyConversationState => !ShowLinkView && !ShowSettingsView && !ShowWallpaperView && !ShowCallsView && !ShowStatusesView && !ShowStarredView && !ShowCommunitiesView && !HasSelectedChat;
+
+    public string ModeBadgeText => IsDemoMode ? "Modo Demo" : "WhatsApp Live";
+    public string PinStatusText => HasPinConfigured
+        ? "Bloqueo con PIN activo (Ctrl+L para bloquear al instante)."
+        : "Sin PIN configurado. Protege tus chats con un código de 4 a 8 dígitos.";
+    public string ReplyBannerTitle => IsEditing
+        ? "Editando mensaje"
+        : (ReplyingTo is null ? string.Empty : $"Respondiendo a {ReplyingTo.SenderName}");
+    public string ReplyBannerText => IsEditing
+        ? (EditingMessage?.Text ?? string.Empty)
+        : (ReplyingTo?.Text ?? string.Empty);
+    public bool ShowComposerContextBanner => IsReplying || IsEditing;
+
+    public string SelectedChatSubtitle
+    {
+        get
+        {
+            if (SelectedChat is null) return string.Empty;
+            if (SelectedChat.IsTyping) return SelectedChat.TypingText;
+            if (!SelectedChat.IsGroup && !string.IsNullOrEmpty(SelectedChat.PresenceText)) return SelectedChat.PresenceText;
+            if (SelectedChat.IsGroup) return "Grupo de WhatsApp";
+            return IsDemoMode ? "En línea · Modo Demo" : (ConnectionState == ConnectionPhase.Connected ? "Cifrado de extremo a extremo" : StatusSummary);
+        }
+    }
+
+    public MainPageViewModel()
+    {
+        _core.EventReceived += OnCoreEventReceived;
+        _core.CoreError += OnCoreError;
+        _notifications.ChatNotificationActivated += OnNotificationActivated;
+        _notifications.QuickReplySubmitted += OnNotificationQuickReplySubmitted;
+        _notifications.MarkReadRequested += OnNotificationMarkReadRequested;
+        _notifications.PlayAudioRequested += OnNotificationPlayAudioRequested;
+        _audio.PlaybackStateChanged += OnAudioPlaybackChanged;
+        _audio.SpeedChanged += speedLabel => RunOnUi(() =>
+        {
+            foreach (var msg in Messages)
+            {
+                msg.AudioSpeedLabel = speedLabel;
+            }
+        });
+        Messages.CollectionChanged += (_, _) => RefreshMessageDateSeparators();
+        _recorder.DurationTick += d => RunOnUi(() => RecordingDurationText = $"{(int)d.TotalMinutes}:{d.Seconds:D2}");
+        _videoCall.LocalFrameReady += (w, h, data) => RunOnUi(() =>
+        {
+            HasLocalVideoFrame = true;
+            LocalVideoFrameReady?.Invoke(w, h, data);
+        });
+        _videoCall.RemoteFrameReady += (w, h, data) => RunOnUi(() =>
+        {
+            HasRemoteVideoFrame = true;
+            RemoteVideoFrameReady?.Invoke(w, h, data);
+        });
+        _videoCall.CameraStatusChanged += status => RunOnUi(() => CameraStatusText = status);
+        _tray.OpenRequested += () => RunOnUi(() => BringWindowToFrontRequested?.Invoke());
+        _tray.ExitRequested += () => RunOnUi(() => ExitApplicationRequested?.Invoke());
+    }
+
+    public async Task InitializeAsync(Microsoft.UI.Dispatching.DispatcherQueue dispatcher)
+    {
+        _dispatcher = dispatcher;
+        _settings.Load();
+        SyncAccountsFromStore();
+
+        SelectedThemeIndex = _settings.Data.ThemeIndex;
+        NotificationsEnabled = _settings.Data.NotificationsEnabled;
+        DirectSoundIndex = SoundModeToIndex(_settings.Data.NotificationSound, fallbackIndex: 0);
+        GroupSoundIndex = SoundModeToIndex(_settings.Data.GroupNotificationSound, fallbackIndex: 1);
+        NotificationVolumePercent = Math.Clamp(_settings.Data.NotificationSoundVolume * 100.0, 0.0, 100.0);
+        var customSound = _settings.Data.CustomNotificationSoundPath;
+        if (!string.IsNullOrWhiteSpace(customSound) && File.Exists(customSound))
+        {
+            CustomSoundFileName = Path.GetFileName(customSound);
+            HasCustomSoundFile = true;
+        }
+        else
+        {
+            CustomSoundFileName = "Ningún archivo elegido";
+            HasCustomSoundFile = false;
+        }
+        MinimizeToTrayOnClose = _settings.Data.MinimizeToTray;
+        ShowWallpaperDoodles = _settings.Data.ShowWallpaperDoodles;
+        CustomWallpaperPath = !string.IsNullOrWhiteSpace(_settings.Data.CustomWallpaperPath) && File.Exists(_settings.Data.CustomWallpaperPath)
+            ? _settings.Data.CustomWallpaperPath
+            : string.Empty;
+        HasPinConfigured = _settings.HasPinConfigured;
+        IsAppLocked = _settings.HasPinConfigured;
+        _settingsLoaded = true;
+        RefreshWallpaperState();
+        _ = SyncStartupTaskStateAsync();
+
+        _notifications.Initialize();
+        _notifications.IsEnabled = NotificationsEnabled;
+        _notifications.DirectSoundMode = SoundIndexToMode(DirectSoundIndex);
+        _notifications.GroupSoundMode = SoundIndexToMode(GroupSoundIndex);
+        _notifications.CustomSoundPath = HasCustomSoundFile ? customSound : null;
+        _notifications.SoundVolume = Math.Clamp(NotificationVolumePercent / 100.0, 0.0, 1.0);
+        _audio.Initialize(dispatcher);
+        _recorder.Initialize(dispatcher);
+        _tray.Initialize(Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico"));
+
+        _callTimer = dispatcher.CreateTimer();
+        _callTimer.Interval = TimeSpan.FromSeconds(1);
+        _callTimer.Tick += (_, _) =>
+        {
+            if (_callConnectedAt.HasValue)
+            {
+                var elapsed = DateTimeOffset.UtcNow - _callConnectedAt.Value;
+                CallElapsedText = $"{(int)elapsed.TotalMinutes:D2}:{elapsed.Seconds:D2}";
+                OnPropertyChanged(nameof(CallStatusText));
+            }
+        };
+
+        _typingTimer = dispatcher.CreateTimer();
+        _typingTimer.Interval = TimeSpan.FromSeconds(1);
+        _typingTimer.Tick += (_, _) => ExpireStaleTypingIndicators();
+        _typingTimer.Start();
+
+        var started = await _core.StartAsync(_settings.GetActiveAccountDataDir());
+        if (!started)
+        {
+            EnterDemoMode();
+            ShowError("Motor Rust (zapwin-core.exe) no disponible; se ha iniciado en Modo Demo.");
+        }
+    }
+
+    // --- Multi-account management ---
+    private void SyncAccountsFromStore()
+    {
+        Accounts.Clear();
+        foreach (var acc in _settings.Data.Accounts)
+        {
+            Accounts.Add(acc);
+        }
+        var active = _settings.GetActiveAccount();
+        ActiveAccountLabel = active.Label;
+        ActiveAccountInitials = active.Initials;
+    }
+
+    public async Task SwitchAccountAsync(string accountId)
+    {
+        if (accountId == _settings.Data.ActiveAccountId && !IsDemoMode) return;
+        _settings.SetActiveAccount(accountId);
+        SyncAccountsFromStore();
+        await SwitchToLiveModeAsync();
+    }
+
+    public async Task AddAccountAsync(string label)
+    {
+        _settings.AddAccount(label);
+        SyncAccountsFromStore();
+        await SwitchToLiveModeAsync();
+    }
+
+    public async Task RemoveAccountAsync(string accountId)
+    {
+        if (Accounts.Count <= 1)
+        {
+            ShowError("Debe existir al menos una cuenta.");
+            return;
+        }
+        bool removingActive = accountId == _settings.Data.ActiveAccountId;
+        if (removingActive)
+        {
+            _core.Stop();
+        }
+        if (_settings.RemoveAccount(accountId))
+        {
+            SyncAccountsFromStore();
+            if (removingActive)
+            {
+                await SwitchToLiveModeAsync();
+            }
+        }
+    }
+
+    // --- App Lock PIN ---
+    [RelayCommand]
+    public void LockApp()
+    {
+        if (!HasPinConfigured)
+        {
+            ShowError("Configura primero un PIN en Ajustes para poder bloquear la app.");
+            return;
+        }
+        LockErrorMessage = string.Empty;
+        IsAppLocked = true;
+    }
+
+    public bool TryUnlockWithPin(string pin)
+    {
+        if (_settings.VerifyPin(pin))
+        {
+            LockErrorMessage = string.Empty;
+            IsAppLocked = false;
+            return true;
+        }
+        LockErrorMessage = "PIN incorrecto. Inténtalo de nuevo.";
+        return false;
+    }
+
+    public void ConfigurePin(string pin)
+    {
+        _settings.SetPin(pin);
+        HasPinConfigured = true;
+    }
+
+    [RelayCommand]
+    public void RemovePin()
+    {
+        _settings.ClearPin();
+        HasPinConfigured = false;
+        IsAppLocked = false;
+        LockErrorMessage = string.Empty;
+    }
+
+    // --- Voice Recording ---
+    [RelayCommand]
+    public async Task StartVoiceRecordingAsync()
+    {
+        if (SelectedChat is null || IsRecordingVoice) return;
+        _audio.Stop();
+        ClearError();
+        IsSendViewOnceChecked = false;
+        RecordingDurationText = "0:00";
+        var (ok, err) = await _recorder.StartAsync();
+        if (!ok)
+        {
+            ShowError(err ?? "No se pudo iniciar el micrófono.");
+            return;
+        }
+        IsRecordingVoice = true;
+    }
+
+    [RelayCommand]
+    public async Task CancelVoiceRecordingAsync()
+    {
+        await _recorder.CancelAsync();
+        IsRecordingVoice = false;
+        IsSendViewOnceChecked = false;
+        RecordingDurationText = "0:00";
+    }
+
+    [RelayCommand]
+    public async Task StopAndSendVoiceAsync()
+    {
+        var chat = SelectedChat;
+        var viewOnce = IsSendViewOnceEnabled;
+        var (filePath, duration) = await _recorder.StopAndSaveAsync();
+        IsRecordingVoice = false;
+        IsSendViewOnceChecked = false;
+        RecordingDurationText = "0:00";
+
+        if (chat is null || string.IsNullOrEmpty(filePath) || !File.Exists(filePath))
+        {
+            return;
+        }
+
+        if (IsDemoMode)
+        {
+            var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            var dto = new MessageDto
+            {
+                Id = $"demo-voice-{Guid.NewGuid():N}",
+                ChatId = chat.Id,
+                Sender = "me",
+                SenderName = "Tú",
+                FromMe = true,
+                Timestamp = now,
+                Text = "🎤 Nota de voz",
+                Kind = "voice",
+                Status = "delivered",
+                MediaPath = filePath,
+                MediaMime = "audio/mp4",
+                MediaDurationSecs = duration,
+                MediaSize = (ulong)new FileInfo(filePath).Length,
+                HasDownloadableMedia = true,
+                IsViewOnce = viewOnce
+            };
+            if (!_demoMessages.TryGetValue(chat.Id, out var list))
+            {
+                list = [];
+                _demoMessages[chat.Id] = list;
+            }
+            list.Add(dto);
+            AppendAnimatedMessage(dto, chat.IsGroup);
+            chat.LastMessage = $"🎤 Nota de voz ({duration / 60}:{duration % 60:D2})";
+            chat.LastTimestamp = now;
+            RefreshFilteredChats();
+            ScrollToBottomRequested?.Invoke(true);
+            return;
+        }
+
+        await _core.SendVoiceAsync(chat.Id, filePath, duration, viewOnce);
+    }
+
+    // --- Polls ---
+    public async Task CreatePollAsync(string question, IReadOnlyList<string> options, bool allowMultiple)
+    {
+        var chat = SelectedChat;
+        if (chat is null || string.IsNullOrWhiteSpace(question) || options.Count < 2) return;
+
+        if (IsDemoMode)
+        {
+            var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            var pollDto = new PollDto
+            {
+                Question = question.Trim(),
+                AllowMultiple = allowMultiple,
+                TotalVotes = 0,
+                Options = options.Select((o, idx) => new PollOptionDto
+                {
+                    Index = idx,
+                    Text = o.Trim(),
+                    Votes = 0,
+                    VotedByMe = false
+                }).ToList()
+            };
+            var dto = new MessageDto
+            {
+                Id = $"demo-poll-{Guid.NewGuid():N}",
+                ChatId = chat.Id,
+                Sender = "me",
+                SenderName = "Tú",
+                FromMe = true,
+                Timestamp = now,
+                Text = $"📊 {pollDto.Question}",
+                Kind = "poll",
+                Status = "sent",
+                Poll = pollDto
+            };
+            if (!_demoMessages.TryGetValue(chat.Id, out var list))
+            {
+                list = [];
+                _demoMessages[chat.Id] = list;
+            }
+            list.Add(dto);
+            AppendAnimatedMessage(dto, chat.IsGroup);
+            chat.LastMessage = dto.Text;
+            chat.LastTimestamp = now;
+            RefreshFilteredChats();
+            ScrollToBottomRequested?.Invoke(true);
+            return;
+        }
+
+        await _core.SendPollAsync(chat.Id, question.Trim(), options, allowMultiple);
+    }
+
+    public async Task VotePollOptionAsync(PollOptionItem option)
+    {
+        if (IsDemoMode)
+        {
+            if (_demoMessages.TryGetValue(option.ChatId, out var list))
+            {
+                var dto = list.FirstOrDefault(m => m.Id == option.MessageId);
+                if (dto?.Poll is not null)
+                {
+                    var targetOpt = dto.Poll.Options.FirstOrDefault(o => o.Index == option.Index);
+                    if (targetOpt is not null)
+                    {
+                        if (!dto.Poll.AllowMultiple)
+                        {
+                            foreach (var other in dto.Poll.Options)
+                            {
+                                if (other.Index != targetOpt.Index && other.VotedByMe)
+                                {
+                                    other.VotedByMe = false;
+                                    if (other.Votes > 0) other.Votes--;
+                                }
+                            }
+                        }
+                        targetOpt.VotedByMe = !targetOpt.VotedByMe;
+                        if (targetOpt.VotedByMe) targetOpt.Votes++;
+                        else if (targetOpt.Votes > 0) targetOpt.Votes--;
+                        dto.Poll.TotalVotes = (uint)dto.Poll.Options.Sum(o => (int)o.Votes);
+
+                        var uiMsg = Messages.FirstOrDefault(m => m.Id == option.MessageId);
+                        uiMsg?.SetPoll(dto.Poll);
+                    }
+                }
+            }
+            return;
+        }
+
+        await _core.VotePollAsync(option.ChatId, option.MessageId, option.Index);
+    }
+
+    // --- Export Chat Transcript ---
+    public string BuildExportTranscript()
+    {
+        var chat = SelectedChat;
+        if (chat is null) return string.Empty;
+
+        var sb = new StringBuilder();
+        sb.AppendLine($"# Historial de chat — {chat.Name}");
+        sb.AppendLine($"# Exportado desde ZapWin el {DateTime.Now:dd/MM/yyyy HH:mm}");
+        sb.AppendLine();
+
+        foreach (var msg in Messages)
+        {
+            var dt = msg.Timestamp > 0
+                ? DateTimeOffset.FromUnixTimeSeconds(msg.Timestamp).ToLocalTime().ToString("dd/MM/yyyy HH:mm")
+                : "--/--/---- --:--";
+            var author = msg.FromMe ? "Tú" : msg.SenderName;
+            sb.AppendLine($"[{dt}] {author}: {msg.Text}");
+        }
+        return sb.ToString();
+    }
+
+    // --- Mode & Navigation ---
+    [RelayCommand]
+    public async Task SwitchToLiveModeAsync()
+    {
+        _audio.Stop();
+        await _recorder.CancelAsync();
+        IsRecordingVoice = false;
+        ClearError();
+        IsDemoMode = false;
+        _allChats.Clear();
+        FilteredChats.Clear();
+        Messages.Clear();
+        MessageSearchResults.Clear();
+        CallHistory.Clear();
+        StarredMessages.Clear();
+        SharedMediaItems.Clear();
+        EndLocalCallState();
+        IsInfoPaneOpen = false;
+        HasMoreOlderMessages = false;
+        OnPropertyChanged(nameof(HasCallHistory));
+        OnPropertyChanged(nameof(HasStarredMessages));
+        OnPropertyChanged(nameof(HasSharedMedia));
+        SelectedChat = null;
+        ReplyingTo = null;
+        EditingMessage = null;
+        PendingAttachment = null;
+        QrImage = null;
+        PairCode = string.Empty;
+        IsWaitingForQr = true;
+        ConnectionState = ConnectionPhase.Starting;
+        StatusSummary = $"Conectando ({ActiveAccountLabel})…";
+        TitleBarSubtitle = $"{ActiveAccountLabel} · Conectando";
+        ActiveSection = NavSection.Chats;
+        UpdateTotalUnread();
+        NotifyViewVisibility();
+
+        var started = await _core.StartAsync(_settings.GetActiveAccountDataDir());
+        if (!started)
+        {
+            ConnectionState = ConnectionPhase.Failed;
+            StatusSummary = "No se encontró zapwin-core.exe";
+            TitleBarSubtitle = "Error de motor";
+            NotifyViewVisibility();
+        }
+    }
+
+    [RelayCommand]
+    public void EnterDemoMode()
+    {
+        _audio.Stop();
+        _core.Stop();
+        ClearError();
+        IsDemoMode = true;
+        ConnectionState = ConnectionPhase.Demo;
+        StatusSummary = "Modo Demo · Datos locales de prueba";
+        TitleBarSubtitle = "Modo Demo";
+        MeDisplayName = "Usuario Demo";
+        MeJid = "+34 600 000 000";
+        IsSyncing = false;
+        QrImage = null;
+        PairCode = string.Empty;
+        PendingAttachment = null;
+        EditingMessage = null;
+        ActiveSection = NavSection.Chats;
+
+        var (chats, msgs, calls) = DemoDataService.CreateDataset();
+        _demoMessages.Clear();
+        foreach (var kv in msgs)
+        {
+            _demoMessages[kv.Key] = kv.Value;
+        }
+        _demoCalls.Clear();
+        _demoCalls.AddRange(calls);
+        SyncDemoCallHistory();
+        RefreshStarredFromDemo();
+
+        var (demoComms, demoChannels, demoChMsgs) = DemoDataService.CreateCommunitiesAndChannelsDemo();
+        _demoChannelMessages.Clear();
+        foreach (var kv in demoChMsgs) _demoChannelMessages[kv.Key] = kv.Value;
+        SetCommunitiesFromDtos(demoComms);
+        SetChannelsFromDtos(demoChannels);
+
+        _allChats.Clear();
+        foreach (var dto in chats)
+        {
+            _allChats.Add(MapChat(dto));
+        }
+
+        RefreshFilteredChats();
+        SelectedChat = FilteredChats.FirstOrDefault();
+        NotifyViewVisibility();
+    }
+
+    // --- Phase 4: VoIP Calls, Starred, Forward, Info Drawer, Pagination & Stickers ---
+
+    public void EnsureQuickStickersLoaded()
+    {
+        if (StickerPack.Count > 0) return;
+        LoadStickerPack();
+    }
+
+    private void LoadStickerPack()
+    {
+        StickerPack.Clear();
+        foreach (var (name, path) in DemoDataService.EnsureStickerPack())
+        {
+            BitmapImage? preview = null;
+            try
+            {
+                var isGif = path.EndsWith(".gif", StringComparison.OrdinalIgnoreCase);
+                preview = new BitmapImage { AutoPlay = true };
+                if (!isGif) preview.DecodePixelWidth = 96;
+                preview.UriSource = new Uri(path);
+            }
+            catch { }
+            StickerPack.Add(new StickerPackItem { Name = name, FilePath = path, Preview = preview });
+        }
+    }
+
+    private static readonly (string Glyph, string Name, string Category)[] FullEmojiCatalog =
+    [
+        ("😀", "sonrisa feliz cara", "Caras"), ("😃", "alegre sonrisa", "Caras"), ("😄", "risa contento", "Caras"),
+        ("😁", "dientes feliz", "Caras"), ("😆", "jajaja risa", "Caras"), ("😅", "sudor risa nervios", "Caras"),
+        ("😂", "llorando risa lol", "Caras"), ("🤣", "carcajada rofl", "Caras"), ("😊", "sonrojado amable", "Caras"),
+        ("😇", "angel santo inocente", "Caras"), ("🙂", "sonrisa leve", "Caras"), ("🙃", "al reves ironia", "Caras"),
+        ("😉", "guiño", "Caras"), ("😌", "alivio paz", "Caras"), ("😍", "enamorado ojos corazon", "Caras"),
+        ("🥰", "cariño amor corazones", "Caras"), ("😘", "beso", "Caras"), ("😋", "rico delicioso", "Caras"),
+        ("😜", "lengua broma", "Caras"), ("🤪", "loco gracioso", "Caras"), ("🤨", "ceja sospecha", "Caras"),
+        ("🧐", "monoculo investigar", "Caras"), ("🤓", "empollon gafas nerd", "Caras"), ("😎", "gafas guay cool", "Caras"),
+        ("🤩", "estrella flipando", "Caras"), ("🥳", "fiesta cumple", "Caras"), ("😏", "picaro sonrisa", "Caras"),
+        ("😒", "aburrido serio", "Caras"), ("🙄", "ojos arriba pereza", "Caras"), ("😬", "incomodo mueca", "Caras"),
+        ("😮‍💨", "suspiro alivio", "Caras"), ("🤔", "pensando duda", "Caras"), ("🫣", "espiando verguenza", "Caras"),
+        ("🤭", "ups risa", "Caras"), ("🤫", "silencio shh", "Caras"), ("🫠", "derritiendo calor", "Caras"),
+        ("🫡", "saludo si señor", "Caras"), ("🫨", "temblando shock", "Caras"), ("🫩", "ojeras cansado agotado", "Caras"),
+        ("😴", "dormir sueño", "Caras"), ("🤤", "babeando hambre", "Caras"), ("🥵", "calor rojo", "Caras"),
+        ("🥶", "frio congelado", "Caras"), ("🤢", "asco mareo", "Caras"), ("🤮", "vomito asco", "Caras"),
+        ("🤯", "mente explotando wow", "Caras"), ("😮", "sorpresa", "Caras"), ("😱", "susto miedo", "Caras"),
+        ("🥺", "porfa ojitos pena", "Caras"), ("🥹", "emocionado lagrimas", "Caras"), ("😢", "triste lagrima", "Caras"),
+        ("😭", "llorando pena", "Caras"), ("😤", "enfadado humo", "Caras"), ("😡", "rabia rojo", "Caras"),
+        ("🤬", "insultos furioso", "Caras"), ("🤗", "abrazo", "Caras"), ("😈", "diablo travieso", "Caras"),
+        ("💀", "calavera muerto risa", "Caras"), ("🤡", "payaso clown", "Caras"), ("👻", "fantasma", "Caras"),
+        ("💩", "caca", "Caras"), ("🗿", "moai piedra bro", "Caras"), ("🙈", "mono ojos verguenza", "Caras"),
+        ("👍", "pulgar arriba bien ok", "Gestos"), ("👎", "pulgar abajo mal", "Gestos"), ("👌", "perfecto ok", "Gestos"),
+        ("✌️", "paz victoria", "Gestos"), ("🤞", "suerte dedos", "Gestos"), ("🤙", "llamame surf guay", "Gestos"),
+        ("🫰", "chasquido dinero corazon", "Gestos"), ("🤟", "te quiero rock", "Gestos"), ("🤘", "rock cuernos", "Gestos"),
+        ("👏", "aplausos bravo", "Gestos"), ("🙌", "celebrar manos", "Gestos"), ("🙏", "gracias por favor", "Gestos"),
+        ("🤝", "trato acuerdo", "Gestos"), ("💪", "fuerza gym", "Gestos"), ("👋", "hola adios mano", "Gestos"),
+        ("🫶", "corazon manos", "Gestos"), ("🫵", "tu señalando", "Gestos"), ("💅", "uñas diva", "Gestos"),
+        ("🫂", "abrazo personas", "Gestos"), ("💋", "beso labios", "Gestos"),
+        ("❤️", "corazon rojo amor", "Corazones"), ("🩷", "corazon rosa", "Corazones"), ("🧡", "corazon naranja", "Corazones"),
+        ("💛", "corazon amarillo", "Corazones"), ("💚", "corazon verde whatsapp", "Corazones"), ("🩵", "corazon celeste", "Corazones"),
+        ("💙", "corazon azul", "Corazones"), ("💜", "corazon morado", "Corazones"), ("🖤", "corazon negro", "Corazones"),
+        ("🩶", "corazon gris", "Corazones"), ("🤍", "corazon blanco", "Corazones"), ("💔", "corazon roto", "Corazones"),
+        ("❤️‍🔥", "corazon fuego pasion", "Corazones"), ("💘", "flecha amor", "Corazones"), ("💖", "corazon brillo", "Corazones"),
+        ("🔥", "fuego top genial", "Objetos"), ("✨", "brillos magia", "Objetos"), ("🎉", "fiesta confeti", "Objetos"),
+        ("🎊", "celebracion", "Objetos"), ("🎁", "regalo", "Objetos"), ("🎂", "tarta cumple", "Objetos"),
+        ("🚀", "cohete rapido", "Objetos"), ("⚡", "rayo energia", "Objetos"), ("💡", "idea bombilla", "Objetos"),
+        ("💻", "portatil codigo trabajo", "Objetos"), ("📱", "movil telefono", "Objetos"), ("📷", "camara foto", "Objetos"),
+        ("🎵", "musica nota", "Objetos"), ("🎧", "auriculares musica", "Objetos"), ("🎬", "cine video", "Objetos"),
+        ("🎮", "juego consola", "Objetos"), ("⚽", "futbol balon", "Objetos"), ("🏆", "trofeo ganador", "Objetos"),
+        ("📚", "libros estudiar", "Objetos"), ("💸", "dinero volando pagar", "Objetos"), ("🔑", "llave clave", "Objetos"),
+        ("☕", "cafe desayuno", "Comida"), ("🍕", "pizza cena", "Comida"), ("🍔", "hamburguesa", "Comida"),
+        ("🌮", "taco comida", "Comida"), ("🍣", "sushi japones", "Comida"), ("🍿", "palomitas cine", "Comida"),
+        ("🍺", "cerveza caña", "Comida"), ("🍻", "brindis cervezas", "Comida"), ("🍷", "vino copa", "Comida"),
+        ("🥂", "brindis champan", "Comida"), ("🍰", "pastel dulce", "Comida"), ("🍫", "chocolate", "Comida"),
+        ("🌍", "mundo tierra", "Lugares"), ("📍", "ubicacion mapa pin", "Lugares"), ("🏠", "casa hogar", "Lugares"),
+        ("✈️", "avion viaje", "Lugares"), ("🚗", "coche auto", "Lugares"), ("☀️", "sol buen tiempo", "Lugares"),
+        ("🌧️", "lluvia", "Lugares"), ("🌙", "luna noche", "Lugares"), ("🌈", "arcoiris", "Lugares"),
+        ("⭐", "estrella favorito", "Símbolos"), ("✅", "listo hecho check", "Símbolos"), ("❌", "no error cruz", "Símbolos"),
+        ("⚠️", "aviso alerta", "Símbolos"), ("💯", "cien perfecto", "Símbolos"), ("❓", "pregunta duda", "Símbolos"),
+        ("❗", "importante exclamacion", "Símbolos"), ("👀", "ojos mirando", "Símbolos"), ("🚩", "bandera roja red flag", "Símbolos"),
+        ("🐶", "perro mascota", "Símbolos"), ("🐱", "gato mascota", "Símbolos"), ("🐸", "rana pepe", "Símbolos"),
+        ("🐦‍🔥", "fenix fuego", "Símbolos"), ("🦋", "mariposa", "Símbolos"), ("🇪🇸", "espana bandera", "Símbolos")
+    ];
+
+    public void RefreshEmojiCatalog()
+    {
+        var q = EmojiSearchQuery.Trim();
+        EmojiEntries.Clear();
+        foreach (var (glyph, name, cat) in FullEmojiCatalog)
+        {
+            if (string.IsNullOrEmpty(q) ||
+                name.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                cat.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                glyph == q)
+            {
+                EmojiEntries.Add(new EmojiEntry { Glyph = glyph, Name = name, Category = cat });
+            }
+        }
+    }
+
+    partial void OnEmojiSearchQueryChanged(string value) => RefreshEmojiCatalog();
+
+    partial void OnActiveStatusStoryChanged(StatusStoryItem? value)
+    {
+        OnPropertyChanged(nameof(IsStatusViewerOpen));
+        OnPropertyChanged(nameof(ActiveStatusSenderName));
+        OnPropertyChanged(nameof(ActiveStatusTime));
+        OnPropertyChanged(nameof(ActiveStatusText));
+        OnPropertyChanged(nameof(ActiveStatusBackgroundBrush));
+        OnPropertyChanged(nameof(ActiveStatusMediaImage));
+        OnPropertyChanged(nameof(ActiveStatusIsText));
+        OnPropertyChanged(nameof(ActiveStatusHasCaption));
+    }
+
+    public async Task SearchGifsAsync(string? query = null)
+    {
+        var q = query ?? GifSearchQuery;
+        IsSearchingGifs = true;
+        try
+        {
+            var items = await _gifs.SearchAsync(q, 18);
+            GifResults.Clear();
+            foreach (var g in items)
+            {
+                BitmapImage? img = null;
+                try { img = new BitmapImage { AutoPlay = true, UriSource = new Uri(g.PreviewUrl) }; } catch { }
+                GifResults.Add(new GifPickerItem
+                {
+                    Id = g.Id,
+                    Title = g.Title,
+                    PreviewUrl = g.PreviewUrl,
+                    Mp4Url = g.Mp4Url,
+                    PreviewImage = img
+                });
+            }
+            OnPropertyChanged(nameof(HasGifResults));
+        }
+        finally
+        {
+            IsSearchingGifs = false;
+        }
+    }
+
+    public async Task SendGifByIdAsync(string gifId)
+    {
+        var item = GifResults.FirstOrDefault(g => g.Id == gifId);
+        if (item is null || SelectedChat is null) return;
+
+        var localPath = await _gifs.DownloadToTempAsync(new GifResultDto
+        {
+            Id = item.Id,
+            Title = item.Title,
+            PreviewUrl = item.PreviewUrl,
+            Mp4Url = item.Mp4Url
+        });
+        if (string.IsNullOrEmpty(localPath))
+        {
+            ShowError("No se pudo descargar el GIF seleccionado.");
+            return;
+        }
+        await SendLocalGifAsync(localPath);
+    }
+
+    public async Task SendLocalGifAsync(string filePath)
+    {
+        var chat = SelectedChat;
+        if (chat is null || !File.Exists(filePath)) return;
+
+        if (IsDemoMode)
+        {
+            var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            var isMp4 = filePath.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase);
+            var dto = new MessageDto
+            {
+                Id = $"demo-gif-{Guid.NewGuid():N}",
+                ChatId = chat.Id,
+                Sender = "me",
+                SenderName = "Tú",
+                FromMe = true,
+                Timestamp = now,
+                Text = "🎞️ GIF",
+                Kind = isMp4 ? "gif" : "image",
+                Status = "delivered",
+                MediaPath = filePath,
+                MediaMime = isMp4 ? "video/mp4" : "image/gif",
+                MediaFilename = Path.GetFileName(filePath),
+                HasDownloadableMedia = true
+            };
+            if (!_demoMessages.TryGetValue(chat.Id, out var list))
+            {
+                list = [];
+                _demoMessages[chat.Id] = list;
+            }
+            list.Add(dto);
+            Messages.Add(MapMessage(dto, chat.IsGroup));
+            chat.LastMessage = "🎞️ GIF";
+            chat.LastTimestamp = now;
+            chat.LastFromMe = true;
+            chat.LastStatus = "delivered";
+            RefreshSharedMedia();
+            RefreshFilteredChats();
+            ScrollToBottomRequested?.Invoke(true);
+            return;
+        }
+
+        await _core.SendGifAsync(chat.Id, filePath);
+    }
+
+    public async Task SendLocationAsync(double latitude, double longitude, string? name, string? address)
+    {
+        var chat = SelectedChat;
+        if (chat is null) return;
+
+        var reply = ReplyingTo;
+        ReplyingTo = null;
+        var cleanName = string.IsNullOrWhiteSpace(name) ? null : name.Trim();
+        var cleanAddr = string.IsNullOrWhiteSpace(address) ? null : address.Trim();
+        var label = cleanName ?? cleanAddr ?? string.Format(System.Globalization.CultureInfo.InvariantCulture, "{0:F5}, {1:F5}", latitude, longitude);
+
+        if (IsDemoMode)
+        {
+            var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            var dto = new MessageDto
+            {
+                Id = $"demo-loc-{Guid.NewGuid():N}",
+                ChatId = chat.Id,
+                Sender = "me",
+                SenderName = "Tú",
+                FromMe = true,
+                Timestamp = now,
+                Text = $"📍 {label}",
+                Kind = "location",
+                Status = "read",
+                Latitude = latitude,
+                Longitude = longitude,
+                LocationName = cleanName,
+                LocationAddress = cleanAddr,
+                Quoted = reply is null ? null : new QuotedDto { Id = reply.Id, SenderName = reply.SenderName, Text = reply.Text }
+            };
+            if (!_demoMessages.TryGetValue(chat.Id, out var list))
+            {
+                list = [];
+                _demoMessages[chat.Id] = list;
+            }
+            list.Add(dto);
+            Messages.Add(MapMessage(dto, chat.IsGroup));
+            chat.LastMessage = $"📍 {label}";
+            chat.LastTimestamp = now;
+            chat.LastFromMe = true;
+            chat.LastStatus = "read";
+            RefreshFilteredChats();
+            ScrollToBottomRequested?.Invoke(true);
+            return;
+        }
+
+        await _core.SendLocationAsync(chat.Id, latitude, longitude, cleanName, cleanAddr, reply);
+    }
+
+    public async Task SendStickerByIdAsync(string stickerId)
+    {
+        var sticker = SyncedStickers.FirstOrDefault(s => s.Id == stickerId)
+            ?? StickerPack.FirstOrDefault(s => s.Id == stickerId);
+        if (sticker is null)
+        {
+            var raw = _rawSyncedStickers.FirstOrDefault(s => s.Id == stickerId);
+            if (raw is not null && File.Exists(raw.Path))
+            {
+                sticker = new StickerPackItem
+                {
+                    Id = raw.Id,
+                    Name = raw.IsFavorite ? "Sticker favorito" : "Sticker reciente",
+                    FilePath = raw.Path,
+                    SendPath = raw.SendPath ?? raw.Path,
+                    AudioPath = raw.AudioPath,
+                    IsFavorite = raw.IsFavorite
+                };
+            }
+        }
+        if (sticker is not null)
+        {
+            await SendStickerAsync(sticker);
+        }
+    }
+
+    public async Task SaveStickerFromMessageAsync(MessageItem msg)
+    {
+        if (IsDemoMode || string.IsNullOrWhiteSpace(msg.MediaPath) || !File.Exists(msg.MediaPath)) return;
+        await _core.SaveStickerAsync(msg.MediaPath, msg.StickerAudioPath);
+    }
+
+    public async Task RemoveSyncedStickerAsync(string stickerId)
+    {
+        if (IsDemoMode || string.IsNullOrWhiteSpace(stickerId)) return;
+        await _core.RemoveStickerAsync(stickerId);
+    }
+
+    public string LastStickerPackName
+    {
+        get => _settings.Data.StickerPackName;
+        set
+        {
+            if (_settings.Data.StickerPackName != value)
+            {
+                _settings.Data.StickerPackName = value;
+                _settings.Save();
+            }
+        }
+    }
+
+    public string LastStickerAuthor
+    {
+        get => _settings.Data.StickerAuthor;
+        set
+        {
+            if (_settings.Data.StickerAuthor != value)
+            {
+                _settings.Data.StickerAuthor = value;
+                _settings.Save();
+            }
+        }
+    }
+
+    public async Task SendCustomStickerFileAsync(
+        string path,
+        string? audioPath = null,
+        string? packName = null,
+        string? publisher = null,
+        bool cropSquare = false)
+    {
+        var chat = SelectedChat;
+        if (chat is null || !File.Exists(path)) return;
+        if (IsDemoMode)
+        {
+            await SendStickerAsync(new StickerPackItem
+            {
+                Id = Guid.NewGuid().ToString("N"),
+                Name = Path.GetFileNameWithoutExtension(path),
+                FilePath = path,
+                SendPath = path,
+                AudioPath = audioPath
+            });
+            return;
+        }
+        await _core.SendStickerAsync(chat.Id, path, audioPath, packName, publisher, cropSquare);
+    }
+
+    public async Task SendVideoFileAsync(
+        string videoPath,
+        string? caption = null,
+        uint? durationSecs = null,
+        bool viewOnce = false,
+        bool gifPlayback = false)
+    {
+        var chat = SelectedChat;
+        if (chat is null || string.IsNullOrWhiteSpace(videoPath) || !File.Exists(videoPath)) return;
+
+        var quote = ReplyingTo;
+        ReplyingTo = null;
+        var cleanCaption = string.IsNullOrWhiteSpace(caption) ? null : caption.Trim();
+
+        if (IsDemoMode)
+        {
+            var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            var dto = new MessageDto
+            {
+                Id = $"demo-vid-{Guid.NewGuid():N}",
+                ChatId = chat.Id,
+                Sender = "me",
+                SenderName = "Tú",
+                FromMe = true,
+                Timestamp = now,
+                Text = cleanCaption ?? (gifPlayback ? "🎞️ GIF" : "🎬 Vídeo"),
+                Kind = gifPlayback ? "gif" : "video",
+                Status = "delivered",
+                MediaPath = videoPath,
+                MediaMime = "video/mp4",
+                MediaFilename = Path.GetFileName(videoPath),
+                MediaDurationSecs = durationSecs,
+                HasDownloadableMedia = true,
+                IsViewOnce = viewOnce && !gifPlayback,
+                Quoted = quote is null ? null : new QuotedDto { Id = quote.Id, SenderName = quote.SenderName, Text = quote.Text }
+            };
+            if (!_demoMessages.TryGetValue(chat.Id, out var list))
+            {
+                list = [];
+                _demoMessages[chat.Id] = list;
+            }
+            list.Add(dto);
+            AppendAnimatedMessage(dto, chat.IsGroup);
+            chat.LastMessage = dto.Text;
+            chat.LastTimestamp = now;
+            if (IsInfoPaneOpen) RefreshSharedMedia();
+            RefreshFilteredChats();
+            ScrollToBottomRequested?.Invoke(true);
+            return;
+        }
+
+        await _core.SendVideoAsync(chat.Id, videoPath, cleanCaption, durationSecs, quote, viewOnce, gifPlayback);
+    }
+
+    public async Task SendVideoStickerAsync(
+        string videoPath,
+        double startSecs = 0.0,
+        double durationSecs = 5.0,
+        bool includeAudio = true,
+        bool cropSquare = false,
+        string? packName = null,
+        string? publisher = null)
+    {
+        var chat = SelectedChat;
+        if (chat is null || IsDemoMode || string.IsNullOrWhiteSpace(videoPath) || !File.Exists(videoPath))
+        {
+            return;
+        }
+        ClearError();
+        await _core.SendVideoStickerAsync(
+            chat.Id,
+            videoPath,
+            startSecs,
+            durationSecs,
+            includeAudio,
+            cropSquare,
+            packName,
+            publisher);
+    }
+
+    public async Task SendStickerAsync(StickerPackItem sticker)
+    {
+        var chat = SelectedChat;
+        var pathToSend = !string.IsNullOrWhiteSpace(sticker.SendPath) && File.Exists(sticker.SendPath)
+            ? sticker.SendPath
+            : sticker.FilePath;
+        if (chat is null || !File.Exists(pathToSend)) return;
+
+        if (IsDemoMode)
+        {
+            var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            var dto = new MessageDto
+            {
+                Id = $"demo-stk-{Guid.NewGuid():N}",
+                ChatId = chat.Id,
+                Sender = "me",
+                SenderName = "Tú",
+                FromMe = true,
+                Timestamp = now,
+                Text = "✨ Sticker",
+                Kind = "sticker",
+                Status = "delivered",
+                MediaPath = sticker.FilePath,
+                MediaMime = "image/png",
+                MediaFilename = Path.GetFileName(sticker.FilePath),
+                HasDownloadableMedia = true
+            };
+            if (!_demoMessages.TryGetValue(chat.Id, out var list))
+            {
+                list = [];
+                _demoMessages[chat.Id] = list;
+            }
+            list.Add(dto);
+            Messages.Add(MapMessage(dto, chat.IsGroup));
+            chat.LastMessage = "✨ Sticker";
+            chat.LastTimestamp = now;
+            chat.LastFromMe = true;
+            chat.LastStatus = "delivered";
+            RefreshSharedMedia();
+            RefreshFilteredChats();
+            ScrollToBottomRequested?.Invoke(true);
+            return;
+        }
+
+        await _core.SendStickerAsync(chat.Id, pathToSend, sticker.AudioPath);
+    }
+
+    [RelayCommand]
+    public async Task RefreshStatusesAsync()
+    {
+        if (IsDemoMode)
+        {
+            LoadDemoStatuses();
+            return;
+        }
+        await _core.ListStatusesAsync();
+    }
+
+    public void OpenStatusStory(string statusId)
+    {
+        var st = StatusStories.FirstOrDefault(s => s.Id == statusId);
+        if (st is null) return;
+        ActiveStatusStory = st;
+        if (!st.IsViewed)
+        {
+            st.IsViewed = true;
+            if (!IsDemoMode) _ = _core.MarkStatusViewedAsync(st.Id);
+        }
+    }
+
+    [RelayCommand]
+    public void CloseStatusViewer()
+    {
+        ActiveStatusStory = null;
+    }
+
+    public async Task PostTextStatusAsync(string text, uint backgroundArgb)
+    {
+        var clean = text.Trim();
+        if (string.IsNullOrEmpty(clean)) return;
+
+        if (IsDemoMode)
+        {
+            StatusStories.Insert(0, new StatusStoryItem
+            {
+                Id = $"demo-st-{Guid.NewGuid():N}",
+                SenderJid = "me",
+                SenderName = "Mi estado",
+                FromMe = true,
+                Timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+                Kind = "text",
+                Text = clean,
+                BackgroundArgb = backgroundArgb,
+                IsViewed = true
+            });
+            OnPropertyChanged(nameof(HasStatuses));
+            return;
+        }
+
+        await _core.PostTextStatusAsync(clean, backgroundArgb);
+    }
+
+    public async Task PostImageStatusAsync(string path, string? caption)
+    {
+        if (!File.Exists(path)) return;
+
+        if (IsDemoMode)
+        {
+            var item = new StatusStoryItem
+            {
+                Id = $"demo-st-{Guid.NewGuid():N}",
+                SenderJid = "me",
+                SenderName = "Mi estado",
+                FromMe = true,
+                Timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+                Kind = "image",
+                Text = caption ?? string.Empty,
+                IsViewed = true
+            };
+            item.MediaPath = path;
+            StatusStories.Insert(0, item);
+            OnPropertyChanged(nameof(HasStatuses));
+            return;
+        }
+
+        await _core.PostImageStatusAsync(path, caption);
+    }
+
+    private void LoadDemoStatuses()
+    {
+        if (StatusStories.Count > 0 && IsDemoMode) return;
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        StatusStories.Clear();
+        StatusStories.Add(new StatusStoryItem
+        {
+            Id = "demo-st-1",
+            SenderJid = "34611223344@s.whatsapp.net",
+            SenderName = "Elena Martínez",
+            Timestamp = now - 1800,
+            Kind = "text",
+            Text = "Probando ZapWin en Windows 11 con fondo de dibujos nativo ✨",
+            BackgroundArgb = 0xFF005C4B,
+            IsViewed = false
+        });
+        StatusStories.Add(new StatusStoryItem
+        {
+            Id = "demo-st-2",
+            SenderJid = "34622334455@s.whatsapp.net",
+            SenderName = "David Ruiz",
+            Timestamp = now - 5400,
+            Kind = "text",
+            Text = "¿Alguien se apunta a un café esta tarde? ☕",
+            BackgroundArgb = 0xFF1F4E79,
+            IsViewed = false
+        });
+        StatusStories.Add(new StatusStoryItem
+        {
+            Id = "demo-st-3",
+            SenderJid = "34633445566@s.whatsapp.net",
+            SenderName = "Sofía Navarro",
+            Timestamp = now - 14400,
+            Kind = "text",
+            Text = "Nuevo récord personal corriendo 10K 🏃‍♀️🔥",
+            BackgroundArgb = 0xFF6B2D5C,
+            IsViewed = true
+        });
+        OnPropertyChanged(nameof(HasStatuses));
+    }
+
+    [RelayCommand]
+    public async Task StartVoiceCallAsync()
+    {
+        if (SelectedChat is null || SelectedChat.IsGroup) return;
+        await StartCallByChatIdAsync(SelectedChat.Id, SelectedChat.Name, isVideo: false);
+    }
+
+    [RelayCommand]
+    public async Task StartVideoCallAsync()
+    {
+        if (SelectedChat is null || SelectedChat.IsGroup) return;
+        await StartCallByChatIdAsync(SelectedChat.Id, SelectedChat.Name, isVideo: true);
+    }
+
+    public async Task StartCallByChatIdAsync(string chatId, string peerName, bool isVideo = false)
+    {
+        if (!string.IsNullOrEmpty(ActiveCallPhase)) return;
+        _audio.Stop();
+        ClearError();
+
+        if (IsDemoMode)
+        {
+            var callId = $"demo-call-{Guid.NewGuid():N}";
+            ActiveCallId = callId;
+            ActiveCallChatId = chatId;
+            ActiveCallPeerName = peerName;
+            ActiveCallIsVideo = isVideo;
+            IsCallMuted = false;
+            IsCallCameraEnabled = isVideo;
+            HasLocalVideoFrame = false;
+            HasRemoteVideoFrame = false;
+            CallElapsedText = "00:00";
+            ActiveCallPhase = "dialing";
+
+            if (isVideo)
+            {
+                _videoCall.CameraEnabled = true;
+                _ = _videoCall.StartAsync(null, isDemo: true);
+            }
+
+            var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            var entry = new CallEntryDto
+            {
+                Id = callId,
+                ChatId = chatId,
+                PeerName = peerName,
+                IsVideo = isVideo,
+                IsIncoming = false,
+                Outcome = "ringing",
+                Timestamp = now
+            };
+            _demoCalls.Insert(0, entry);
+            SyncDemoCallHistory();
+
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(900);
+                RunOnUi(() =>
+                {
+                    if (ActiveCallId == callId && ActiveCallPhase == "dialing")
+                        ActiveCallPhase = "ringing";
+                });
+                await Task.Delay(1200);
+                RunOnUi(() =>
+                {
+                    if (ActiveCallId == callId && ActiveCallPhase == "ringing")
+                    {
+                        _callConnectedAt = DateTimeOffset.UtcNow;
+                        _callTimer?.Start();
+                        ActiveCallPhase = "active";
+                        entry.Outcome = "active";
+                        SyncDemoCallHistory();
+                    }
+                });
+            });
+            return;
+        }
+
+        await _core.StartCallAsync(chatId, isVideo);
+    }
+
+    [RelayCommand]
+    public async Task ToggleCallCameraAsync()
+    {
+        if (!ActiveCallIsVideo || string.IsNullOrEmpty(ActiveCallId)) return;
+        IsCallCameraEnabled = !IsCallCameraEnabled;
+        _videoCall.CameraEnabled = IsCallCameraEnabled;
+        if (!IsCallCameraEnabled) HasLocalVideoFrame = false;
+        if (!IsDemoMode)
+        {
+            await _core.SetCallVideoEnabledAsync(IsCallCameraEnabled);
+        }
+    }
+
+    // --- Communities & Channels ---
+
+    private void SetCommunitiesFromDtos(List<CommunityDto> dtos)
+    {
+        Communities.Clear();
+        foreach (var dto in dtos)
+        {
+            var item = new CommunityItem
+            {
+                Id = dto.Id,
+                Name = dto.Name,
+                ParticipantCount = dto.ParticipantCount
+            };
+            foreach (var sg in dto.Subgroups)
+            {
+                item.Subgroups.Add(new CommunitySubgroupItem
+                {
+                    CommunityId = dto.Id,
+                    Id = sg.Id,
+                    Name = sg.Name,
+                    ParticipantCount = sg.ParticipantCount,
+                    IsAnnouncement = sg.IsAnnouncement,
+                    IsGeneral = sg.IsGeneral
+                });
+            }
+            Communities.Add(item);
+        }
+        OnPropertyChanged(nameof(HasCommunities));
+    }
+
+    private void SetChannelsFromDtos(List<ChannelDto> dtos)
+    {
+        Channels.Clear();
+        foreach (var dto in dtos)
+        {
+            Channels.Add(new ChannelItem
+            {
+                Id = dto.Id,
+                Name = dto.Name,
+                Description = dto.Description,
+                SubscriberCount = dto.SubscriberCount
+            });
+        }
+        OnPropertyChanged(nameof(HasChannels));
+        if (SelectedChannel is null && Channels.Count > 0)
+        {
+            SelectedChannel = Channels[0];
+        }
+    }
+
+    public async Task OpenOrJoinSubgroupAsync(CommunitySubgroupItem subgroup)
+    {
+        var existing = _allChats.FirstOrDefault(c => c.Id == subgroup.Id);
+        if (existing is null)
+        {
+            if (IsDemoMode)
+            {
+                existing = new ChatItem
+                {
+                    Id = subgroup.Id,
+                    Name = subgroup.Name,
+                    IsGroup = true,
+                    LastMessage = "Te has unido a este grupo de la comunidad",
+                    LastTimestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
+                };
+                _allChats.Add(existing);
+            }
+            else
+            {
+                await _core.JoinSubgroupAsync(subgroup.CommunityId, subgroup.Id);
+                existing = new ChatItem
+                {
+                    Id = subgroup.Id,
+                    Name = subgroup.Name,
+                    IsGroup = true,
+                    LastTimestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
+                };
+                _allChats.Add(existing);
+            }
+        }
+        ActiveSection = NavSection.Chats;
+        RefreshFilteredChats();
+        SelectedChat = _allChats.FirstOrDefault(c => c.Id == subgroup.Id);
+        NotifyViewVisibility();
+    }
+
+    [RelayCommand]
+    public async Task RefreshCommunitiesAndChannelsAsync()
+    {
+        if (IsDemoMode) return;
+        await _core.ListCommunitiesAsync();
+        await _core.ListChannelsAsync();
+    }
+
+    [RelayCommand]
+    public void SimulateIncomingDemoCall()
+    {
+        if (!IsDemoMode || !string.IsNullOrEmpty(ActiveCallPhase)) return;
+        var peer = _allChats.FirstOrDefault(c => !c.IsGroup);
+        var callId = $"demo-inc-{Guid.NewGuid():N}";
+        ActiveCallId = callId;
+        ActiveCallChatId = peer?.Id ?? "34611223344@s.whatsapp.net";
+        ActiveCallPeerName = peer?.Name ?? "Elena Martínez";
+        ActiveCallIsVideo = false;
+        IsCallMuted = false;
+        CallElapsedText = "00:00";
+        ActiveCallPhase = "incoming";
+    }
+
+    [RelayCommand]
+    public async Task AcceptIncomingCallAsync()
+    {
+        if (string.IsNullOrEmpty(ActiveCallId)) return;
+        _audio.Stop();
+        if (IsDemoMode)
+        {
+            _callConnectedAt = DateTimeOffset.UtcNow;
+            _callTimer?.Start();
+            ActiveCallPhase = "active";
+            if (ActiveCallIsVideo)
+            {
+                IsCallCameraEnabled = true;
+                _videoCall.CameraEnabled = true;
+                _ = _videoCall.StartAsync(null, isDemo: true);
+            }
+            _demoCalls.Insert(0, new CallEntryDto
+            {
+                Id = ActiveCallId,
+                ChatId = ActiveCallChatId,
+                PeerName = ActiveCallPeerName,
+                IsVideo = ActiveCallIsVideo,
+                IsIncoming = true,
+                Outcome = "active",
+                Timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
+            });
+            SyncDemoCallHistory();
+            return;
+        }
+        await _core.AcceptCallAsync(ActiveCallId, ActiveCallIsVideo);
+    }
+
+    [RelayCommand]
+    public async Task RejectIncomingCallAsync()
+    {
+        if (string.IsNullOrEmpty(ActiveCallId)) return;
+        var callId = ActiveCallId;
+        if (IsDemoMode)
+        {
+            _demoCalls.Insert(0, new CallEntryDto
+            {
+                Id = callId,
+                ChatId = ActiveCallChatId,
+                PeerName = ActiveCallPeerName,
+                IsVideo = ActiveCallIsVideo,
+                IsIncoming = true,
+                Outcome = "rejected",
+                Timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
+            });
+            SyncDemoCallHistory();
+            EndLocalCallState();
+            return;
+        }
+        await _core.RejectCallAsync(callId);
+        EndLocalCallState();
+    }
+
+    [RelayCommand]
+    public async Task HangupCallAsync()
+    {
+        if (string.IsNullOrEmpty(ActiveCallId)) return;
+        var callId = ActiveCallId;
+        if (IsDemoMode)
+        {
+            var dur = _callConnectedAt.HasValue
+                ? (uint)Math.Max(0, (DateTimeOffset.UtcNow - _callConnectedAt.Value).TotalSeconds)
+                : 0u;
+            var existing = _demoCalls.FirstOrDefault(c => c.Id == callId);
+            if (existing is not null)
+            {
+                existing.Outcome = dur > 0 ? "completed" : "missed";
+                existing.DurationSecs = dur;
+            }
+            SyncDemoCallHistory();
+            EndLocalCallState();
+            return;
+        }
+        await _core.HangupCallAsync(callId);
+        EndLocalCallState();
+    }
+
+    [RelayCommand]
+    public async Task ToggleCallMuteAsync()
+    {
+        if (string.IsNullOrEmpty(ActiveCallId)) return;
+        IsCallMuted = !IsCallMuted;
+        if (!IsDemoMode)
+        {
+            await _core.SetCallMutedAsync(ActiveCallId, IsCallMuted);
+        }
+    }
+
+    private void EndLocalCallState()
+    {
+        _callTimer?.Stop();
+        _callConnectedAt = null;
+        _activeVideoPort = null;
+        _ = _videoCall.StopAsync();
+        ActiveCallId = string.Empty;
+        ActiveCallChatId = string.Empty;
+        ActiveCallPeerName = string.Empty;
+        ActiveCallIsVideo = false;
+        ActiveCallPhase = string.Empty;
+        IsCallMuted = false;
+        IsCallCameraEnabled = true;
+        HasLocalVideoFrame = false;
+        HasRemoteVideoFrame = false;
+        CallElapsedText = "00:00";
+    }
+
+    private void SyncDemoCallHistory()
+    {
+        CallHistory.Clear();
+        foreach (var c in _demoCalls.OrderByDescending(x => x.Timestamp))
+        {
+            CallHistory.Add(MapCallEntry(c));
+        }
+        OnPropertyChanged(nameof(HasCallHistory));
+    }
+
+    public async Task ToggleStarMessageAsync(MessageItem msg)
+    {
+        bool next = !msg.IsStarred;
+        msg.IsStarred = next;
+
+        if (IsDemoMode)
+        {
+            if (_demoMessages.TryGetValue(msg.ChatId, out var list))
+            {
+                var dto = list.FirstOrDefault(m => m.Id == msg.Id);
+                if (dto is not null) dto.IsStarred = next;
+            }
+            RefreshStarredFromDemo();
+            return;
+        }
+
+        await _core.ToggleStarAsync(msg.ChatId, msg.Id, next);
+    }
+
+    private void RefreshStarredFromDemo()
+    {
+        StarredMessages.Clear();
+        var all = _demoMessages.Values
+            .SelectMany(l => l)
+            .Where(m => m.IsStarred)
+            .OrderByDescending(m => m.Timestamp);
+        foreach (var dto in all)
+        {
+            var isGroup = _allChats.FirstOrDefault(c => c.Id == dto.ChatId)?.IsGroup ?? false;
+            StarredMessages.Add(MapMessage(dto, isGroup));
+        }
+        OnPropertyChanged(nameof(HasStarredMessages));
+    }
+
+    public void OpenStarredMessage(MessageItem msg)
+    {
+        var chat = _allChats.FirstOrDefault(c => c.Id == msg.ChatId);
+        if (chat is null) return;
+        ActiveSection = NavSection.Chats;
+        RefreshFilteredChats();
+        SelectedChat = chat;
+        NotifyViewVisibility();
+    }
+
+    public List<ChatItem> GetForwardCandidateChats() =>
+        _allChats.Where(c => !c.IsArchived).OrderByDescending(c => c.LastTimestamp).ToList();
+
+    public async Task ForwardMessageToChatAsync(MessageItem msg, ChatItem targetChat)
+    {
+        if (IsDemoMode)
+        {
+            var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            var dto = new MessageDto
+            {
+                Id = $"demo-fwd-{Guid.NewGuid():N}",
+                ChatId = targetChat.Id,
+                Sender = "me",
+                SenderName = "Tú",
+                FromMe = true,
+                Timestamp = now,
+                Text = msg.Text,
+                Kind = msg.Kind,
+                Status = "delivered",
+                MediaPath = msg.MediaPath,
+                MediaMime = msg.MediaMime,
+                MediaFilename = msg.MediaFilename,
+                MediaSize = msg.MediaSize,
+                HasDownloadableMedia = msg.HasDownloadableMedia
+            };
+            if (!_demoMessages.TryGetValue(targetChat.Id, out var list))
+            {
+                list = [];
+                _demoMessages[targetChat.Id] = list;
+            }
+            list.Add(dto);
+            targetChat.LastMessage = $"↪ {dto.Text}";
+            targetChat.LastTimestamp = now;
+            if (SelectedChat?.Id == targetChat.Id)
+            {
+                AppendAnimatedMessage(dto, targetChat.IsGroup);
+                ScrollToBottomRequested?.Invoke(true);
+            }
+            RefreshFilteredChats();
+            return;
+        }
+
+        await _core.ForwardMessageAsync(msg.ChatId, msg.Id, targetChat.Id);
+    }
+
+    [RelayCommand]
+    public async Task LoadOlderMessagesAsync()
+    {
+        var chat = SelectedChat;
+        if (chat is null || Messages.Count == 0 || IsDemoMode || IsLoadingOlderMessages) return;
+
+        IsLoadingOlderMessages = true;
+        var targetChatId = chat.Id;
+        var oldestTs = Messages.Min(m => m.Timestamp);
+        await _core.LoadMessagesAsync(targetChatId, 40, oldestTs);
+
+        // Safety timeout: if the phone has no older messages left to send, stop spinner cleanly
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(8000);
+            RunOnUi(() =>
+            {
+                if (IsLoadingOlderMessages && SelectedChat?.Id == targetChatId)
+                {
+                    IsLoadingOlderMessages = false;
+                }
+            });
+        });
+    }
+
+    [RelayCommand]
+    public void ToggleInfoPane()
+    {
+        IsInfoPaneOpen = !IsInfoPaneOpen;
+        if (IsInfoPaneOpen)
+        {
+            RefreshSharedMedia();
+            LoadSelectedGroupInfoIfNeeded();
+        }
+    }
+
+    private void LoadSelectedGroupInfoIfNeeded()
+    {
+        SelectedGroupMembers.Clear();
+        _pendingMentions.Clear();
+        CloseMentionPopup();
+        SelectedGroupDescription = string.Empty;
+        OnPropertyChanged(nameof(HasGroupMembers));
+        OnPropertyChanged(nameof(HasGroupDescription));
+        var chat = SelectedChat;
+        if (chat is null || !chat.IsGroup) return;
+
+        if (IsDemoMode)
+        {
+            SelectedGroupDescription = "Grupo de desarrollo nativo de ZapWin en WinUI 3 y whatsapp-rust.";
+            SelectedGroupMembers.Add(new GroupMemberItem { Jid = "me", Name = "Tú", IsAdmin = true });
+            SelectedGroupMembers.Add(new GroupMemberItem { Jid = "34677112233@s.whatsapp.net", Name = "Laura Gómez", IsAdmin = true });
+            SelectedGroupMembers.Add(new GroupMemberItem { Jid = "34688112233@s.whatsapp.net", Name = "Carlos Vega", IsAdmin = false });
+            SelectedGroupMembers.Add(new GroupMemberItem { Jid = "34611223344@s.whatsapp.net", Name = "Elena Martínez", IsAdmin = false });
+            OnPropertyChanged(nameof(HasGroupMembers));
+            OnPropertyChanged(nameof(HasGroupDescription));
+            return;
+        }
+
+        _ = _core.FetchGroupInfoAsync(chat.Id);
+    }
+
+    public async Task ToggleMuteChatAsync(ChatItem chat)
+    {
+        chat.IsMuted = !chat.IsMuted;
+        if (SelectedChat?.Id == chat.Id)
+        {
+            OnPropertyChanged(nameof(SelectedChatMuteButtonText));
+        }
+        if (!IsDemoMode) await _core.SetMutedAsync(chat.Id, chat.IsMuted);
+    }
+
+    [RelayCommand]
+    public async Task TogglePinSelectedChatAsync()
+    {
+        if (SelectedChat is null) return;
+        await TogglePinChatAsync(SelectedChat);
+        OnPropertyChanged(nameof(SelectedChatPinButtonText));
+    }
+
+    [RelayCommand]
+    public async Task ToggleArchiveSelectedChatAsync()
+    {
+        if (SelectedChat is null) return;
+        await ToggleArchiveChatAsync(SelectedChat);
+        OnPropertyChanged(nameof(SelectedChatArchiveButtonText));
+    }
+
+    [RelayCommand]
+    public void CloseSelectedChat()
+    {
+        SelectedChat = null;
+    }
+
+    [RelayCommand]
+    public async Task ToggleMuteSelectedChatAsync()
+    {
+        if (SelectedChat is null) return;
+        await ToggleMuteChatAsync(SelectedChat);
+    }
+
+    public async Task EnsureContactsLoadedAsync()
+    {
+        if (IsDemoMode)
+        {
+            Contacts.Clear();
+            foreach (var c in _allChats.Where(x => !x.IsGroup))
+            {
+                Contacts.Add(new ContactItem { Jid = c.Id, Name = c.Name });
+            }
+            return;
+        }
+        await _core.ListContactsAsync();
+    }
+
+    public async Task StartDirectChatAsync(string phoneOrJid)
+    {
+        var input = phoneOrJid.Trim();
+        if (string.IsNullOrEmpty(input)) return;
+
+        if (IsDemoMode)
+        {
+            var jid = input.Contains('@')
+                ? input
+                : $"{new string(input.Where(char.IsDigit).ToArray())}@s.whatsapp.net";
+            var existing = _allChats.FirstOrDefault(c => c.Id == jid);
+            if (existing is null)
+            {
+                existing = new ChatItem
+                {
+                    Id = jid,
+                    Name = Contacts.FirstOrDefault(x => x.Jid == jid)?.Name ?? $"+{jid.Split('@')[0]}",
+                    IsGroup = false,
+                    LastTimestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
+                };
+                _allChats.Add(existing);
+            }
+            ActiveSection = NavSection.Chats;
+            RefreshFilteredChats();
+            SelectedChat = existing;
+            NotifyViewVisibility();
+            return;
+        }
+
+        await _core.StartDirectChatAsync(input);
+    }
+
+    public async Task CreateGroupAsync(string name, IReadOnlyList<string> participantJids)
+    {
+        var clean = name.Trim();
+        if (string.IsNullOrEmpty(clean) || participantJids.Count == 0) return;
+
+        if (IsDemoMode)
+        {
+            var gid = $"demo-group-{Guid.NewGuid():N}@g.us";
+            var chat = new ChatItem
+            {
+                Id = gid,
+                Name = clean,
+                IsGroup = true,
+                LastMessage = "Grupo creado",
+                LastTimestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
+            };
+            _allChats.Add(chat);
+            _demoMessages[gid] = [];
+            ActiveSection = NavSection.Chats;
+            RefreshFilteredChats();
+            SelectedChat = chat;
+            NotifyViewVisibility();
+            return;
+        }
+
+        await _core.CreateGroupAsync(clean, participantJids);
+    }
+
+    private void ClearChatTyping(string chatId)
+    {
+        _typingExpiry.Remove(chatId);
+        var chat = _allChats.FirstOrDefault(c => c.Id == chatId);
+        if (chat is not null && !string.IsNullOrEmpty(chat.TypingText))
+        {
+            chat.TypingText = string.Empty;
+            if (SelectedChat?.Id == chat.Id)
+            {
+                OnPropertyChanged(nameof(SelectedChatSubtitle));
+            }
+        }
+    }
+
+    private void ExpireStaleTypingIndicators()
+    {
+        if (_typingExpiry.Count == 0) return;
+        var now = DateTimeOffset.UtcNow;
+        List<string>? expired = null;
+        foreach (var kv in _typingExpiry)
+        {
+            if (now >= kv.Value)
+            {
+                expired ??= [];
+                expired.Add(kv.Key);
+            }
+        }
+        if (expired is null) return;
+        foreach (var id in expired)
+        {
+            ClearChatTyping(id);
+        }
+    }
+
+    public async Task SetChatDisappearingIndexAsync(int index)
+    {
+        if (_isSyncingDisappearing || SelectedChat is null) return;
+        uint secs = index switch
+        {
+            1 => 86400u,
+            2 => 604800u,
+            3 => 7776000u,
+            _ => 0u
+        };
+        if (SelectedChat.DisappearingSecs == secs) return;
+        SelectedChat.DisappearingSecs = secs;
+        if (!IsDemoMode)
+        {
+            await _core.SetDisappearingAsync(SelectedChat.Id, secs);
+        }
+    }
+
+    [RelayCommand]
+    public async Task ToggleBlockSelectedChatAsync()
+    {
+        var chat = SelectedChat;
+        if (chat is null || chat.IsGroup) return;
+        chat.IsBlocked = !chat.IsBlocked;
+        OnPropertyChanged(nameof(SelectedChatBlockButtonText));
+        if (!IsDemoMode)
+        {
+            await _core.SetBlockedAsync(chat.Id, chat.IsBlocked);
+        }
+    }
+
+    public async Task ClearSelectedChatAsync()
+    {
+        var chat = SelectedChat;
+        if (chat is null) return;
+        Messages.Clear();
+        SharedMediaItems.Clear();
+        OnPropertyChanged(nameof(HasSharedMedia));
+        chat.LastMessage = string.Empty;
+        HasMoreOlderMessages = false;
+        if (IsDemoMode)
+        {
+            if (_demoMessages.TryGetValue(chat.Id, out var list)) list.Clear();
+            RefreshStarredFromDemo();
+            RefreshFilteredChats();
+            return;
+        }
+        await _core.ClearChatAsync(chat.Id);
+    }
+
+    private void RefreshSharedMedia()
+    {
+        SharedMediaItems.Clear();
+        foreach (var m in Messages.Where(x => x.IsImageMedia || x.IsDocumentOrVideo).Reverse().Take(24))
+        {
+            SharedMediaItems.Add(m);
+        }
+        OnPropertyChanged(nameof(HasSharedMedia));
+    }
+
+    [RelayCommand]
+    public void SelectNavSection(string sectionName)
+    {
+        if (Enum.TryParse<NavSection>(sectionName, ignoreCase: true, out var parsed))
+        {
+            ActiveSection = parsed;
+            if (parsed is NavSection.Chats or NavSection.Unread or NavSection.Archived)
+            {
+                RefreshFilteredChats();
+            }
+            else if (parsed == NavSection.Calls)
+            {
+                if (!IsDemoMode) _ = _core.ListCallsAsync();
+                else SyncDemoCallHistory();
+            }
+            else if (parsed == NavSection.Statuses)
+            {
+                if (!IsDemoMode) _ = _core.ListStatusesAsync();
+                else LoadDemoStatuses();
+            }
+            else if (parsed == NavSection.Starred)
+            {
+                if (!IsDemoMode) _ = _core.ListStarredAsync();
+                else RefreshStarredFromDemo();
+            }
+            else if (parsed == NavSection.Communities)
+            {
+                if (!IsDemoMode)
+                {
+                    _ = _core.ListCommunitiesAsync();
+                    _ = _core.ListChannelsAsync();
+                }
+            }
+            NotifyViewVisibility();
+        }
+    }
+
+    [RelayCommand]
+    public async Task RequestPhonePairCodeAsync()
+    {
+        ClearError();
+        if (string.IsNullOrWhiteSpace(PhoneNumberInput))
+        {
+            ShowError("Introduce tu número de teléfono con código de país (ej. +34612345678).");
+            return;
+        }
+        PairCode = string.Empty;
+        await _core.PairWithPhoneAsync(PhoneNumberInput);
+    }
+
+    [RelayCommand]
+    public async Task RelinkAsync()
+    {
+        ClearError();
+        QrImage = null;
+        PairCode = string.Empty;
+        IsWaitingForQr = true;
+        await _core.RelinkAsync();
+    }
+
+    [RelayCommand]
+    public async Task LogoutAsync()
+    {
+        _audio.Stop();
+        ClearError();
+        if (IsDemoMode)
+        {
+            await SwitchToLiveModeAsync();
+            return;
+        }
+        await _core.LogoutAsync();
+        _allChats.Clear();
+        FilteredChats.Clear();
+        Messages.Clear();
+        SelectedChat = null;
+        MeDisplayName = "Sin vincular";
+        MeJid = string.Empty;
+        UpdateTotalUnread();
+        NotifyViewVisibility();
+    }
+
+    public void StageAttachmentFromFile(string filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath)) return;
+        var info = new FileInfo(filePath);
+        bool isImage = ImageExtensions.Contains(info.Extension);
+        BitmapImage? thumb = null;
+        if (isImage)
+        {
+            try
+            {
+                thumb = new BitmapImage { DecodePixelWidth = 120 };
+                thumb.UriSource = new Uri(filePath);
+            }
+            catch
+            {
+            }
+        }
+        EditingMessage = null;
+        PendingAttachment = new PendingAttachment
+        {
+            FilePath = filePath,
+            FileName = info.Name,
+            IsImage = isImage,
+            FileSizeBytes = info.Length,
+            Thumbnail = thumb
+        };
+    }
+
+    [RelayCommand]
+    public void ClearPendingAttachment()
+    {
+        PendingAttachment = null;
+        IsSendViewOnceChecked = false;
+    }
+
+    [RelayCommand]
+    public async Task SendMessageAsync()
+    {
+        var chat = SelectedChat;
+        var text = ComposerText.Trim();
+        var attachment = PendingAttachment;
+        if (chat is null || (string.IsNullOrEmpty(text) && attachment is null)) return;
+
+        if (EditingMessage is not null)
+        {
+            var target = EditingMessage;
+            EditingMessage = null;
+            ComposerText = string.Empty;
+            if (!string.IsNullOrEmpty(text) && text != target.Text)
+            {
+                await CommitEditMessageAsync(target, text);
+            }
+            return;
+        }
+
+        var quote = ReplyingTo;
+        var viewOnce = IsSendViewOnceEnabled && attachment is not null && attachment.SupportsViewOnce;
+        var (wireText, mentionedJids) = ResolveOutgoingMentions(text);
+        _pendingMentions.Clear();
+        CloseMentionPopup();
+        ComposerText = string.Empty;
+        ReplyingTo = null;
+        PendingAttachment = null;
+        IsSendViewOnceChecked = false;
+
+        if (attachment is not null)
+        {
+            if (IsDemoMode)
+            {
+                SendDemoAttachment(chat, attachment, text, quote);
+            }
+            else if (attachment.IsImage)
+            {
+                await _core.SendImageAsync(chat.Id, attachment.FilePath, string.IsNullOrEmpty(text) ? null : text, quote, viewOnce);
+            }
+            else if (attachment.IsVideo)
+            {
+                await _core.SendVideoAsync(chat.Id, attachment.FilePath, string.IsNullOrEmpty(text) ? null : text, null, quote, viewOnce, false);
+            }
+            else
+            {
+                await _core.SendDocumentAsync(chat.Id, attachment.FilePath, string.IsNullOrEmpty(text) ? null : text, quote, viewOnce);
+            }
+            return;
+        }
+
+        if (IsDemoMode)
+        {
+            SendDemoMessage(chat, text, quote);
+            return;
+        }
+
+        await _core.SendTextAsync(chat.Id, wireText, quote, mentionedJids);
+    }
+
+    public void UpdateMentionSuggestions(string text, int caretIndex)
+    {
+        if (SelectedChat is null || !SelectedChat.IsGroup || SelectedGroupMembers.Count == 0)
+        {
+            CloseMentionPopup();
+            return;
+        }
+
+        if (string.IsNullOrEmpty(text) || caretIndex <= 0 || caretIndex > text.Length)
+        {
+            CloseMentionPopup();
+            return;
+        }
+
+        // Scan backwards from caret for '@' preceded by start or whitespace, with no newline
+        int atIdx = -1;
+        for (int i = caretIndex - 1; i >= 0; i--)
+        {
+            char c = text[i];
+            if (c == '\r' || c == '\n') break;
+            if (c == '@')
+            {
+                if (i == 0 || char.IsWhiteSpace(text[i - 1]))
+                {
+                    atIdx = i;
+                }
+                break;
+            }
+            if (caretIndex - i > 32) break;
+        }
+
+        if (atIdx < 0)
+        {
+            CloseMentionPopup();
+            return;
+        }
+
+        var query = text[(atIdx + 1)..caretIndex];
+        // Close if user already typed two consecutive spaces after '@'
+        if (query.Contains("  ", StringComparison.Ordinal))
+        {
+            CloseMentionPopup();
+            return;
+        }
+
+        var meUser = MeJid.Split('@')[0].Split(':')[0];
+        var matches = SelectedGroupMembers
+            .Where(m =>
+            {
+                if (m.Jid == "me") return false;
+                if (!string.IsNullOrEmpty(meUser) && m.Jid.StartsWith(meUser + "@", StringComparison.OrdinalIgnoreCase)) return false;
+                if (string.IsNullOrEmpty(query)) return true;
+                return m.Name.Contains(query, StringComparison.OrdinalIgnoreCase)
+                    || m.PhoneLabel.Contains(query, StringComparison.OrdinalIgnoreCase)
+                    || m.Jid.Contains(query, StringComparison.OrdinalIgnoreCase);
+            })
+            .Take(8)
+            .ToList();
+
+        if (matches.Count == 0)
+        {
+            CloseMentionPopup();
+            return;
+        }
+
+        _mentionTriggerIndex = atIdx;
+        _mentionQueryLength = caretIndex - atIdx;
+
+        MentionSuggestions.Clear();
+        foreach (var m in matches)
+        {
+            MentionSuggestions.Add(m);
+        }
+        SelectedMentionIndex = 0;
+        IsMentionPopupOpen = true;
+    }
+
+    public void MoveMentionSelection(int delta)
+    {
+        if (!IsMentionPopupOpen || MentionSuggestions.Count == 0) return;
+        int next = SelectedMentionIndex + delta;
+        if (next < 0) next = MentionSuggestions.Count - 1;
+        else if (next >= MentionSuggestions.Count) next = 0;
+        SelectedMentionIndex = next;
+    }
+
+    public void CloseMentionPopup()
+    {
+        if (IsMentionPopupOpen) IsMentionPopupOpen = false;
+        if (MentionSuggestions.Count > 0) MentionSuggestions.Clear();
+        SelectedMentionIndex = -1;
+        _mentionTriggerIndex = -1;
+        _mentionQueryLength = 0;
+    }
+
+    public (string NewText, int NewCaretIndex) ApplyMentionSuggestion(GroupMemberItem member, string currentText)
+    {
+        int start = _mentionTriggerIndex;
+        int length = _mentionQueryLength;
+        if (start < 0 || start > currentText.Length || start + length > currentText.Length)
+        {
+            CloseMentionPopup();
+            return (currentText, currentText.Length);
+        }
+
+        var cleanName = member.Name.Trim();
+        var insertion = $"@{cleanName} ";
+        var newText = string.Concat(currentText.AsSpan(0, start), insertion, currentText.AsSpan(start + length));
+        _pendingMentions[cleanName] = member.Jid;
+        CloseMentionPopup();
+        return (newText, start + insertion.Length);
+    }
+
+    private (string WireText, List<string> MentionedJids) ResolveOutgoingMentions(string text)
+    {
+        if (string.IsNullOrEmpty(text) || !text.Contains('@') || SelectedChat is null || !SelectedChat.IsGroup)
+        {
+            return (text, []);
+        }
+
+        // Combine explicitly picked mentions and any exact @MemberName typed in the composer
+        var candidates = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var kv in _pendingMentions)
+        {
+            candidates[kv.Key] = kv.Value;
+        }
+        foreach (var member in SelectedGroupMembers)
+        {
+            var name = member.Name.Trim();
+            if (!string.IsNullOrEmpty(name) && member.Jid != "me" && !candidates.ContainsKey(name))
+            {
+                candidates[name] = member.Jid;
+            }
+        }
+
+        string wire = text;
+        var mentionedJids = new List<string>();
+        // Longest names first so "@Diego ABP" matches before "@Diego"
+        foreach (var kv in candidates.OrderByDescending(k => k.Key.Length))
+        {
+            var token = "@" + kv.Key;
+            if (!wire.Contains(token, StringComparison.OrdinalIgnoreCase)) continue;
+
+            var jid = kv.Value;
+            var user = jid.Split('@')[0].Split(':')[0];
+            if (string.IsNullOrEmpty(user)) continue;
+
+            wire = ReplaceMentionToken(wire, token, "@" + user);
+            if (!mentionedJids.Contains(jid, StringComparer.OrdinalIgnoreCase))
+            {
+                mentionedJids.Add(jid);
+            }
+        }
+
+        return (wire, mentionedJids);
+    }
+
+    private static string ReplaceMentionToken(string input, string token, string replacement)
+    {
+        int idx = 0;
+        var sb = new System.Text.StringBuilder(input.Length);
+        while (idx < input.Length)
+        {
+            int found = input.IndexOf(token, idx, StringComparison.OrdinalIgnoreCase);
+            if (found < 0)
+            {
+                sb.Append(input, idx, input.Length - idx);
+                break;
+            }
+            bool prevOk = found == 0 || char.IsWhiteSpace(input[found - 1]) || "([{\"'¿¡".Contains(input[found - 1]);
+            int after = found + token.Length;
+            bool nextOk = after == input.Length || char.IsWhiteSpace(input[after]) || ".,;:!?)]}\"'".Contains(input[after]);
+            if (prevOk && nextOk)
+            {
+                sb.Append(input, idx, found - idx);
+                sb.Append(replacement);
+                idx = after;
+            }
+            else
+            {
+                sb.Append(input, idx, found - idx + 1);
+                idx = found + 1;
+            }
+        }
+        return sb.ToString();
+    }
+
+    private async Task CommitEditMessageAsync(MessageItem target, string newText)
+    {
+        target.Text = newText;
+        target.IsEdited = true;
+
+        if (IsDemoMode)
+        {
+            if (_demoMessages.TryGetValue(target.ChatId, out var list))
+            {
+                var dto = list.FirstOrDefault(m => m.Id == target.Id);
+                if (dto is not null)
+                {
+                    dto.Text = newText;
+                    dto.IsEdited = true;
+                }
+            }
+            return;
+        }
+
+        await _core.EditMessageAsync(target.ChatId, target.Id, newText);
+    }
+
+    public async Task DeleteMessageInternalAsync(MessageItem target, bool forEveryone)
+    {
+        Messages.Remove(target);
+        if (IsDemoMode)
+        {
+            if (_demoMessages.TryGetValue(target.ChatId, out var list))
+            {
+                list.RemoveAll(m => m.Id == target.Id);
+            }
+            return;
+        }
+        await _core.DeleteMessageAsync(target.ChatId, target.Id, forEveryone);
+    }
+
+    [RelayCommand]
+    public void StartReply(MessageItem? msg)
+    {
+        if (msg is null) return;
+        EditingMessage = null;
+        ReplyingTo = new QuotedPreview(msg.Id, msg.FromMe ? "Tú" : msg.SenderName, msg.Text);
+    }
+
+    [RelayCommand]
+    public void StartEdit(MessageItem? msg)
+    {
+        if (msg is null || !msg.CanEdit) return;
+        ReplyingTo = null;
+        PendingAttachment = null;
+        EditingMessage = msg;
+        ComposerText = msg.Text;
+    }
+
+    [RelayCommand]
+    public void CancelComposerContext()
+    {
+        ReplyingTo = null;
+        if (EditingMessage is not null)
+        {
+            EditingMessage = null;
+            ComposerText = string.Empty;
+        }
+    }
+
+    public async Task ReactInternalAsync(MessageItem msg, string emoji)
+    {
+        if (IsDemoMode)
+        {
+            if (_demoMessages.TryGetValue(msg.ChatId, out var list))
+            {
+                var dto = list.FirstOrDefault(m => m.Id == msg.Id);
+                if (dto is not null)
+                {
+                    var existing = dto.Reactions.FirstOrDefault(r => r.FromMe);
+                    if (existing is not null && existing.Emoji == emoji)
+                    {
+                        dto.Reactions.Remove(existing);
+                    }
+                    else
+                    {
+                        if (existing is not null) dto.Reactions.Remove(existing);
+                        dto.Reactions.Add(new ReactionDto { Emoji = emoji, Sender = "me", FromMe = true });
+                    }
+                    msg.SetReactions(dto.Reactions);
+                }
+            }
+            return;
+        }
+
+        await _core.ReactAsync(msg.ChatId, msg.Id, emoji);
+    }
+
+    public async Task DownloadOrOpenMediaAsync(MessageItem msg)
+    {
+        if (msg.HasStickerAudio && !string.IsNullOrEmpty(msg.StickerAudioPath))
+        {
+            _audio.TogglePlayPause(msg.Id, msg.StickerAudioPath);
+            return;
+        }
+        if (msg.HasLocalMedia && !string.IsNullOrEmpty(msg.MediaPath))
+        {
+            if (msg.IsImageMedia || msg.IsVideoMedia) OpenLightbox(msg);
+            else if (msg.IsVoiceOrAudio) _audio.TogglePlayPause(msg.Id, msg.MediaPath);
+            else
+            {
+                await OpenLocalDocumentExternallyAsync(msg.MediaPath, msg.MediaFilename);
+            }
+            return;
+        }
+
+        if (!IsDemoMode && msg.HasDownloadableMedia && !msg.IsDownloadingMedia)
+        {
+            msg.IsDownloadingMedia = true;
+            if (msg.Kind == "document")
+            {
+                _pendingOpenDocumentId = msg.Id;
+            }
+            await _core.DownloadMediaAsync(msg.ChatId, msg.Id);
+        }
+    }
+
+    private async Task OpenLocalDocumentExternallyAsync(string sourcePath, string? displayFileName)
+    {
+        try
+        {
+            if (!File.Exists(sourcePath))
+            {
+                ShowError("El archivo descargado ya no existe en disco.");
+                return;
+            }
+
+            // MSIX virtualizes LocalAppData so external apps (Edge, Acrobat, Word) cannot open
+            // paths inside LocalCache directly. Export to real user Downloads\ZapWin with the real filename!
+            var downloadsRoot = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                "Downloads",
+                "ZapWin");
+            Directory.CreateDirectory(downloadsRoot);
+
+            var rawName = !string.IsNullOrWhiteSpace(displayFileName)
+                ? displayFileName.Trim()
+                : Path.GetFileName(sourcePath);
+            foreach (var invalid in Path.GetInvalidFileNameChars())
+            {
+                rawName = rawName.Replace(invalid, '_');
+            }
+            if (string.IsNullOrWhiteSpace(rawName))
+            {
+                rawName = Path.GetFileName(sourcePath);
+            }
+            if (!Path.HasExtension(rawName) && Path.HasExtension(sourcePath))
+            {
+                rawName += Path.GetExtension(sourcePath);
+            }
+
+            var targetPath = Path.Combine(downloadsRoot, rawName);
+            try
+            {
+                var srcInfo = new FileInfo(sourcePath);
+                if (!File.Exists(targetPath) || new FileInfo(targetPath).Length != srcInfo.Length)
+                {
+                    File.Copy(sourcePath, targetPath, overwrite: true);
+                }
+            }
+            catch
+            {
+                // If locked (already open in viewer), copy with a unique suffix
+                var stem = Path.GetFileNameWithoutExtension(rawName);
+                var ext = Path.GetExtension(rawName);
+                targetPath = Path.Combine(downloadsRoot, $"{stem}_{DateTime.Now:HHmmss}{ext}");
+                File.Copy(sourcePath, targetPath, overwrite: true);
+            }
+
+            try
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = targetPath,
+                    UseShellExecute = true
+                });
+                return;
+            }
+            catch
+            {
+                var file = await StorageFile.GetFileFromPathAsync(targetPath);
+                var launched = await Launcher.LaunchFileAsync(file);
+                if (!launched)
+                {
+                    ShowError($"No se encontró una aplicación predeterminada para abrir «{rawName}».");
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            ShowError($"No se pudo abrir el archivo: {ex.Message}");
+        }
+    }
+
+    public void ToggleAudioPlayback(MessageItem msg)
+    {
+        if (!msg.HasLocalMedia || string.IsNullOrEmpty(msg.MediaPath))
+        {
+            _ = DownloadOrOpenMediaAsync(msg);
+            return;
+        }
+        _audio.TogglePlayPause(msg.Id, msg.MediaPath);
+    }
+
+    public void OpenLightbox(MessageItem msg)
+    {
+        if (!msg.HasLocalMedia || string.IsNullOrEmpty(msg.MediaPath)) return;
+        try
+        {
+            LightboxCaption = msg.ShowBodyText ? msg.Text : (msg.MediaFilename ?? msg.SenderName);
+            LightboxFilePath = msg.MediaPath;
+            if (msg.IsVideoMedia)
+            {
+                _audio.Stop();
+                LightboxImage = null;
+                IsLightboxVideo = true;
+                LightboxVideoSourceChanged?.Invoke(msg.MediaPath);
+            }
+            else
+            {
+                IsLightboxVideo = false;
+                LightboxVideoSourceChanged?.Invoke(null);
+                LightboxImage = new BitmapImage { AutoPlay = true, UriSource = new Uri(msg.MediaPath) };
+            }
+            IsLightboxOpen = true;
+        }
+        catch (Exception ex)
+        {
+            ShowError($"No se pudo abrir el archivo multimedia: {ex.Message}");
+        }
+    }
+
+    [RelayCommand]
+    public void CloseLightbox()
+    {
+        IsLightboxOpen = false;
+        IsLightboxVideo = false;
+        LightboxVideoSourceChanged?.Invoke(null);
+        LightboxImage = null;
+        LightboxFilePath = null;
+    }
+
+    [RelayCommand]
+    public async Task OpenLightboxExternallyAsync()
+    {
+        if (string.IsNullOrEmpty(LightboxFilePath) || !File.Exists(LightboxFilePath)) return;
+        try
+        {
+            var file = await StorageFile.GetFileFromPathAsync(LightboxFilePath);
+            await Launcher.LaunchFileAsync(file);
+        }
+        catch (Exception ex)
+        {
+            ShowError($"No se pudo abrir externamente: {ex.Message}");
+        }
+    }
+
+    public async Task TogglePinChatAsync(ChatItem chat)
+    {
+        chat.IsPinned = !chat.IsPinned;
+        RefreshFilteredChats();
+        if (!IsDemoMode) await _core.SetPinnedAsync(chat.Id, chat.IsPinned);
+    }
+
+    public async Task ToggleArchiveChatAsync(ChatItem chat)
+    {
+        chat.IsArchived = !chat.IsArchived;
+        RefreshFilteredChats();
+        if (!IsDemoMode) await _core.SetArchivedAsync(chat.Id, chat.IsArchived);
+    }
+
+    public async Task MarkChatUnreadAsync(ChatItem chat)
+    {
+        if (chat.UnreadCount == 0) chat.UnreadCount = 1;
+        UpdateTotalUnread();
+        if (!IsDemoMode) await _core.MarkUnreadAsync(chat.Id);
+    }
+
+    [RelayCommand]
+    public void ToggleChatSearch()
+    {
+        IsChatSearchOpen = !IsChatSearchOpen;
+        if (!IsChatSearchOpen)
+        {
+            ChatSearchQuery = string.Empty;
+            MessageSearchResults.Clear();
+            OnPropertyChanged(nameof(HasSearchResults));
+        }
+    }
+
+    public async Task RunMessageSearchAsync()
+    {
+        var q = ChatSearchQuery.Trim();
+        MessageSearchResults.Clear();
+        if (q.Length < 2)
+        {
+            OnPropertyChanged(nameof(HasSearchResults));
+            return;
+        }
+
+        if (IsDemoMode)
+        {
+            foreach (var (chatId, list) in _demoMessages)
+            {
+                if (SelectedChat is not null && chatId != SelectedChat.Id) continue;
+                var chatName = _allChats.FirstOrDefault(c => c.Id == chatId)?.Name ?? chatId;
+                foreach (var m in list.Where(x => x.Text.Contains(q, StringComparison.OrdinalIgnoreCase)).OrderByDescending(x => x.Timestamp))
+                {
+                    MessageSearchResults.Add(new SearchResultItem
+                    {
+                        ChatId = m.ChatId,
+                        ChatName = chatName,
+                        MessageId = m.Id,
+                        SenderName = m.SenderName,
+                        Text = m.Text,
+                        Timestamp = m.Timestamp
+                    });
+                }
+            }
+            OnPropertyChanged(nameof(HasSearchResults));
+            return;
+        }
+
+        await _core.SearchMessagesAsync(q, SelectedChat?.Id);
+    }
+
+    [RelayCommand]
+    public void CopyMessageText(MessageItem? msg)
+    {
+        if (msg is null || string.IsNullOrEmpty(msg.Text)) return;
+        var dp = new DataPackage();
+        dp.SetText(msg.Text);
+        Clipboard.SetContent(dp);
+    }
+
+    [RelayCommand]
+    public void InsertEmoji(string emoji) => ComposerText += emoji;
+
+    [RelayCommand]
+    public void ClearError()
+    {
+        HasError = false;
+        ErrorBannerMessage = string.Empty;
+    }
+
+    [RelayCommand]
+    public void CycleTheme() => SelectedThemeIndex = (SelectedThemeIndex + 1) % 3;
+
+    partial void OnSelectedThemeIndexChanged(int value)
+    {
+        var theme = value switch
+        {
+            1 => ElementTheme.Light,
+            2 => ElementTheme.Dark,
+            _ => ElementTheme.Default
+        };
+        ThemeChangeRequested?.Invoke(theme);
+        if (_settingsLoaded)
+        {
+            _settings.Data.ThemeIndex = value;
+            _settings.Save();
+        }
+    }
+
+    partial void OnNotificationsEnabledChanged(bool value)
+    {
+        _notifications.IsEnabled = value;
+        if (_settingsLoaded)
+        {
+            _settings.Data.NotificationsEnabled = value;
+            _settings.Save();
+        }
+    }
+
+    partial void OnDirectSoundIndexChanged(int value)
+    {
+        var mode = SoundIndexToMode(value);
+        _notifications.DirectSoundMode = mode;
+        if (_settingsLoaded)
+        {
+            _settings.Data.NotificationSound = mode;
+            _settings.Save();
+        }
+    }
+
+    partial void OnGroupSoundIndexChanged(int value)
+    {
+        var mode = SoundIndexToMode(value);
+        _notifications.GroupSoundMode = mode;
+        if (_settingsLoaded)
+        {
+            _settings.Data.GroupNotificationSound = mode;
+            _settings.Save();
+        }
+    }
+
+    partial void OnNotificationVolumePercentChanged(double value)
+    {
+        var clamped = Math.Clamp(value, 0.0, 100.0);
+        _notifications.SoundVolume = clamped / 100.0;
+        OnPropertyChanged(nameof(NotificationVolumeLabel));
+        if (_settingsLoaded)
+        {
+            _settings.Data.NotificationSoundVolume = clamped / 100.0;
+            _settings.Save();
+        }
+    }
+
+    [RelayCommand]
+    public void PreviewDirectSound() => _notifications.PreviewSound(SoundIndexToMode(DirectSoundIndex));
+
+    [RelayCommand]
+    public void PreviewGroupSound() => _notifications.PreviewSound(SoundIndexToMode(GroupSoundIndex));
+
+    [RelayCommand]
+    public void TestWindowsNotification() => _notifications.ShowTestNotification();
+
+    public void SetCustomNotificationSound(string sourceFilePath)
+    {
+        var imported = _settings.ImportCustomNotificationSound(sourceFilePath);
+        if (string.IsNullOrWhiteSpace(imported)) return;
+
+        _notifications.CustomSoundPath = imported;
+        CustomSoundFileName = Path.GetFileName(imported);
+        HasCustomSoundFile = true;
+
+        if (DirectSoundIndex != 4 && GroupSoundIndex != 4)
+        {
+            DirectSoundIndex = 4;
+        }
+        _notifications.PreviewSound("custom");
+    }
+
+    [RelayCommand]
+    public void ClearCustomNotificationSound()
+    {
+        _settings.Data.CustomNotificationSoundPath = null;
+        _notifications.CustomSoundPath = null;
+        CustomSoundFileName = "Ningún archivo elegido";
+        HasCustomSoundFile = false;
+        if (DirectSoundIndex == 4) DirectSoundIndex = 0;
+        if (GroupSoundIndex == 4) GroupSoundIndex = 1;
+        _settings.Save();
+    }
+
+    private static int SoundModeToIndex(string? mode, int fallbackIndex) =>
+        (mode ?? string.Empty).Trim().ToLowerInvariant() switch
+        {
+            "receive" => 0,
+            "alert" => 1,
+            "system" => 2,
+            "none" => 3,
+            "custom" => 4,
+            _ => fallbackIndex
+        };
+
+    private static string SoundIndexToMode(int index) => index switch
+    {
+        0 => "receive",
+        1 => "alert",
+        2 => "system",
+        3 => "none",
+        4 => "custom",
+        _ => "receive"
+    };
+
+    partial void OnMinimizeToTrayOnCloseChanged(bool value)
+    {
+        if (_settingsLoaded)
+        {
+            _settings.Data.MinimizeToTray = value;
+            _settings.Save();
+        }
+    }
+
+    partial void OnLaunchOnStartupChanged(bool value)
+    {
+        if (_isSyncingStartup || !_settingsLoaded) return;
+        _ = ApplyStartupTaskAsync(value);
+    }
+
+    private async Task SyncStartupTaskStateAsync()
+    {
+        try
+        {
+            var task = await Windows.ApplicationModel.StartupTask.GetAsync("ZapWinStartup");
+            RunOnUi(() =>
+            {
+                _isSyncingStartup = true;
+                LaunchOnStartup = task.State is Windows.ApplicationModel.StartupTaskState.Enabled
+                    or Windows.ApplicationModel.StartupTaskState.EnabledByPolicy;
+                StartupStatusText = task.State switch
+                {
+                    Windows.ApplicationModel.StartupTaskState.DisabledByUser =>
+                        "Desactivado desde el Administrador de tareas de Windows.",
+                    Windows.ApplicationModel.StartupTaskState.DisabledByPolicy =>
+                        "Desactivado por la directiva del sistema.",
+                    Windows.ApplicationModel.StartupTaskState.Enabled or Windows.ApplicationModel.StartupTaskState.EnabledByPolicy =>
+                        "ZapWin se abrirá automáticamente al iniciar sesión.",
+                    _ => "Abre ZapWin automáticamente al iniciar sesión en Windows."
+                };
+                _isSyncingStartup = false;
+            });
+        }
+        catch
+        {
+        }
+    }
+
+    private async Task ApplyStartupTaskAsync(bool enable)
+    {
+        try
+        {
+            var task = await Windows.ApplicationModel.StartupTask.GetAsync("ZapWinStartup");
+            if (enable)
+            {
+                await task.RequestEnableAsync();
+            }
+            else
+            {
+                task.Disable();
+            }
+            await SyncStartupTaskStateAsync();
+        }
+        catch
+        {
+            RunOnUi(() =>
+            {
+                _isSyncingStartup = true;
+                LaunchOnStartup = false;
+                StartupStatusText = "Disponible cuando ZapWin se ejecuta como app empaquetada de Windows.";
+                _isSyncingStartup = false;
+            });
+        }
+    }
+
+    // --- Chat Wallpaper (ZapFast-compatible palette, adaptive doodles & custom image) ---
+    [RelayCommand]
+    public void OpenWallpaperPicker()
+    {
+        ActiveSection = NavSection.Wallpaper;
+        RefreshWallpaperState();
+        NotifyViewVisibility();
+    }
+
+    [RelayCommand]
+    public void CloseWallpaperPicker()
+    {
+        ActiveSection = NavSection.Settings;
+        NotifyViewVisibility();
+    }
+
+    public void SelectWallpaperColor(string key)
+    {
+        if (string.IsNullOrWhiteSpace(key)) return;
+
+        if (_isEffectiveDarkTheme)
+        {
+            _settings.Data.WallpaperColorDark = key;
+        }
+        else
+        {
+            _settings.Data.WallpaperColorLight = key;
+        }
+
+        // Choosing a solid color swatch returns from a custom image so the selected color is immediately visible
+        if (HasCustomWallpaper)
+        {
+            _settings.RemoveCustomWallpaper();
+            CustomWallpaperPath = string.Empty;
+        }
+        else
+        {
+            _settings.Save();
+        }
+
+        RefreshWallpaperState();
+    }
+
+    public void SetCustomWallpaperFromFile(string sourcePath)
+    {
+        var imported = _settings.ImportCustomWallpaper(sourcePath);
+        if (string.IsNullOrWhiteSpace(imported))
+        {
+            ShowError("No se pudo cargar la imagen de fondo seleccionada.");
+            return;
+        }
+        CustomWallpaperPath = imported;
+        RefreshWallpaperState();
+    }
+
+    [RelayCommand]
+    public void RemoveCustomWallpaper()
+    {
+        _settings.RemoveCustomWallpaper();
+        CustomWallpaperPath = string.Empty;
+        RefreshWallpaperState();
+    }
+
+    public void UpdateEffectiveDarkTheme(bool isDark)
+    {
+        bool changed = _isEffectiveDarkTheme != isDark;
+        _isEffectiveDarkTheme = isDark;
+        if (changed || WallpaperSwatches.Count == 0)
+        {
+            RefreshWallpaperState();
+        }
+    }
+
+    partial void OnShowWallpaperDoodlesChanged(bool value)
+    {
+        if (_settingsLoaded)
+        {
+            _settings.Data.ShowWallpaperDoodles = value;
+            _settings.Save();
+            RefreshWallpaperState();
+        }
+    }
+
+    partial void OnCustomWallpaperPathChanged(string value)
+    {
+        OnPropertyChanged(nameof(HasCustomWallpaper));
+    }
+
+    private void RefreshWallpaperState()
+    {
+        var selectedKey = _isEffectiveDarkTheme
+            ? _settings.Data.WallpaperColorDark
+            : _settings.Data.WallpaperColorLight;
+
+        var resolved = WallpaperPalette.Resolve(selectedKey, _isEffectiveDarkTheme);
+        ActiveWallpaperColor = resolved.ToColor();
+
+        var choices = WallpaperPalette.GetChoices(_isEffectiveDarkTheme);
+        bool rebuild = WallpaperSwatches.Count != choices.Count;
+        if (!rebuild)
+        {
+            for (int i = 0; i < choices.Count; i++)
+            {
+                if (!string.Equals(WallpaperSwatches[i].Key, choices[i].Key, StringComparison.Ordinal))
+                {
+                    rebuild = true;
+                    break;
+                }
+            }
+        }
+
+        bool hasCustom = HasCustomWallpaper;
+        if (rebuild)
+        {
+            WallpaperSwatches.Clear();
+            foreach (var choice in choices)
+            {
+                bool isSel = !hasCustom && string.Equals(choice.Key, resolved.Key, StringComparison.OrdinalIgnoreCase);
+                WallpaperSwatches.Add(WallpaperSwatchItem.Create(choice, isSel, _isEffectiveDarkTheme));
+            }
+        }
+        else
+        {
+            foreach (var item in WallpaperSwatches)
+            {
+                item.IsSelected = !hasCustom && string.Equals(item.Key, resolved.Key, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        WallpaperSummaryText = hasCustom
+            ? "Imagen personalizada"
+            : (ShowWallpaperDoodles ? $"{resolved.Label} · con dibujos" : $"{resolved.Label} · color sólido");
+        OnPropertyChanged(nameof(HasCustomWallpaper));
+    }
+
+    partial void OnHasPinConfiguredChanged(bool value) => OnPropertyChanged(nameof(PinStatusText));
+    partial void OnLockErrorMessageChanged(string value) => OnPropertyChanged(nameof(HasLockError));
+    partial void OnIsRecordingVoiceChanged(bool value) => OnPropertyChanged(nameof(CanRecordVoice));
+    partial void OnIsLoadingOlderMessagesChanged(bool value) => OnPropertyChanged(nameof(LoadOlderButtonText));
+    partial void OnIsLightboxVideoChanged(bool value) => OnPropertyChanged(nameof(IsLightboxImage));
+    partial void OnLightboxImageChanged(ImageSource? value) => OnPropertyChanged(nameof(IsLightboxImage));
+    partial void OnSelectedChatDisappearingIndexChanged(int value)
+    {
+        if (!_isSyncingDisappearing) _ = SetChatDisappearingIndexAsync(value);
+    }
+    partial void OnActiveCallPhaseChanged(string value)
+    {
+        OnPropertyChanged(nameof(HasIncomingCall));
+        OnPropertyChanged(nameof(HasActiveCallBanner));
+        OnPropertyChanged(nameof(ShowVideoCallOverlay));
+        OnPropertyChanged(nameof(CallStatusText));
+        OnPropertyChanged(nameof(CanStartVoiceCall));
+    }
+    partial void OnActiveCallIsVideoChanged(bool value)
+    {
+        OnPropertyChanged(nameof(HasActiveCallBanner));
+        OnPropertyChanged(nameof(ShowVideoCallOverlay));
+        OnPropertyChanged(nameof(CallStatusText));
+    }
+    partial void OnIsCallMutedChanged(bool value)
+    {
+        OnPropertyChanged(nameof(CallMuteGlyph));
+        OnPropertyChanged(nameof(CallMuteLabel));
+    }
+    partial void OnIsCallCameraEnabledChanged(bool value)
+    {
+        OnPropertyChanged(nameof(CallCameraGlyph));
+        OnPropertyChanged(nameof(CallCameraLabel));
+    }
+    partial void OnCommunitiesSubTabIndexChanged(int value)
+    {
+        OnPropertyChanged(nameof(ShowCommunitiesSubTab));
+        OnPropertyChanged(nameof(ShowChannelsSubTab));
+    }
+    partial void OnSelectedChannelChanged(ChannelItem? value)
+    {
+        OnPropertyChanged(nameof(HasSelectedChannel));
+        ChannelMessages.Clear();
+        OnPropertyChanged(nameof(HasChannelMessages));
+        if (value is null) return;
+
+        if (IsDemoMode)
+        {
+            if (_demoChannelMessages.TryGetValue(value.Id, out var list))
+            {
+                foreach (var dto in list)
+                {
+                    ChannelMessages.Add(MapMessage(dto, false));
+                }
+            }
+            OnPropertyChanged(nameof(HasChannelMessages));
+        }
+        else
+        {
+            _ = _core.LoadChannelMessagesAsync(value.Id);
+        }
+    }
+    partial void OnSearchQueryChanged(string value) => RefreshFilteredChats();
+    partial void OnSelectedFilterIndexChanged(int value) => RefreshFilteredChats();
+    partial void OnComposerTextChanged(string value)
+    {
+        OnPropertyChanged(nameof(CanSendMessage));
+        if (_isRestoringDraft) return;
+        if (SelectedChat is not null && EditingMessage is null)
+        {
+            if (string.IsNullOrWhiteSpace(value)) _chatDrafts.Remove(SelectedChat.Id);
+            else _chatDrafts[SelectedChat.Id] = value;
+        }
+        if (IsDemoMode || ConnectionState != ConnectionPhase.Connected || SelectedChat is null) return;
+
+        var chatId = SelectedChat.Id;
+        var now = DateTimeOffset.UtcNow;
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            if (_lastOutgoingTypingChatId == chatId)
+            {
+                _lastOutgoingTypingChatId = null;
+                _lastOutgoingTypingSent = DateTimeOffset.MinValue;
+                _ = _core.SendTypingAsync(chatId, "paused");
+            }
+        }
+        else if (_lastOutgoingTypingChatId != chatId || (now - _lastOutgoingTypingSent).TotalSeconds >= 4.0)
+        {
+            _lastOutgoingTypingChatId = chatId;
+            _lastOutgoingTypingSent = now;
+            _ = _core.SendTypingAsync(chatId, "typing");
+        }
+    }
+    partial void OnPendingAttachmentChanged(PendingAttachment? value)
+    {
+        if (value is null || !value.SupportsViewOnce)
+        {
+            IsSendViewOnceChecked = false;
+        }
+        OnPropertyChanged(nameof(HasPendingAttachment));
+        OnPropertyChanged(nameof(ShowAttachmentViewOnceToggle));
+        OnPropertyChanged(nameof(PendingAttachmentThumbnail));
+        OnPropertyChanged(nameof(CanSendMessage));
+    }
+
+    partial void OnIsSendViewOnceCheckedChanged(bool? value) =>
+        OnPropertyChanged(nameof(IsSendViewOnceEnabled));
+    partial void OnChatSearchQueryChanged(string value) => _ = RunMessageSearchAsync();
+    partial void OnPairCodeChanged(string value) => OnPropertyChanged(nameof(HasPairCode));
+    partial void OnQrImageChanged(BitmapImage? value) => OnPropertyChanged(nameof(HasQrImage));
+    partial void OnTotalUnreadCountChanged(int value)
+    {
+        OnPropertyChanged(nameof(HasTotalUnread));
+        _tray.UpdateUnreadBadge(value);
+    }
+    partial void OnIsDemoModeChanged(bool value)
+    {
+        OnPropertyChanged(nameof(ModeBadgeText));
+        OnPropertyChanged(nameof(CanSendMessage));
+        OnPropertyChanged(nameof(CanRecordVoice));
+        OnPropertyChanged(nameof(CanStartVoiceCall));
+        OnPropertyChanged(nameof(IsLiveConnected));
+        OnPropertyChanged(nameof(SelectedChatSubtitle));
+    }
+
+    partial void OnConnectionStateChanged(ConnectionPhase value)
+    {
+        OnPropertyChanged(nameof(CanSendMessage));
+        OnPropertyChanged(nameof(CanRecordVoice));
+        OnPropertyChanged(nameof(CanStartVoiceCall));
+        OnPropertyChanged(nameof(IsLiveConnected));
+        OnPropertyChanged(nameof(SelectedChatSubtitle));
+        NotifyViewVisibility();
+    }
+
+    partial void OnReplyingToChanged(QuotedPreview? value)
+    {
+        OnPropertyChanged(nameof(IsReplying));
+        OnPropertyChanged(nameof(ShowComposerContextBanner));
+        OnPropertyChanged(nameof(ReplyBannerTitle));
+        OnPropertyChanged(nameof(ReplyBannerText));
+    }
+
+    partial void OnEditingMessageChanged(MessageItem? value)
+    {
+        OnPropertyChanged(nameof(IsEditing));
+        OnPropertyChanged(nameof(ShowComposerContextBanner));
+        OnPropertyChanged(nameof(ReplyBannerTitle));
+        OnPropertyChanged(nameof(ReplyBannerText));
+    }
+
+    [RelayCommand]
+    public void CycleVoicePlaybackSpeed()
+    {
+        _audio.CyclePlaybackSpeed();
+    }
+
+    public async Task<List<MessageReceiptDto>> GetMessageReceiptsAsync(MessageItem msg)
+    {
+        if (IsDemoMode)
+        {
+            var baseTs = msg.Timestamp > 0 ? msg.Timestamp : DateTimeOffset.UtcNow.ToUnixTimeSeconds() - 300;
+            if (msg.IsGroupChat)
+            {
+                return
+                [
+                    new() { UserJid = "34677112233@s.whatsapp.net", Name = "Laura Gómez", DeliveredTs = baseTs + 4, ReadTs = baseTs + 18 },
+                    new() { UserJid = "34688112233@s.whatsapp.net", Name = "Carlos Vega", DeliveredTs = baseTs + 5, ReadTs = baseTs + 52 },
+                    new() { UserJid = "34611223344@s.whatsapp.net", Name = "Elena Martínez", DeliveredTs = baseTs + 7 }
+                ];
+            }
+            var peerName = SelectedChat?.Name ?? "Contacto";
+            return
+            [
+                new()
+                {
+                    UserJid = msg.ChatId,
+                    Name = peerName,
+                    DeliveredTs = baseTs + 2,
+                    ReadTs = msg.IsRead ? baseTs + 14 : null
+                }
+            ];
+        }
+
+        var tcs = new TaskCompletionSource<List<MessageReceiptDto>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _pendingReceiptsMsgId = msg.Id;
+        _pendingReceiptsTcs = tcs;
+        await _core.GetMessageReceiptsAsync(msg.ChatId, msg.Id);
+        var completed = await Task.WhenAny(tcs.Task, Task.Delay(2000));
+        return completed == tcs.Task ? await tcs.Task : [];
+    }
+
+    public void JumpToMessageById(string messageId)
+    {
+        if (string.IsNullOrWhiteSpace(messageId)) return;
+        var match = Messages.FirstOrDefault(m => m.Id == messageId);
+        if (match is not null)
+        {
+            ScrollToMessageRequested?.Invoke(match);
+        }
+    }
+
+    public void SelectAdjacentChat(int delta)
+    {
+        if (FilteredChats.Count == 0) return;
+        int idx = SelectedChat is null ? -1 : FilteredChats.IndexOf(SelectedChat);
+        int next = idx < 0
+            ? (delta >= 0 ? 0 : FilteredChats.Count - 1)
+            : Math.Clamp(idx + delta, 0, FilteredChats.Count - 1);
+        SelectedChat = FilteredChats[next];
+    }
+
+    private bool _suppressDateSeparatorRefresh;
+
+    private void RefreshMessageDateSeparators()
+    {
+        if (_suppressDateSeparatorRefresh) return;
+        DateTime? prevDay = null;
+        var speedLabel = _audio.PlaybackSpeedLabel;
+        Dictionary<string, MessageItem>? byId = null;
+        foreach (var msg in Messages)
+        {
+            if (msg.AudioSpeedLabel != speedLabel)
+            {
+                msg.AudioSpeedLabel = speedLabel;
+            }
+            if (msg.Quoted is not null && !string.IsNullOrEmpty(msg.Quoted.Id))
+            {
+                byId ??= Messages.GroupBy(m => m.Id).ToDictionary(g => g.Key, g => g.First());
+                if (byId.TryGetValue(msg.Quoted.Id, out var orig))
+                {
+                    var resolved = orig.FromMe
+                        ? "Tú"
+                        : (!string.IsNullOrWhiteSpace(orig.SenderName) ? orig.SenderName : null);
+                    if (!string.IsNullOrEmpty(resolved) && msg.QuotedSender != resolved)
+                    {
+                        msg.QuotedSenderOverride = resolved;
+                    }
+                }
+            }
+            if (msg.Timestamp > 0)
+            {
+                var day = DateTimeOffset.FromUnixTimeSeconds(msg.Timestamp).ToLocalTime().Date;
+                var label = (prevDay is null || prevDay.Value != day)
+                    ? MessageItem.FormatDateSeparator(msg.Timestamp)
+                    : string.Empty;
+                if (msg.DateSeparatorLabel != label)
+                {
+                    msg.DateSeparatorLabel = label;
+                }
+                prevDay = day;
+            }
+            else if (!string.IsNullOrEmpty(msg.DateSeparatorLabel))
+            {
+                msg.DateSeparatorLabel = string.Empty;
+            }
+        }
+    }
+
+    private CancellationToken ResetChatSwitchToken()
+    {
+        try
+        {
+            _chatSwitchCts?.Cancel();
+            _chatSwitchCts?.Dispose();
+        }
+        catch { }
+        _chatSwitchCts = new CancellationTokenSource();
+        return _chatSwitchCts.Token;
+    }
+
+    partial void OnSelectedChatChanged(ChatItem? value)
+    {
+        if (_isRefreshingChats) return;
+        ResetChatSwitchToken();
+
+        if (!string.IsNullOrEmpty(_lastDraftChatId) && EditingMessage is null)
+        {
+            if (!string.IsNullOrWhiteSpace(ComposerText))
+            {
+                _chatDrafts[_lastDraftChatId] = ComposerText;
+            }
+            else
+            {
+                _chatDrafts.Remove(_lastDraftChatId);
+            }
+        }
+        _lastDraftChatId = value?.Id;
+
+        _audio.Stop();
+        ReplyingTo = null;
+        EditingMessage = null;
+        PendingAttachment = null;
+        ShowScrollToBottomButton = false;
+        IsChatSearchOpen = false;
+        ChatSearchQuery = string.Empty;
+        MessageSearchResults.Clear();
+        OnPropertyChanged(nameof(HasSearchResults));
+
+        _isRestoringDraft = true;
+        ComposerText = value is not null && _chatDrafts.TryGetValue(value.Id, out var savedDraft)
+            ? savedDraft
+            : string.Empty;
+        _isRestoringDraft = false;
+
+        OnPropertyChanged(nameof(HasSelectedChat));
+        OnPropertyChanged(nameof(SelectedChatAvatarImage));
+        OnPropertyChanged(nameof(CanSendMessage));
+        OnPropertyChanged(nameof(CanRecordVoice));
+        OnPropertyChanged(nameof(CanStartVoiceCall));
+        OnPropertyChanged(nameof(ShowSelectedChatBlockButton));
+        OnPropertyChanged(nameof(ShowSelectedChatGroupInfo));
+        OnPropertyChanged(nameof(SelectedChatBlockButtonText));
+        OnPropertyChanged(nameof(SelectedChatMuteButtonText));
+        OnPropertyChanged(nameof(SelectedChatPinButtonText));
+        OnPropertyChanged(nameof(SelectedChatArchiveButtonText));
+        OnPropertyChanged(nameof(SelectedChatPhoneOrJid));
+        OnPropertyChanged(nameof(HasSelectedChatPhone));
+        OnPropertyChanged(nameof(SelectedChatSubtitle));
+
+        SelectedGroupMembers.Clear();
+        _pendingMentions.Clear();
+        CloseMentionPopup();
+        SelectedGroupDescription = string.Empty;
+        OnPropertyChanged(nameof(HasGroupMembers));
+        OnPropertyChanged(nameof(HasGroupDescription));
+
+        _isSyncingDisappearing = true;
+        SelectedChatDisappearingIndex = value?.DisappearingOptionIndex ?? 0;
+        _isSyncingDisappearing = false;
+        HasMoreOlderMessages = false;
+        IsLoadingOlderMessages = false;
+
+        if (value is not null && ActiveSection is NavSection.Link or NavSection.Settings or NavSection.Wallpaper or NavSection.Calls or NavSection.Statuses or NavSection.Starred or NavSection.Communities)
+        {
+            ActiveSection = NavSection.Chats;
+        }
+        NotifyViewVisibility();
+
+        if (value is null)
+        {
+            ReleaseMessages();
+            SharedMediaItems.Clear();
+            OnPropertyChanged(nameof(HasSharedMedia));
+            IsInfoPaneOpen = false;
+            return;
+        }
+
+        if (value.UnreadCount > 0)
+        {
+            value.UnreadCount = 0;
+            UpdateTotalUnread();
+            _notifications.ClearChatNotifications(value.Id);
+            if (!IsDemoMode) _ = _core.MarkReadAsync(value.Id);
+        }
+
+        if (IsDemoMode)
+        {
+            LoadDemoMessages(value);
+        }
+        else
+        {
+            ReleaseMessages();
+            _ = _core.LoadMessagesAsync(value.Id, 40);
+            if (!value.IsGroup)
+            {
+                _ = _core.SubscribePresenceAsync(value.Id);
+            }
+            if (IsInfoPaneOpen && value.IsGroup)
+            {
+                _ = _core.FetchGroupInfoAsync(value.Id);
+            }
+            if (string.IsNullOrEmpty(value.AvatarPath))
+            {
+                _ = _core.FetchAvatarAsync(value.Id);
+            }
+        }
+    }
+
+    private void NotifyViewVisibility()
+    {
+        OnPropertyChanged(nameof(ShowCallsView));
+        OnPropertyChanged(nameof(ShowStatusesView));
+        OnPropertyChanged(nameof(ShowStarredView));
+        OnPropertyChanged(nameof(ShowCommunitiesView));
+        OnPropertyChanged(nameof(ShowLinkView));
+        OnPropertyChanged(nameof(ShowSettingsView));
+        OnPropertyChanged(nameof(ShowWallpaperView));
+        OnPropertyChanged(nameof(ShowConversationView));
+        OnPropertyChanged(nameof(ShowEmptyConversationState));
+    }
+
+    private void LoadDemoMessages(ChatItem chat)
+    {
+        Messages.Clear();
+        if (_demoMessages.TryGetValue(chat.Id, out var list))
+        {
+            foreach (var dto in list)
+            {
+                Messages.Add(MapMessage(dto, chat.IsGroup));
+            }
+        }
+        RefreshSharedMedia();
+        ScrollToBottomRequested?.Invoke(false);
+    }
+
+    private void SendDemoAttachment(ChatItem chat, PendingAttachment att, string caption, QuotedPreview? quote)
+    {
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var dto = new MessageDto
+        {
+            Id = $"demo-att-{Guid.NewGuid():N}",
+            ChatId = chat.Id,
+            Sender = "me",
+            SenderName = "Tú",
+            FromMe = true,
+            Timestamp = now,
+            Text = string.IsNullOrEmpty(caption) ? (att.IsImage ? "📷 Foto" : att.FileName) : caption,
+            Kind = att.IsImage ? "image" : "document",
+            Status = "delivered",
+            MediaPath = att.FilePath,
+            MediaFilename = att.FileName,
+            MediaSize = (ulong)att.FileSizeBytes,
+            HasDownloadableMedia = true,
+            Quoted = quote is null ? null : new QuotedDto { Id = quote.Id, SenderName = quote.SenderName, Text = quote.Text }
+        };
+
+        if (!_demoMessages.TryGetValue(chat.Id, out var list))
+        {
+            list = [];
+            _demoMessages[chat.Id] = list;
+        }
+        list.Add(dto);
+        AppendAnimatedMessage(dto, chat.IsGroup);
+        chat.LastMessage = att.IsImage ? "📷 Foto" : $"📄 {att.FileName}";
+        chat.LastTimestamp = now;
+        RefreshFilteredChats();
+        ScrollToBottomRequested?.Invoke(true);
+    }
+
+    private void SendDemoMessage(ChatItem chat, string text, QuotedPreview? quote)
+    {
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var dto = new MessageDto
+        {
+            Id = $"demo-out-{Guid.NewGuid():N}",
+            ChatId = chat.Id,
+            Sender = "me",
+            SenderName = "Tú",
+            FromMe = true,
+            Timestamp = now,
+            Text = text,
+            Kind = "text",
+            Status = "sent",
+            Quoted = quote is null ? null : new QuotedDto { Id = quote.Id, SenderName = quote.SenderName, Text = quote.Text }
+        };
+
+        if (!_demoMessages.TryGetValue(chat.Id, out var list))
+        {
+            list = [];
+            _demoMessages[chat.Id] = list;
+        }
+        list.Add(dto);
+
+        var item = MapMessage(dto, chat.IsGroup);
+        item.AnimateEntrance = true;
+        Messages.Add(item);
+        chat.LastMessage = text;
+        chat.LastTimestamp = now;
+        RefreshFilteredChats();
+        ScrollToBottomRequested?.Invoke(true);
+
+        var chatId = chat.Id;
+        var chatName = chat.Name;
+        var isGroup = chat.IsGroup;
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(500);
+            RunOnUi(() => item.Status = "delivered");
+
+            await Task.Delay(800);
+            RunOnUi(() =>
+            {
+                item.Status = "read";
+                chat.TypingText = "escribiendo…";
+                if (SelectedChat?.Id == chatId) OnPropertyChanged(nameof(SelectedChatSubtitle));
+            });
+
+            await Task.Delay(1200);
+            RunOnUi(() =>
+            {
+                chat.TypingText = string.Empty;
+                if (SelectedChat?.Id == chatId) OnPropertyChanged(nameof(SelectedChatSubtitle));
+
+                var replyNow = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                var replyDto = new MessageDto
+                {
+                    Id = $"demo-in-{Guid.NewGuid():N}",
+                    ChatId = chatId,
+                    Sender = chatId,
+                    SenderName = isGroup ? "Carlos Vega" : chatName,
+                    FromMe = false,
+                    Timestamp = replyNow,
+                    Text = $"¡Recibido en ZapWin! ({text})",
+                    Kind = "text",
+                    Status = "received"
+                };
+
+                list.Add(replyDto);
+                chat.LastMessage = isGroup ? $"Carlos: {replyDto.Text}" : replyDto.Text;
+                chat.LastTimestamp = replyNow;
+
+                if (SelectedChat?.Id == chatId)
+                {
+                    AppendAnimatedMessage(replyDto, isGroup);
+                    ScrollToBottomRequested?.Invoke(true);
+                }
+                else
+                {
+                    chat.UnreadCount++;
+                    UpdateTotalUnread();
+                    _notifications.ShowIncomingMessage(chatId, chatName, replyDto.Text, isGroup);
+                }
+                RefreshFilteredChats();
+            });
+        });
+    }
+
+    private void OnAudioPlaybackChanged(string messageId, bool isPlaying, double progress, TimeSpan position)
+    {
+        RunOnUi(() =>
+        {
+            var msg = Messages.FirstOrDefault(m => m.Id == messageId);
+            if (msg is null) return;
+            msg.IsPlayingAudio = isPlaying;
+            msg.AudioProgress = progress;
+            msg.AudioPositionLabel = isPlaying || progress > 0
+                ? $"{(int)position.TotalMinutes}:{position.Seconds:D2}"
+                : string.Empty;
+        });
+    }
+
+    private void OnCoreError(string message) => RunOnUi(() => ShowError(message));
+
+    private void OnNotificationActivated(string chatId)
+    {
+        RunOnUi(() =>
+        {
+            BringWindowToFrontRequested?.Invoke();
+            var match = _allChats.FirstOrDefault(c => c.Id == chatId);
+            if (match is not null)
+            {
+                ActiveSection = NavSection.Chats;
+                SelectedChat = match;
+            }
+        });
+    }
+
+    private void OnNotificationQuickReplySubmitted(string chatId, string replyText)
+    {
+        RunOnUi(async () =>
+        {
+            if (string.IsNullOrWhiteSpace(chatId) || string.IsNullOrWhiteSpace(replyText) || IsDemoMode) return;
+            MarkChatReadSilently(chatId);
+            await _core.SendTextAsync(chatId, replyText.Trim());
+        });
+    }
+
+    private void OnNotificationMarkReadRequested(string chatId)
+    {
+        RunOnUi(() => MarkChatReadSilently(chatId));
+    }
+
+    private void OnNotificationPlayAudioRequested(string chatId, string msgId)
+    {
+        RunOnUi(() =>
+        {
+            BringWindowToFrontRequested?.Invoke();
+            var match = _allChats.FirstOrDefault(c => c.Id == chatId);
+            if (match is null) return;
+            ActiveSection = NavSection.Chats;
+            if (SelectedChat?.Id == match.Id)
+            {
+                var existing = Messages.FirstOrDefault(m => m.Id == msgId);
+                if (existing is not null)
+                {
+                    ToggleAudioPlayback(existing);
+                    return;
+                }
+            }
+            _pendingAutoPlayMessageId = msgId;
+            SelectedChat = match;
+        });
+    }
+
+    private void MarkChatReadSilently(string chatId)
+    {
+        var match = _allChats.FirstOrDefault(c => c.Id == chatId);
+        if (match is not null && match.UnreadCount > 0)
+        {
+            match.UnreadCount = 0;
+            UpdateTotalUnread();
+        }
+        _notifications.ClearChatNotifications(chatId);
+        if (!IsDemoMode)
+        {
+            _ = _core.MarkReadAsync(chatId);
+        }
+    }
+
+    private void PrunePendingNotificationToasts()
+    {
+        if (_pendingNotificationToasts.Count == 0) return;
+        var cutoff = DateTimeOffset.UtcNow.AddSeconds(-30);
+        var expired = _pendingNotificationToasts
+            .Where(kv => kv.Value.CreatedAt < cutoff)
+            .Select(kv => kv.Key)
+            .ToList();
+        foreach (var k in expired) _pendingNotificationToasts.Remove(k);
+        while (_pendingNotificationToasts.Count > 20)
+        {
+            var oldest = _pendingNotificationToasts.OrderBy(kv => kv.Value.CreatedAt).First().Key;
+            _pendingNotificationToasts.Remove(oldest);
+        }
+    }
+
+    private void OnCoreEventReceived(CoreEventEnvelope ev)
+    {
+        if (_disposed) return;
+        _eventQueue.Enqueue(ev);
+        ScheduleCoreEventDrain();
+    }
+
+    private void ScheduleCoreEventDrain()
+    {
+        if (_disposed) return;
+        if (Interlocked.CompareExchange(ref _eventDrainScheduled, 1, 0) != 0) return;
+
+        if (_dispatcher is null)
+        {
+            DrainCoreEventsOnUi();
+            return;
+        }
+
+        if (!_dispatcher.TryEnqueue(DrainCoreEventsOnUi))
+        {
+            Interlocked.Exchange(ref _eventDrainScheduled, 0);
+        }
+    }
+
+    private void DrainCoreEventsOnUi()
+    {
+        if (_disposed)
+        {
+            Interlocked.Exchange(ref _eventDrainScheduled, 0);
+            return;
+        }
+
+        var sw = Stopwatch.StartNew();
+        int processed = 0;
+        _deferChatListRefresh = true;
+        _chatListRefreshDirty = false;
+        try
+        {
+            while (processed < 64 && _eventQueue.TryDequeue(out var ev))
+            {
+                processed++;
+                if (!IsDemoMode)
+                {
+                    try
+                    {
+                        ProcessCoreEventOnUi(ev);
+                    }
+                    catch (Exception ex)
+                    {
+                        App.LogCrash($"CoreEvent.{ev.Type}", ex);
+                    }
+                }
+
+                if (sw.ElapsedMilliseconds >= 12)
+                {
+                    break;
+                }
+            }
+        }
+        finally
+        {
+            _deferChatListRefresh = false;
+            if (_chatListRefreshDirty)
+            {
+                _chatListRefreshDirty = false;
+                try
+                {
+                    RefreshFilteredChats();
+                }
+                catch (Exception ex)
+                {
+                    App.LogCrash("RefreshFilteredChats", ex);
+                }
+            }
+
+            Interlocked.Exchange(ref _eventDrainScheduled, 0);
+            if (!_eventQueue.IsEmpty && !_disposed)
+            {
+                ScheduleCoreEventDrain();
+            }
+        }
+    }
+
+    private async Task HandleStatusEventSafeAsync(CoreEventEnvelope ev)
+    {
+        try
+        {
+            await HandleStatusEventAsync(ev);
+        }
+        catch (Exception ex)
+        {
+            App.LogCrash("HandleStatusEventAsync", ex);
+        }
+    }
+
+    private void ProcessCoreEventOnUi(CoreEventEnvelope ev)
+    {
+        switch (ev.Type)
+        {
+            case "status":
+                _ = HandleStatusEventSafeAsync(ev);
+                break;
+
+                case "chats":
+                    if (ev.Chats is not null) MergeChats(ev.Chats);
+                    break;
+
+                case "chat_updated":
+                    if (ev.Chat is not null) UpsertSingleChat(ev.Chat);
+                    break;
+
+                case "chat_deleted":
+                    if (!string.IsNullOrEmpty(ev.ChatId)) RemoveSingleChat(ev.ChatId);
+                    break;
+
+                case "avatar_updated":
+                    if (!string.IsNullOrEmpty(ev.ChatId) && !string.IsNullOrEmpty(ev.AvatarPath))
+                    {
+                        _avatarCache[ev.ChatId] = ev.AvatarPath;
+                        if (IsMeJidMatch(ev.ChatId))
+                        {
+                            LoadMeAvatar(ev.AvatarPath);
+                        }
+                        var chat = _allChats.FirstOrDefault(c => c.Id == ev.ChatId);
+                        if (chat is not null)
+                        {
+                            chat.AvatarPath = ev.AvatarPath;
+                            if (SelectedChat?.Id == chat.Id) OnPropertyChanged(nameof(SelectedChatAvatarImage));
+                        }
+                        foreach (var msg in Messages)
+                        {
+                            if (!msg.FromMe && string.Equals(msg.Sender, ev.ChatId, StringComparison.OrdinalIgnoreCase))
+                            {
+                                msg.SenderAvatarPath = ev.AvatarPath;
+                            }
+                        }
+                    }
+                    break;
+
+                case "messages":
+                    if (SelectedChat is not null && ev.ChatId == SelectedChat.Id && ev.Messages is not null)
+                    {
+                        HasMoreOlderMessages = ev.HasMore;
+                        IsLoadingOlderMessages = false;
+                        if (ev.Prepend)
+                        {
+                            var anchor = Messages.FirstOrDefault();
+                            int added = 0;
+                            var existingIds = new HashSet<string>(Messages.Select(m => m.Id), StringComparer.Ordinal);
+                            _suppressDateSeparatorRefresh = true;
+                            try
+                            {
+                                foreach (var dto in ev.Messages.OrderBy(m => m.Timestamp))
+                                {
+                                    if (!existingIds.Add(dto.Id)) continue;
+                                    var mapped = MapMessage(dto, SelectedChat.IsGroup);
+                                    int pos = 0;
+                                    while (pos < Messages.Count && Messages[pos].Timestamp <= mapped.Timestamp)
+                                    {
+                                        pos++;
+                                    }
+                                    Messages.Insert(pos, mapped);
+                                    added++;
+                                }
+                            }
+                            finally
+                            {
+                                _suppressDateSeparatorRefresh = false;
+                            }
+                            if (added > 0)
+                            {
+                                RefreshMessageDateSeparators();
+                                if (anchor is not null)
+                                {
+                                    ScrollToMessageRequested?.Invoke(anchor);
+                                }
+                            }
+                        }
+                        else
+                        {
+                            _suppressDateSeparatorRefresh = true;
+                            try
+                            {
+                                ReleaseMessages();
+                                foreach (var dto in ev.Messages.OrderBy(m => m.Timestamp))
+                                {
+                                    Messages.Add(MapMessage(dto, SelectedChat.IsGroup));
+                                }
+                            }
+                            finally
+                            {
+                                _suppressDateSeparatorRefresh = false;
+                            }
+                            RefreshMessageDateSeparators();
+                            ScrollToBottomRequested?.Invoke(false);
+
+                            if (!string.IsNullOrEmpty(_pendingAutoPlayMessageId))
+                            {
+                                var targetId = _pendingAutoPlayMessageId;
+                                _pendingAutoPlayMessageId = null;
+                                var audioMsg = Messages.FirstOrDefault(m => m.Id == targetId);
+                                if (audioMsg is not null)
+                                {
+                                    ToggleAudioPlayback(audioMsg);
+                                }
+                            }
+                        }
+                        if (IsInfoPaneOpen) RefreshSharedMedia();
+                    }
+                    break;
+
+                case "message_added":
+                    if (ev.Message is not null)
+                    {
+                        if (!ev.Message.FromMe)
+                        {
+                            ClearChatTyping(ev.Message.ChatId);
+                        }
+                        bool isSelectedChat = SelectedChat is not null && ev.Message.ChatId == SelectedChat.Id;
+                        bool isViewingInForeground = isSelectedChat && MainWindow.IsAppWindowForeground();
+                        if (isSelectedChat)
+                        {
+                            if (Messages.All(m => m.Id != ev.Message.Id))
+                            {
+                                AppendAnimatedMessage(ev.Message, SelectedChat!.IsGroup);
+                                if (IsInfoPaneOpen) RefreshSharedMedia();
+                                ScrollToBottomRequested?.Invoke(true);
+                            }
+                            if (!ev.Message.FromMe && isViewingInForeground)
+                            {
+                                _ = _core.MarkReadAsync(SelectedChat!.Id);
+                            }
+                        }
+
+                        if (!isViewingInForeground && ev.Notify && !ev.Message.FromMe)
+                        {
+                            var chatMatch = _allChats.FirstOrDefault(c => c.Id == ev.Message.ChatId);
+                            if (chatMatch is not { IsMuted: true })
+                            {
+                                var chatName = chatMatch?.Name ?? ev.Message.SenderName;
+                                var isGroupChat = chatMatch?.IsGroup ?? ev.Message.ChatId.EndsWith("@g.us", StringComparison.OrdinalIgnoreCase);
+                                var avatarPath = isGroupChat && _avatarCache.TryGetValue(ev.Message.Sender, out var senderAv)
+                                    ? senderAv
+                                    : chatMatch?.AvatarPath;
+                                var previewPath = !string.IsNullOrWhiteSpace(ev.Message.MediaPath)
+                                    ? ev.Message.MediaPath
+                                    : ev.PreviewPath;
+
+                                var notifBody = ev.Message.IsViewOnce
+                                    ? $"① {ev.Message.Text}"
+                                    : ev.Message.Text;
+                                var payload = new IncomingNotificationPayload(
+                                    ChatId: ev.Message.ChatId,
+                                    MessageId: ev.Message.Id,
+                                    Title: chatName,
+                                    Body: notifBody,
+                                    IsGroup: isGroupChat,
+                                    GroupSenderName: isGroupChat ? ev.Message.SenderName : null,
+                                    Kind: ev.Message.Kind,
+                                    AvatarPath: avatarPath,
+                                    PreviewImagePath: previewPath,
+                                    DurationSecs: ev.Message.MediaDurationSecs,
+                                    SilentUpdate: false);
+
+                                _notifications.ShowIncomingMessage(payload);
+
+                                // Track media messages that auto-download shortly after arrival so we can
+                                // silently upgrade the live toast in-place with the crisp photo or sticker!
+                                if (ev.Message.Kind is "image" or "sticker" or "gif" &&
+                                    string.IsNullOrWhiteSpace(ev.Message.MediaPath))
+                                {
+                                    PrunePendingNotificationToasts();
+                                    _pendingNotificationToasts[ev.Message.Id] = (payload, DateTimeOffset.UtcNow);
+                                }
+                            }
+                        }
+                    }
+                    break;
+
+                case "message_updated":
+                    if (ev.Message is not null)
+                    {
+                        if (SelectedChat?.Id == ev.Message.ChatId)
+                        {
+                            var existing = Messages.FirstOrDefault(m => m.Id == ev.Message.Id);
+                            if (existing is not null)
+                            {
+                                existing.Text = ev.Message.Text;
+                                existing.Status = ev.Message.Status;
+                                existing.IsEdited = ev.Message.IsEdited;
+                                existing.IsDeleted = ev.Message.IsDeleted;
+                                existing.IsViewOnce = existing.IsViewOnce || ev.Message.IsViewOnce;
+                                existing.IsStarred = ev.Message.IsStarred;
+                                existing.IsDownloadingMedia = false;
+                                if (ev.Message.IsDeleted)
+                                {
+                                    existing.Kind = "text";
+                                    existing.HasDownloadableMedia = false;
+                                    existing.MediaPath = null;
+                                    existing.StickerAudioPath = null;
+                                    existing.LinkTitle = null;
+                                    existing.LinkDescription = null;
+                                    existing.LinkUrl = null;
+                                    existing.LinkThumbPath = null;
+                                    existing.SetPoll(null);
+                                    existing.ReleaseVisualResources();
+                                }
+                                else
+                                {
+                                    if (!string.IsNullOrEmpty(ev.Message.MediaPath)) existing.MediaPath = ev.Message.MediaPath;
+                                    if (!string.IsNullOrEmpty(ev.Message.StickerAudioPath)) existing.StickerAudioPath = ev.Message.StickerAudioPath;
+                                    if (ev.Message.Poll is not null) existing.SetPoll(ev.Message.Poll);
+                                }
+                                existing.SetReactions(ev.Message.Reactions);
+                            }
+                        }
+
+                        if (!string.IsNullOrWhiteSpace(ev.Message.MediaPath) &&
+                            string.Equals(_pendingOpenDocumentId, ev.Message.Id, StringComparison.Ordinal))
+                        {
+                            _pendingOpenDocumentId = null;
+                            _ = OpenLocalDocumentExternallyAsync(ev.Message.MediaPath, ev.Message.MediaFilename);
+                        }
+
+                        if (!string.IsNullOrWhiteSpace(ev.Message.MediaPath) &&
+                            _pendingNotificationToasts.Remove(ev.Message.Id, out var pending) &&
+                            (DateTimeOffset.UtcNow - pending.CreatedAt).TotalSeconds <= 30 &&
+                            File.Exists(ev.Message.MediaPath))
+                        {
+                            _notifications.ShowIncomingMessage(pending.Payload with
+                            {
+                                PreviewImagePath = ev.Message.MediaPath,
+                                SilentUpdate = true
+                            });
+                        }
+                    }
+                    break;
+
+                case "call_log":
+                    if (ev.Calls is not null)
+                    {
+                        CallHistory.Clear();
+                        foreach (var c in ev.Calls)
+                        {
+                            CallHistory.Add(MapCallEntry(c));
+                        }
+                        OnPropertyChanged(nameof(HasCallHistory));
+                    }
+                    break;
+
+                case "call_state":
+                    if (ev.Call is not null)
+                    {
+                        HandleCallStateEvent(ev.Call);
+                    }
+                    break;
+
+                case "starred_messages":
+                    if (ev.Messages is not null)
+                    {
+                        StarredMessages.Clear();
+                        foreach (var dto in ev.Messages)
+                        {
+                            var isGroup = _allChats.FirstOrDefault(c => c.Id == dto.ChatId)?.IsGroup ?? false;
+                            StarredMessages.Add(MapMessage(dto, isGroup));
+                        }
+                        OnPropertyChanged(nameof(HasStarredMessages));
+                    }
+                    break;
+
+                case "communities":
+                    if (ev.Communities is not null)
+                    {
+                        SetCommunitiesFromDtos(ev.Communities);
+                    }
+                    break;
+
+                case "channels":
+                    if (ev.Channels is not null)
+                    {
+                        SetChannelsFromDtos(ev.Channels);
+                    }
+                    break;
+
+                case "channel_messages":
+                    if (SelectedChannel is not null && ev.ChannelId == SelectedChannel.Id && ev.Messages is not null)
+                    {
+                        ChannelMessages.Clear();
+                        foreach (var dto in ev.Messages)
+                        {
+                            ChannelMessages.Add(MapMessage(dto, false));
+                        }
+                        OnPropertyChanged(nameof(HasChannelMessages));
+                    }
+                    break;
+
+                case "message_deleted":
+                    if (!string.IsNullOrEmpty(ev.MessageId) && SelectedChat?.Id == ev.ChatId)
+                    {
+                        var target = Messages.FirstOrDefault(m => m.Id == ev.MessageId);
+                        if (target is not null) Messages.Remove(target);
+                    }
+                    break;
+
+                case "search_results":
+                    if (ev.Results is not null)
+                    {
+                        MessageSearchResults.Clear();
+                        foreach (var m in ev.Results)
+                        {
+                            var chatName = _allChats.FirstOrDefault(c => c.Id == m.ChatId)?.Name ?? m.ChatId;
+                            MessageSearchResults.Add(new SearchResultItem
+                            {
+                                ChatId = m.ChatId,
+                                ChatName = chatName,
+                                MessageId = m.Id,
+                                SenderName = m.SenderName,
+                                Text = m.Text,
+                                Timestamp = m.Timestamp
+                            });
+                        }
+                        OnPropertyChanged(nameof(HasSearchResults));
+                    }
+                    break;
+
+                case "typing":
+                    if (!string.IsNullOrEmpty(ev.ChatId))
+                    {
+                        var chat = _allChats.FirstOrDefault(c => c.Id == ev.ChatId);
+                        if (chat is not null)
+                        {
+                            var nextText = ev.Activity switch
+                            {
+                                "typing" => "escribiendo…",
+                                "recording" => "grabando audio…",
+                                _ => string.Empty
+                            };
+                            chat.TypingText = nextText;
+                            if (!string.IsNullOrEmpty(nextText))
+                            {
+                                _typingExpiry[chat.Id] = DateTimeOffset.UtcNow.AddSeconds(9);
+                            }
+                            else
+                            {
+                                _typingExpiry.Remove(chat.Id);
+                            }
+                            if (SelectedChat?.Id == chat.Id) OnPropertyChanged(nameof(SelectedChatSubtitle));
+                        }
+                    }
+                    break;
+
+                case "presence":
+                    if (!string.IsNullOrEmpty(ev.ChatId))
+                    {
+                        var chat = _allChats.FirstOrDefault(c => c.Id == ev.ChatId);
+                        if (chat is not null)
+                        {
+                            if (ev.Online)
+                            {
+                                chat.PresenceText = "En línea";
+                            }
+                            else if (ev.LastSeen is > 0)
+                            {
+                                var dt = DateTimeOffset.FromUnixTimeSeconds(ev.LastSeen.Value).ToLocalTime();
+                                var nowLocal = DateTimeOffset.Now;
+                                chat.PresenceText = dt.Date == nowLocal.Date
+                                    ? $"Últ. vez hoy a las {dt:HH:mm}"
+                                    : (dt.Date == nowLocal.Date.AddDays(-1)
+                                        ? $"Últ. vez ayer a las {dt:HH:mm}"
+                                        : $"Últ. vez el {dt:dd/MM} a las {dt:HH:mm}");
+                            }
+                            else
+                            {
+                                chat.PresenceText = string.Empty;
+                            }
+                            if (SelectedChat?.Id == chat.Id) OnPropertyChanged(nameof(SelectedChatSubtitle));
+                        }
+                    }
+                    break;
+
+                case "contacts":
+                    if (ev.Contacts is not null)
+                    {
+                        Contacts.Clear();
+                        foreach (var c in ev.Contacts)
+                        {
+                            Contacts.Add(new ContactItem { Jid = c.Jid, Name = c.Name });
+                        }
+                    }
+                    break;
+
+                case "group_info":
+                    if (SelectedChat is not null && ev.ChatId == SelectedChat.Id)
+                    {
+                        SelectedGroupDescription = ev.Description ?? string.Empty;
+                        SelectedGroupMembers.Clear();
+                        if (ev.Participants is not null)
+                        {
+                            foreach (var p in ev.Participants)
+                            {
+                                SelectedGroupMembers.Add(new GroupMemberItem
+                                {
+                                    Jid = p.Jid,
+                                    Name = p.Name,
+                                    IsAdmin = p.IsAdmin
+                                });
+                            }
+                        }
+                        OnPropertyChanged(nameof(HasGroupMembers));
+                        OnPropertyChanged(nameof(HasGroupDescription));
+                    }
+                    break;
+
+                case "message_receipts":
+                    if (_pendingReceiptsTcs is not null && ev.MessageId == _pendingReceiptsMsgId)
+                    {
+                        _pendingReceiptsTcs.TrySetResult(ev.Receipts ?? []);
+                        _pendingReceiptsTcs = null;
+                        _pendingReceiptsMsgId = null;
+                    }
+                    break;
+
+                case "stickers":
+                    _rawSyncedStickers = ev.Stickers?.ToList() ?? [];
+                    // Keep SyncedStickers decoded only if already open; otherwise decode lazily when picker opens!
+                    if (SyncedStickers.Count > 0)
+                    {
+                        SyncedStickers.Clear();
+                        EnsureSyncedStickersLoaded();
+                    }
+                    else
+                    {
+                        OnPropertyChanged(nameof(HasSyncedStickers));
+                    }
+                    break;
+
+                case "statuses":
+                    StatusStories.Clear();
+                    if (ev.Statuses is not null)
+                    {
+                        foreach (var st in ev.Statuses)
+                        {
+                            StatusStories.Add(MapStatus(st));
+                        }
+                    }
+                    OnPropertyChanged(nameof(HasStatuses));
+                    break;
+
+                case "status_added":
+                    if (ev.StatusItem is not null)
+                    {
+                        var mapped = MapStatus(ev.StatusItem);
+                        var existingIdx = -1;
+                        for (int i = 0; i < StatusStories.Count; i++)
+                        {
+                            if (StatusStories[i].Id == mapped.Id) { existingIdx = i; break; }
+                        }
+                        if (existingIdx >= 0) StatusStories[existingIdx] = mapped;
+                        else StatusStories.Insert(0, mapped);
+                        OnPropertyChanged(nameof(HasStatuses));
+                    }
+                    break;
+
+                case "sync_progress":
+                    SyncProgress = ev.Progress;
+                    IsSyncing = ev.Progress > 0 && ev.Progress < 100;
+                    break;
+        }
+    }
+
+    private async Task HandleStatusEventAsync(CoreEventEnvelope ev)
+    {
+        if (!string.IsNullOrWhiteSpace(ev.MeName))
+        {
+            MeDisplayName = ev.MeName;
+            var active = _settings.GetActiveAccount();
+            if (active.Label == "Principal" || active.Label.StartsWith("Cuenta "))
+            {
+                active.Label = ev.MeName;
+                ActiveAccountLabel = active.Label;
+                ActiveAccountInitials = active.Initials;
+                _settings.Save();
+            }
+        }
+        if (!string.IsNullOrWhiteSpace(ev.MeJid))
+        {
+            _meRawJid = ev.MeJid;
+            var formattedMe = ChatItem.FormatPhoneFromJidOrNumber(null, ev.MeJid);
+            MeJid = formattedMe ?? ev.MeJid;
+            var active = _settings.GetActiveAccount();
+            if (!string.IsNullOrWhiteSpace(formattedMe))
+            {
+                active.PhoneHint = formattedMe;
+                _settings.Save();
+            }
+            if (_avatarCache.TryGetValue(_meRawJid, out var cachedMeAvatar))
+            {
+                LoadMeAvatar(cachedMeAvatar);
+            }
+            else if (ev.Status == "connected")
+            {
+                _ = _core.FetchAvatarAsync(_meRawJid);
+            }
+        }
+
+        ConnectionState = ev.Status switch
+        {
+            "starting" => ConnectionPhase.Starting,
+            "unlinked" => ConnectionPhase.Unlinked,
+            "connecting" => ConnectionPhase.Connecting,
+            "connected" => ConnectionPhase.Connected,
+            "disconnected" => ConnectionPhase.Disconnected,
+            "logged_out" => ConnectionPhase.LoggedOut,
+            "failed" => ConnectionPhase.Failed,
+            _ => ConnectionPhase.Starting
+        };
+
+        StatusSummary = ConnectionState switch
+        {
+            ConnectionPhase.Starting => $"Iniciando ({ActiveAccountLabel})…",
+            ConnectionPhase.Unlinked => ev.Reason ?? "Escanea el código QR o enlaza por número",
+            ConnectionPhase.Connecting => "Conectando a WhatsApp…",
+            ConnectionPhase.Connected => string.IsNullOrWhiteSpace(MeDisplayName) || MeDisplayName == "Sin vincular"
+                ? $"Conectado · {ActiveAccountLabel}"
+                : $"Conectado como {MeDisplayName}",
+            ConnectionPhase.Disconnected => string.IsNullOrWhiteSpace(ev.Reason)
+                ? "Desconectado · Reintentando…"
+                : $"Desconectado: {ev.Reason}",
+            ConnectionPhase.LoggedOut => "Sesión cerrada desde el teléfono",
+            ConnectionPhase.Failed => ev.Reason ?? "Error de conexión",
+            _ => StatusSummary
+        };
+
+        TitleBarSubtitle = ConnectionState switch
+        {
+            ConnectionPhase.Connected => $"{ActiveAccountLabel} · Conectado",
+            ConnectionPhase.Unlinked => $"{ActiveAccountLabel} · Vincular dispositivo",
+            ConnectionPhase.Connecting => $"{ActiveAccountLabel} · Conectando…",
+            ConnectionPhase.Disconnected => $"{ActiveAccountLabel} · Sin conexión",
+            _ => ActiveAccountLabel
+        };
+
+        if (!string.IsNullOrEmpty(ev.PairCode)) PairCode = ev.PairCode;
+
+        if (!string.IsNullOrEmpty(ev.Qr))
+        {
+            IsWaitingForQr = false;
+            QrImage = await QrRenderService.RenderQrAsync(ev.Qr);
+        }
+        else if (ConnectionState == ConnectionPhase.Connected)
+        {
+            IsWaitingForQr = false;
+            QrImage = null;
+            PairCode = string.Empty;
+            if (ActiveSection == NavSection.Link) ActiveSection = NavSection.Chats;
+            _ = _core.ListCallsAsync();
+            _ = _core.ListStarredAsync();
+        }
+        else if (ConnectionState == ConnectionPhase.Unlinked)
+        {
+            IsWaitingForQr = QrImage is null;
+        }
+
+        NotifyViewVisibility();
+    }
+
+    private bool IsMeJidMatch(string jid)
+    {
+        if (string.IsNullOrWhiteSpace(_meRawJid) || string.IsNullOrWhiteSpace(jid)) return false;
+        if (string.Equals(jid, _meRawJid, StringComparison.OrdinalIgnoreCase)) return true;
+        var meBare = _meRawJid.Split('@')[0].Split(':')[0];
+        var jidBare = jid.Split('@')[0].Split(':')[0];
+        return !string.IsNullOrEmpty(meBare) && string.Equals(meBare, jidBare, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void ReleaseMessages()
+    {
+        foreach (var msg in Messages)
+        {
+            msg.ReleaseVisualResources();
+        }
+        Messages.Clear();
+    }
+
+    public void EnsureSyncedStickersLoaded()
+    {
+        if (SyncedStickers.Count > 0 || _rawSyncedStickers.Count == 0) return;
+        foreach (var s in _rawSyncedStickers)
+        {
+            if (!File.Exists(s.Path)) continue;
+            var bmp = Helpers.ImageCache.GetOrLoad(s.Path, decodePixelWidth: 96, autoPlay: true);
+            SyncedStickers.Add(new StickerPackItem
+            {
+                Id = s.Id,
+                Name = !string.IsNullOrWhiteSpace(s.AudioPath)
+                    ? "🔊 Sticker con audio"
+                    : (s.IsFavorite ? "Sticker favorito" : "Sticker reciente"),
+                FilePath = s.Path,
+                SendPath = s.SendPath ?? s.Path,
+                AudioPath = s.AudioPath,
+                IsFavorite = s.IsFavorite,
+                Preview = bmp
+            });
+        }
+        OnPropertyChanged(nameof(HasSyncedStickers));
+    }
+
+    public void ReleasePickerMedia()
+    {
+        if (GifResults.Count > 0)
+        {
+            GifResults.Clear();
+            OnPropertyChanged(nameof(HasGifResults));
+        }
+        if (SyncedStickers.Count > 0)
+        {
+            SyncedStickers.Clear();
+            OnPropertyChanged(nameof(HasSyncedStickers));
+        }
+        Helpers.ImageCache.PruneDeadEntries();
+    }
+
+    public void TrimMemoryForBackground()
+    {
+        CloseLightbox();
+        CloseMentionPopup();
+        ReleasePickerMedia();
+        SelectedChat = null;
+        if (SharedMediaItems.Count > 0)
+        {
+            SharedMediaItems.Clear();
+            OnPropertyChanged(nameof(HasSharedMedia));
+        }
+    }
+
+    private void LoadMeAvatar(string path)
+    {
+        MeAvatarImage = Helpers.ImageCache.GetOrLoad(path, decodePixelWidth: 64);
+    }
+
+    private static bool IsNonChatBroadcastOrChannel(string? jid) =>
+        !string.IsNullOrEmpty(jid) &&
+        (jid.EndsWith("@newsletter", StringComparison.OrdinalIgnoreCase) ||
+         jid.EndsWith("@broadcast", StringComparison.OrdinalIgnoreCase));
+
+    private void MergeChats(List<ChatDto> incoming)
+    {
+        var existingById = new Dictionary<string, ChatItem>(_allChats.Count, StringComparer.Ordinal);
+        foreach (var c in _allChats)
+        {
+            existingById[c.Id] = c;
+        }
+
+        var incomingIds = new HashSet<string>(incoming.Count, StringComparer.Ordinal);
+        foreach (var dto in incoming)
+        {
+            if (IsNonChatBroadcastOrChannel(dto.Id)) continue;
+            incomingIds.Add(dto.Id);
+            if (!string.IsNullOrWhiteSpace(dto.AvatarPath))
+            {
+                _avatarCache[dto.Id] = dto.AvatarPath;
+                if (IsMeJidMatch(dto.Id)) LoadMeAvatar(dto.AvatarPath);
+            }
+            if (existingById.TryGetValue(dto.Id, out var existing))
+            {
+                var prevPhone = existing.Phone;
+                UpdateChatFields(existing, dto);
+                if (SelectedChat?.Id == existing.Id && !string.Equals(prevPhone, existing.Phone, StringComparison.Ordinal))
+                {
+                    OnPropertyChanged(nameof(SelectedChatPhoneOrJid));
+                }
+            }
+            else
+            {
+                var mapped = MapChat(dto);
+                _allChats.Add(mapped);
+                existingById[mapped.Id] = mapped;
+            }
+        }
+
+        // Remove chats that were deleted on the phone or merged in archive.db
+        if (_allChats.Count > 0)
+        {
+            for (int i = _allChats.Count - 1; i >= 0; i--)
+            {
+                if (!incomingIds.Contains(_allChats[i].Id))
+                {
+                    var removedId = _allChats[i].Id;
+                    _allChats.RemoveAt(i);
+                    _notifications.ClearChatNotifications(removedId);
+                    if (SelectedChat?.Id == removedId)
+                    {
+                        SelectedChat = null;
+                    }
+                }
+            }
+        }
+
+        RefreshFilteredChats();
+    }
+
+    private void RemoveSingleChat(string chatId)
+    {
+        var idx = _allChats.FindIndex(c => c.Id == chatId);
+        if (idx >= 0)
+        {
+            _allChats.RemoveAt(idx);
+        }
+        _notifications.ClearChatNotifications(chatId);
+        if (SelectedChat?.Id == chatId)
+        {
+            SelectedChat = null;
+        }
+        RefreshFilteredChats();
+    }
+
+    private void UpsertSingleChat(ChatDto dto)
+    {
+        if (IsNonChatBroadcastOrChannel(dto.Id)) return;
+        if (!string.IsNullOrWhiteSpace(dto.AvatarPath)) _avatarCache[dto.Id] = dto.AvatarPath;
+        var existing = _allChats.FirstOrDefault(c => c.Id == dto.Id);
+        if (existing is not null)
+        {
+            var prevPhone = existing.Phone;
+            bool orderOrFilterChanged =
+                existing.IsPinned != dto.IsPinned ||
+                existing.IsArchived != dto.IsArchived ||
+                existing.LastTimestamp != dto.LastTimestamp ||
+                existing.UnreadCount != dto.UnreadCount;
+            UpdateChatFields(existing, dto);
+            if (SelectedChat?.Id == existing.Id && !string.Equals(prevPhone, existing.Phone, StringComparison.Ordinal))
+            {
+                OnPropertyChanged(nameof(SelectedChatPhoneOrJid));
+            }
+            if (!orderOrFilterChanged)
+            {
+                return;
+            }
+        }
+        else
+        {
+            _allChats.Add(MapChat(dto));
+        }
+        RefreshFilteredChats();
+    }
+
+    private void RefreshFilteredChats()
+    {
+        if (_deferChatListRefresh)
+        {
+            _chatListRefreshDirty = true;
+            return;
+        }
+
+        IEnumerable<ChatItem> query = _allChats;
+
+        if (ActiveSection == NavSection.Archived)
+        {
+            query = query.Where(c => c.IsArchived);
+        }
+        else
+        {
+            query = query.Where(c => !c.IsArchived);
+            if (ActiveSection == NavSection.Unread || SelectedFilterIndex == 1)
+            {
+                query = query.Where(c => c.UnreadCount > 0);
+            }
+            else if (SelectedFilterIndex == 2)
+            {
+                query = query.Where(c => c.IsGroup);
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(SearchQuery))
+        {
+            var needle = SearchQuery.Trim();
+            query = query.Where(c =>
+                c.Name.Contains(needle, StringComparison.OrdinalIgnoreCase) ||
+                c.LastMessage.Contains(needle, StringComparison.OrdinalIgnoreCase));
+        }
+
+        var ordered = query
+            .OrderByDescending(c => c.IsPinned)
+            .ThenByDescending(c => c.LastTimestamp)
+            .ToList();
+
+        // Fast path: if the exact same ChatItem sequence is already in FilteredChats, avoid Clear() flicker
+        if (FilteredChats.Count == ordered.Count)
+        {
+            bool sameOrder = true;
+            for (int i = 0; i < ordered.Count; i++)
+            {
+                if (!ReferenceEquals(FilteredChats[i], ordered[i]))
+                {
+                    sameOrder = false;
+                    break;
+                }
+            }
+            if (sameOrder)
+            {
+                UpdateTotalUnread();
+                return;
+            }
+        }
+
+        var previousSelected = SelectedChat;
+        _isRefreshingChats = true;
+        try
+        {
+            // Diff in-place (Remove / Insert / Move) instead of Clear() so SelectedChat
+            // NEVER drops to null and the open conversation NEVER blinks when a chat moves to top!
+            var targetSet = new HashSet<ChatItem>(ordered);
+            for (int i = FilteredChats.Count - 1; i >= 0; i--)
+            {
+                if (!targetSet.Contains(FilteredChats[i]))
+                {
+                    FilteredChats.RemoveAt(i);
+                }
+            }
+
+            for (int targetIdx = 0; targetIdx < ordered.Count; targetIdx++)
+            {
+                var item = ordered[targetIdx];
+                if (targetIdx < FilteredChats.Count && ReferenceEquals(FilteredChats[targetIdx], item))
+                {
+                    continue;
+                }
+
+                int curIdx = -1;
+                for (int j = targetIdx + 1; j < FilteredChats.Count; j++)
+                {
+                    if (ReferenceEquals(FilteredChats[j], item))
+                    {
+                        curIdx = j;
+                        break;
+                    }
+                }
+
+                if (curIdx < 0)
+                {
+                    FilteredChats.Insert(targetIdx, item);
+                }
+                else
+                {
+                    FilteredChats.Move(curIdx, targetIdx);
+                }
+            }
+
+            if (previousSelected is not null && targetSet.Contains(previousSelected))
+            {
+                if (!ReferenceEquals(SelectedChat, previousSelected))
+                {
+                    SelectedChat = previousSelected;
+                }
+            }
+            else if (previousSelected is not null)
+            {
+                SelectedChat = ordered.FirstOrDefault(c => c.Id == previousSelected.Id);
+            }
+        }
+        finally
+        {
+            _isRefreshingChats = false;
+        }
+
+        if (!ReferenceEquals(SelectedChat, previousSelected))
+        {
+            OnPropertyChanged(nameof(SelectedChat));
+            OnPropertyChanged(nameof(HasSelectedChat));
+            OnPropertyChanged(nameof(SelectedChatAvatarImage));
+            OnPropertyChanged(nameof(CanSendMessage));
+            OnPropertyChanged(nameof(CanRecordVoice));
+            NotifyViewVisibility();
+        }
+        UpdateTotalUnread();
+    }
+
+    private void UpdateTotalUnread()
+    {
+        TotalUnreadCount = _allChats.Where(c => !c.IsArchived).Sum(c => c.UnreadCount);
+    }
+
+    public void ShowError(string message)
+    {
+        ErrorBannerMessage = message;
+        HasError = true;
+    }
+
+    private void HandleCallStateEvent(CallStateDto call)
+    {
+        if (call.Phase is "idle" or "ended" or "missed" or "rejected")
+        {
+            if (!string.IsNullOrWhiteSpace(call.Reason) && call.Phase == "ended")
+            {
+                StatusSummary = call.Reason;
+            }
+            EndLocalCallState();
+            return;
+        }
+
+        ActiveCallId = call.CallId;
+        ActiveCallChatId = call.ChatId;
+        ActiveCallPeerName = string.IsNullOrWhiteSpace(call.PeerName) ? call.ChatId : call.PeerName;
+        ActiveCallIsVideo = call.IsVideo;
+        IsCallMuted = call.Muted;
+        IsCallCameraEnabled = call.IsCameraEnabled;
+
+        if (call.IsVideo && call.VideoPort is > 0 && _activeVideoPort != call.VideoPort)
+        {
+            _activeVideoPort = call.VideoPort;
+            _videoCall.CameraEnabled = call.IsCameraEnabled;
+            _ = _videoCall.StartAsync(call.VideoPort, isDemo: false);
+        }
+
+        if (call.Phase == "active")
+        {
+            if (!_callConnectedAt.HasValue)
+            {
+                _callConnectedAt = DateTimeOffset.UtcNow;
+                _callTimer?.Start();
+            }
+        }
+        else if (call.Phase == "incoming")
+        {
+            var msg = call.IsVideo ? "📹 Videollamada entrante de WhatsApp" : "📞 Llamada entrante de WhatsApp";
+            _notifications.ShowIncomingMessage(call.ChatId, ActiveCallPeerName, msg, isGroup: false);
+        }
+
+        ActiveCallPhase = call.Phase;
+    }
+
+    private static CallEntryItem MapCallEntry(CallEntryDto dto) => new()
+    {
+        Id = dto.Id,
+        ChatId = dto.ChatId,
+        PeerName = string.IsNullOrWhiteSpace(dto.PeerName) ? dto.ChatId : dto.PeerName,
+        IsVideo = dto.IsVideo,
+        IsIncoming = dto.IsIncoming,
+        Outcome = dto.Outcome,
+        Timestamp = dto.Timestamp,
+        DurationSecs = dto.DurationSecs
+    };
+
+    private static string ResolveChatDisplayName(ChatDto dto)
+    {
+        var raw = (dto.Name ?? string.Empty).Trim();
+        if (dto.IsGroup)
+        {
+            return string.IsNullOrWhiteSpace(raw) ? dto.Id : raw;
+        }
+
+        // Detect fallback phone-only names ("+34612345678" or raw LID digits)
+        bool isPhoneLike = !string.IsNullOrEmpty(raw) &&
+            raw.TrimStart('+').Length >= 7 &&
+            raw.TrimStart('+').All(c => char.IsDigit(c) || c == ' ' || c == '-');
+
+        if (string.IsNullOrWhiteSpace(raw) || raw == dto.Id || raw.Contains('@') || isPhoneLike)
+        {
+            var formattedPhone = ChatItem.FormatPhoneFromJidOrNumber(dto.Phone, dto.Id);
+            if (!string.IsNullOrEmpty(formattedPhone))
+            {
+                return formattedPhone;
+            }
+            if (dto.Id.EndsWith("@lid", StringComparison.OrdinalIgnoreCase))
+            {
+                return "Contacto";
+            }
+        }
+
+        return string.IsNullOrWhiteSpace(raw) ? "Contacto" : raw;
+    }
+
+    private static ChatItem MapChat(ChatDto dto) => new()
+    {
+        Id = dto.Id,
+        Name = ResolveChatDisplayName(dto),
+        Phone = dto.Phone,
+        IsGroup = dto.IsGroup,
+        LastMessage = dto.LastMessage,
+        LastTimestamp = dto.LastTimestamp,
+        LastFromMe = dto.LastFromMe,
+        LastStatus = dto.LastStatus,
+        UnreadCount = dto.UnreadCount,
+        IsPinned = dto.IsPinned,
+        IsArchived = dto.IsArchived,
+        IsMuted = dto.IsMuted,
+        AvatarPath = dto.AvatarPath,
+        DisappearingSecs = dto.DisappearingSecs,
+        IsBlocked = dto.IsBlocked
+    };
+
+    private static void UpdateChatFields(ChatItem target, ChatDto dto)
+    {
+        var resolvedName = ResolveChatDisplayName(dto);
+        if (!string.IsNullOrWhiteSpace(resolvedName)) target.Name = resolvedName;
+        if (!string.IsNullOrWhiteSpace(dto.Phone)) target.Phone = dto.Phone;
+        target.IsGroup = dto.IsGroup;
+        target.LastMessage = dto.LastMessage;
+        target.LastTimestamp = dto.LastTimestamp;
+        target.LastFromMe = dto.LastFromMe;
+        target.LastStatus = dto.LastStatus;
+        target.UnreadCount = dto.UnreadCount;
+        target.IsPinned = dto.IsPinned;
+        target.IsArchived = dto.IsArchived;
+        target.IsMuted = dto.IsMuted;
+        target.DisappearingSecs = dto.DisappearingSecs;
+        target.IsBlocked = dto.IsBlocked;
+        if (!string.IsNullOrWhiteSpace(dto.AvatarPath)) target.AvatarPath = dto.AvatarPath;
+    }
+
+    private static StatusStoryItem MapStatus(StatusUpdateDto dto)
+    {
+        var item = new StatusStoryItem
+        {
+            Id = dto.Id,
+            SenderJid = dto.SenderJid,
+            SenderName = string.IsNullOrWhiteSpace(dto.SenderName) ? dto.SenderJid : dto.SenderName,
+            FromMe = dto.FromMe,
+            Timestamp = dto.Timestamp,
+            Kind = dto.Kind,
+            Text = dto.Text,
+            BackgroundArgb = dto.BackgroundArgb,
+            IsViewed = dto.IsViewed
+        };
+        item.MediaPath = dto.MediaPath;
+        return item;
+    }
+
+    private const int MaxLiveMessagesInView = 400;
+
+    private void AppendAnimatedMessage(MessageDto dto, bool isGroup)
+    {
+        var item = MapMessage(dto, isGroup);
+        item.AnimateEntrance = true;
+        Messages.Add(item);
+        while (Messages.Count > MaxLiveMessagesInView)
+        {
+            Messages[0].ReleaseVisualResources();
+            Messages.RemoveAt(0);
+        }
+    }
+
+    private MessageItem MapMessage(MessageDto dto, bool isGroup)
+    {
+        var item = new MessageItem
+        {
+            Id = dto.Id,
+            ChatId = dto.ChatId,
+            Sender = dto.Sender,
+            SenderName = dto.SenderName,
+            FromMe = dto.FromMe,
+            Timestamp = dto.Timestamp,
+            IsGroupChat = isGroup,
+            Text = dto.Text,
+            Kind = dto.Kind,
+            Status = dto.Status,
+            MediaMime = dto.MediaMime,
+            MediaFilename = dto.MediaFilename,
+            MediaSize = dto.MediaSize,
+            MediaDurationSecs = dto.MediaDurationSecs,
+            IsEdited = dto.IsEdited,
+            IsDeleted = dto.IsDeleted,
+            IsViewOnce = dto.IsViewOnce,
+            StickerAudioPath = dto.StickerAudioPath,
+            IsStarred = dto.IsStarred,
+            HasDownloadableMedia = dto.HasDownloadableMedia,
+            Latitude = dto.Latitude,
+            Longitude = dto.Longitude,
+            LocationName = dto.LocationName,
+            LocationAddress = dto.LocationAddress,
+            LinkTitle = dto.LinkTitle,
+            LinkDescription = dto.LinkDescription,
+            LinkUrl = dto.LinkUrl,
+            LinkThumbPath = dto.LinkThumbPath,
+            Quoted = dto.Quoted is null
+                ? null
+                : new QuotedPreview(dto.Quoted.Id, dto.Quoted.SenderName, dto.Quoted.Text)
+        };
+        if (isGroup && !dto.FromMe && !string.IsNullOrEmpty(dto.Sender) && _avatarCache.TryGetValue(dto.Sender, out var senderAvatar))
+        {
+            item.SenderAvatarPath = senderAvatar;
+        }
+        item.MediaPath = dto.MediaPath;
+        item.RefreshLinkThumbImage();
+        item.SetPoll(dto.Poll);
+        item.SetReactions(dto.Reactions);
+        EnrichMessagePreviewsAsync(item, _chatSwitchCts?.Token ?? CancellationToken.None);
+        return item;
+    }
+
+    private void EnrichMessagePreviewsAsync(MessageItem item, CancellationToken ct)
+    {
+        if (ct.IsCancellationRequested) return;
+        var dataDir = _settings.GetActiveAccountDataDir();
+
+        // 1. Real map tile preview for location messages (always fetch crisp Voyager/OSM map with exact pin)
+        if (item.IsLocationMessage && item.Latitude.HasValue && item.Longitude.HasValue)
+        {
+            var lat = item.Latitude.Value;
+            var lng = item.Longitude.Value;
+            _ = Task.Run(async () =>
+            {
+                var map = await _richPreview.FetchLocationMapAsync(lat, lng, dataDir, ct);
+                if (map is null || ct.IsCancellationRequested) return;
+                RunOnUi(() =>
+                {
+                    if (ct.IsCancellationRequested || SelectedChat?.Id != item.ChatId) return;
+                    item.MapImage = Helpers.ImageCache.GetOrLoad(map.ImagePath, decodePixelWidth: 512, autoPlay: false);
+                    // Map preview container is 306x150; compute pixel offset for the red pin marker
+                    double left = Math.Clamp(map.PinFracX * 306.0 - 12.0, 6.0, 280.0);
+                    double top = Math.Clamp(map.PinFracY * 150.0 - 24.0, 6.0, 118.0);
+                    item.MapPinMargin = new Thickness(left, top, 0, 0);
+                    item.HasCustomMapPinPosition = true;
+                });
+            }, ct);
+            return;
+        }
+
+        // 2. OpenGraph / YouTube oEmbed link preview (image + title + description) for text messages containing URLs
+        if (item.Kind == "text" && (!item.HasLinkThumb || (item.IsYouTubeLink && (string.IsNullOrWhiteSpace(item.LinkTitle) || item.LinkTitle.Contains("Before you continue", StringComparison.OrdinalIgnoreCase)))))
+        {
+            var url = !string.IsNullOrWhiteSpace(item.LinkUrl)
+                ? item.LinkUrl
+                : RichPreviewService.ExtractFirstUrl(item.Text);
+            if (!string.IsNullOrWhiteSpace(url))
+            {
+                _ = Task.Run(async () =>
+                {
+                    var preview = await _richPreview.FetchLinkPreviewAsync(url, dataDir, ct);
+                    if (preview is null || ct.IsCancellationRequested) return;
+                    RunOnUi(() =>
+                    {
+                        if (ct.IsCancellationRequested || SelectedChat?.Id != item.ChatId) return;
+                        if (string.IsNullOrWhiteSpace(item.LinkUrl)) item.LinkUrl = preview.Url;
+                        if (string.IsNullOrWhiteSpace(item.LinkTitle) || item.LinkTitle.Contains("Before you continue", StringComparison.OrdinalIgnoreCase))
+                        {
+                            item.LinkTitle = preview.Title;
+                        }
+                        if (string.IsNullOrWhiteSpace(item.LinkDescription)) item.LinkDescription = preview.Description;
+                        if (string.IsNullOrWhiteSpace(item.LinkThumbPath) && !string.IsNullOrWhiteSpace(preview.ThumbPath))
+                        {
+                            item.LinkThumbPath = preview.ThumbPath;
+                        }
+                    });
+                }, ct);
+            }
+        }
+    }
+
+    private void RunOnUi(Action action)
+    {
+        void SafeInvoke()
+        {
+            try { action(); }
+            catch (Exception ex) { App.LogCrash("RunOnUi", ex); }
+        }
+
+        if (_dispatcher is null) { SafeInvoke(); return; }
+        _dispatcher.TryEnqueue(SafeInvoke);
+    }
+
+    private void RunOnUi(Func<Task> asyncAction)
+    {
+        async void SafeInvokeAsync()
+        {
+            try { await asyncAction(); }
+            catch (Exception ex) { App.LogCrash("RunOnUiAsync", ex); }
+        }
+
+        if (_dispatcher is null) { SafeInvokeAsync(); return; }
+        _dispatcher.TryEnqueue(SafeInvokeAsync);
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        try { _chatSwitchCts?.Cancel(); _chatSwitchCts?.Dispose(); } catch { }
+        _chatSwitchCts = null;
+        _callTimer?.Stop();
+        _typingTimer?.Stop();
+        _core.EventReceived -= OnCoreEventReceived;
+        _core.CoreError -= OnCoreError;
+        _notifications.ChatNotificationActivated -= OnNotificationActivated;
+        _notifications.QuickReplySubmitted -= OnNotificationQuickReplySubmitted;
+        _notifications.MarkReadRequested -= OnNotificationMarkReadRequested;
+        _notifications.PlayAudioRequested -= OnNotificationPlayAudioRequested;
+        _audio.PlaybackStateChanged -= OnAudioPlaybackChanged;
+        _videoCall.Dispose();
+        _recorder.Dispose();
+        _audio.Dispose();
+        _tray.Dispose();
+        _notifications.Unregister();
+        _core.Dispose();
+    }
+}

@@ -1,0 +1,2444 @@
+using System.ComponentModel;
+using System.Runtime.InteropServices.WindowsRuntime;
+using Microsoft.UI.Input;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
+using Microsoft.UI.Xaml.Navigation;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.Media.Core;
+using Windows.Storage;
+using Windows.Storage.Pickers;
+using Windows.System;
+using Windows.UI;
+using Windows.UI.Core;
+using WinRT.Interop;
+using ZapWin.Controls;
+using ZapWin.Models;
+using ZapWin.Services;
+using ZapWin.ViewModels;
+
+namespace ZapWin;
+
+public sealed class MessageBubbleTemplateSelector : DataTemplateSelector
+{
+    public DataTemplate? OutgoingTemplate { get; set; }
+    public DataTemplate? IncomingTemplate { get; set; }
+
+    protected override DataTemplate? SelectTemplateCore(object item)
+    {
+        if (item is MessageItem msg)
+        {
+            return msg.FromMe ? OutgoingTemplate : IncomingTemplate;
+        }
+        return IncomingTemplate;
+    }
+
+    protected override DataTemplate? SelectTemplateCore(object item, DependencyObject container) =>
+        SelectTemplateCore(item);
+}
+
+public sealed partial class MainPage : Page
+{
+    private MainWindow? _hostWindow;
+    private WriteableBitmap? _remoteVideoBitmap;
+    private WriteableBitmap? _localVideoBitmap;
+
+    public MainPageViewModel Vm { get; } = new();
+
+    public MainPage()
+    {
+        InitializeComponent();
+        Loaded += OnPageLoaded;
+        ActualThemeChanged += OnActualThemeChanged;
+        Vm.ScrollToBottomRequested += OnScrollToBottomRequested;
+        Vm.ScrollToMessageRequested += OnScrollToMessageRequested;
+        Vm.ThemeChangeRequested += OnThemeChangeRequested;
+        Vm.BringWindowToFrontRequested += OnBringWindowToFrontRequested;
+        Vm.ExitApplicationRequested += OnExitApplicationRequested;
+        Vm.LightboxVideoSourceChanged += OnLightboxVideoSourceChanged;
+        Vm.LocalVideoFrameReady += OnLocalVideoFrameReady;
+        Vm.RemoteVideoFrameReady += OnRemoteVideoFrameReady;
+        Vm.PropertyChanged += OnVmPropertyChanged;
+
+        ChatListResizer.ResizeDelta += OnChatListResizeDelta;
+        ChatListResizer.ResizeCompleted += () => Vm.SavedChatListWidth = ChatsPaneColumn.Width.Value;
+        ChatListResizer.ResetRequested += () =>
+        {
+            ChatsPaneColumn.Width = new GridLength(336);
+            Vm.SavedChatListWidth = 336;
+        };
+    }
+
+    private void OnChatListResizeDelta(double delta)
+    {
+        double next = Math.Clamp(ChatsPaneColumn.Width.Value + delta, 240.0, 560.0);
+        ChatsPaneColumn.Width = new GridLength(next);
+    }
+
+    public static Visibility BoolToVisibility(bool value) =>
+        value ? Visibility.Visible : Visibility.Collapsed;
+
+    public static Visibility InvertBoolToVisibility(bool value) =>
+        value ? Visibility.Collapsed : Visibility.Visible;
+
+    public static bool InvertBool(bool value) => !value;
+
+    protected override void OnNavigatedTo(NavigationEventArgs e)
+    {
+        base.OnNavigatedTo(e);
+        _hostWindow = e.Parameter as MainWindow;
+    }
+
+    private async void OnPageLoaded(object sender, RoutedEventArgs e)
+    {
+        Loaded -= OnPageLoaded;
+        Vm.UpdateEffectiveDarkTheme(ActualTheme == ElementTheme.Dark);
+        await Vm.InitializeAsync(DispatcherQueue);
+        ChatsPaneColumn.Width = new GridLength(Vm.SavedChatListWidth);
+        Vm.UpdateEffectiveDarkTheme(ActualTheme == ElementTheme.Dark);
+    }
+
+    private void OnActualThemeChanged(FrameworkElement sender, object args)
+    {
+        Vm.UpdateEffectiveDarkTheme(ActualTheme == ElementTheme.Dark);
+    }
+
+    private void OnVmPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(MainPageViewModel.TitleBarSubtitle))
+        {
+            _hostWindow?.UpdateSubtitle(Vm.TitleBarSubtitle);
+        }
+        else if (e.PropertyName == nameof(MainPageViewModel.ActiveSection))
+        {
+            EmojiStickerFlyout.Hide();
+        }
+    }
+
+    private void OnThemeChangeRequested(ElementTheme theme)
+    {
+        _hostWindow?.ApplyTheme(theme);
+        Vm.UpdateEffectiveDarkTheme(ActualTheme == ElementTheme.Dark);
+    }
+    private void OnBringWindowToFrontRequested() => _hostWindow?.BringToFront();
+    private void OnExitApplicationRequested() => _hostWindow?.RequestExit();
+
+    private MediaSource? _lightboxMediaSource;
+
+    private void OnLightboxVideoSourceChanged(string? filePath)
+    {
+        try
+        {
+            LightboxVideoPlayer.MediaPlayer?.Pause();
+            CloseYouTubeMiniPlayer();
+        LightboxVideoPlayer.Source = null;
+            _lightboxMediaSource?.Dispose();
+            _lightboxMediaSource = null;
+
+            if (!string.IsNullOrEmpty(filePath) && File.Exists(filePath))
+            {
+                _lightboxMediaSource = MediaSource.CreateFromUri(new Uri(filePath));
+                LightboxVideoPlayer.Source = _lightboxMediaSource;
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private ScrollViewer? _messagesScrollViewer;
+
+    private void OnMessagesListViewLoaded(object sender, RoutedEventArgs e)
+    {
+        if (_messagesScrollViewer is not null) return;
+        _messagesScrollViewer = FindDescendant<ScrollViewer>(MessagesListView);
+        if (_messagesScrollViewer is not null)
+        {
+            _messagesScrollViewer.ViewChanged += OnMessagesScrollViewChanged;
+        }
+    }
+
+    private void OnMessagesScrollViewChanged(object? sender, ScrollViewerViewChangedEventArgs e)
+    {
+        if (_messagesScrollViewer is null) return;
+        double distanceFromBottom = _messagesScrollViewer.ScrollableHeight - _messagesScrollViewer.VerticalOffset;
+        Vm.ShowScrollToBottomButton = distanceFromBottom > 180;
+    }
+
+    private static T? FindDescendant<T>(DependencyObject root) where T : DependencyObject
+    {
+        int count = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(root);
+        for (int i = 0; i < count; i++)
+        {
+            var child = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(root, i);
+            if (child is T match) return match;
+            var nested = FindDescendant<T>(child);
+            if (nested is not null) return nested;
+        }
+        return null;
+    }
+
+    private void OnScrollToBottomButtonClick(object sender, RoutedEventArgs e)
+    {
+        Vm.ShowScrollToBottomButton = false;
+        OnScrollToBottomRequested(animate: true);
+    }
+
+    private void OnMessagesContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
+    {
+        if (args.InRecycleQueue || args.Item is not MessageItem msg || !msg.AnimateEntrance)
+        {
+            return;
+        }
+        msg.AnimateEntrance = false;
+        var container = args.ItemContainer;
+        if (container is null) return;
+
+        try
+        {
+            Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.SetIsTranslationEnabled(container, true);
+            var visual = Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(container);
+            var compositor = visual.Compositor;
+            var ease = compositor.CreateCubicBezierEasingFunction(
+                new System.Numerics.Vector2(0.16f, 1.0f),
+                new System.Numerics.Vector2(0.30f, 1.0f));
+
+            var slideAnim = compositor.CreateVector3KeyFrameAnimation();
+            slideAnim.InsertKeyFrame(0f, new System.Numerics.Vector3(0f, 26f, 0f));
+            slideAnim.InsertKeyFrame(1f, System.Numerics.Vector3.Zero, ease);
+            slideAnim.Duration = TimeSpan.FromMilliseconds(240);
+
+            var fadeAnim = compositor.CreateScalarKeyFrameAnimation();
+            fadeAnim.InsertKeyFrame(0f, 0f);
+            fadeAnim.InsertKeyFrame(1f, 1f, ease);
+            fadeAnim.Duration = TimeSpan.FromMilliseconds(180);
+
+            visual.StartAnimation("Translation", slideAnim);
+            visual.StartAnimation("Opacity", fadeAnim);
+        }
+        catch
+        {
+        }
+    }
+
+    private void OnQuotedReplyClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.Tag is string quotedId && !string.IsNullOrWhiteSpace(quotedId))
+        {
+            Vm.JumpToMessageById(quotedId);
+        }
+    }
+
+    private void OnVoiceSpeedClick(object sender, RoutedEventArgs e) => Vm.CycleVoicePlaybackSpeed();
+
+    private void OnScrollToBottomRequested(bool animate)
+    {
+        if (Vm.Messages.Count > 0)
+        {
+            var last = Vm.Messages[^1];
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                try
+                {
+                    if (animate && _messagesScrollViewer is not null)
+                    {
+                        MessagesListView.UpdateLayout();
+                        _messagesScrollViewer.ChangeView(null, _messagesScrollViewer.ScrollableHeight + 400, null, disableAnimation: false);
+                    }
+                    else
+                    {
+                        MessagesListView.ScrollIntoView(last);
+                    }
+                }
+                catch
+                {
+                    try { MessagesListView.ScrollIntoView(last); } catch { }
+                }
+            });
+        }
+    }
+
+    private void OnScrollToMessageRequested(MessageItem target)
+    {
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            try { MessagesListView.ScrollIntoView(target, ScrollIntoViewAlignment.Leading); } catch { }
+        });
+    }
+
+    private void OnSearchShortcutInvoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        if (Vm.ShowConversationView && !Vm.IsAppLocked)
+        {
+            args.Handled = true;
+            Vm.ToggleChatSearch();
+            if (Vm.IsChatSearchOpen)
+            {
+                InChatSearchBox.Focus(FocusState.Programmatic);
+            }
+        }
+    }
+
+    private void OnChatSearchShortcutInvoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        if (!Vm.IsAppLocked)
+        {
+            args.Handled = true;
+            ChatSearchBox.Focus(FocusState.Programmatic);
+        }
+    }
+
+    private void OnNewChatShortcutInvoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        if (!Vm.IsAppLocked)
+        {
+            args.Handled = true;
+            OnNewDirectChatClick(this, new RoutedEventArgs());
+        }
+    }
+
+    private void OnPrevChatShortcutInvoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        if (!Vm.IsAppLocked)
+        {
+            args.Handled = true;
+            Vm.SelectAdjacentChat(-1);
+        }
+    }
+
+    private void OnNextChatShortcutInvoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        if (!Vm.IsAppLocked)
+        {
+            args.Handled = true;
+            Vm.SelectAdjacentChat(1);
+        }
+    }
+
+    private void OnLockShortcutInvoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        if (Vm.HasPinConfigured && !Vm.IsAppLocked)
+        {
+            args.Handled = true;
+            Vm.LockApp();
+            UnlockPinBox.Password = string.Empty;
+            UnlockPinBox.Focus(FocusState.Programmatic);
+        }
+    }
+
+    private void OnEscapeShortcutInvoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        if (Vm.IsStatusViewerOpen)
+        {
+            args.Handled = true;
+            Vm.CloseStatusViewer();
+        }
+        else if (Vm.IsLightboxOpen)
+        {
+            args.Handled = true;
+            Vm.CloseLightbox();
+        }
+        else if (Vm.IsChatSearchOpen)
+        {
+            args.Handled = true;
+            Vm.ToggleChatSearch();
+        }
+        else if (Vm.ShowWallpaperView)
+        {
+            args.Handled = true;
+            Vm.CloseWallpaperPicker();
+        }
+        else if (Vm.ShowComposerContextBanner)
+        {
+            args.Handled = true;
+            Vm.CancelComposerContext();
+        }
+    }
+
+    private void OnWallpaperSwatchClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe)
+        {
+            if (fe.Tag is string key && !string.IsNullOrWhiteSpace(key))
+            {
+                Vm.SelectWallpaperColor(key);
+            }
+            else if (fe.DataContext is WallpaperSwatchItem swatch)
+            {
+                Vm.SelectWallpaperColor(swatch.Key);
+            }
+        }
+    }
+
+    private async void OnPickWallpaperImageClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.PicturesLibrary };
+            foreach (var ext in new[] { ".png", ".jpg", ".jpeg", ".webp", ".bmp" })
+            {
+                picker.FileTypeFilter.Add(ext);
+            }
+            InitializeWithWindow.Initialize(picker, App.WindowHandle);
+            var file = await picker.PickSingleFileAsync();
+            if (file is not null && !string.IsNullOrEmpty(file.Path))
+            {
+                Vm.SetCustomWallpaperFromFile(file.Path);
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private void OnChatFilterSelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
+    {
+        if (sender.SelectedItem?.Tag is string tag && int.TryParse(tag, out var idx))
+        {
+            Vm.SelectedFilterIndex = idx;
+        }
+    }
+
+    private void OnPairingMethodChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
+    {
+        if (sender.SelectedItem?.Tag is string tag)
+        {
+            Vm.UsePhonePairing = string.Equals(tag, "phone", StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    private void OnCopySelectedChatPhoneClick(object sender, RoutedEventArgs e)
+    {
+        var phone = Vm.SelectedChatPhoneOrJid;
+        if (string.IsNullOrWhiteSpace(phone)) return;
+        var dp = new DataPackage();
+        dp.SetText(phone);
+        Clipboard.SetContent(dp);
+    }
+
+    private void OnComposerTextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (sender is TextBox tb)
+        {
+            Vm.UpdateMentionSuggestions(tb.Text ?? string.Empty, tb.SelectionStart);
+        }
+    }
+
+    private void OnComposerSelectionChanged(object sender, RoutedEventArgs e)
+    {
+        if (sender is TextBox tb && Vm.IsMentionPopupOpen)
+        {
+            Vm.UpdateMentionSuggestions(tb.Text ?? string.Empty, tb.SelectionStart);
+        }
+    }
+
+    private void InsertMentionAndFocus(GroupMemberItem member)
+    {
+        var current = ComposerTextBox.Text ?? string.Empty;
+        var (newText, newCaret) = Vm.ApplyMentionSuggestion(member, current);
+        Vm.ComposerText = newText;
+        ComposerTextBox.Text = newText;
+        ComposerTextBox.SelectionStart = Math.Clamp(newCaret, 0, newText.Length);
+        ComposerTextBox.SelectionLength = 0;
+        ComposerTextBox.Focus(FocusState.Programmatic);
+    }
+
+    private void OnMentionSuggestionClick(object sender, ItemClickEventArgs e)
+    {
+        if (e.ClickedItem is GroupMemberItem member)
+        {
+            InsertMentionAndFocus(member);
+        }
+    }
+
+    private async void OnComposerPreviewKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (Vm.IsMentionPopupOpen && Vm.MentionSuggestions.Count > 0)
+        {
+            if (e.Key == VirtualKey.Down)
+            {
+                e.Handled = true;
+                Vm.MoveMentionSelection(1);
+                return;
+            }
+            if (e.Key == VirtualKey.Up)
+            {
+                e.Handled = true;
+                Vm.MoveMentionSelection(-1);
+                return;
+            }
+            if (e.Key == VirtualKey.Escape)
+            {
+                e.Handled = true;
+                Vm.CloseMentionPopup();
+                return;
+            }
+            if (e.Key is VirtualKey.Enter or VirtualKey.Tab)
+            {
+                e.Handled = true;
+                int idx = Math.Clamp(Vm.SelectedMentionIndex, 0, Vm.MentionSuggestions.Count - 1);
+                InsertMentionAndFocus(Vm.MentionSuggestions[idx]);
+                return;
+            }
+        }
+
+        if (e.Key == VirtualKey.Enter)
+        {
+            var shiftState = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift);
+            bool isShiftDown = (shiftState & CoreVirtualKeyStates.Down) == CoreVirtualKeyStates.Down;
+            if (!isShiftDown)
+            {
+                e.Handled = true;
+                if (Vm.CanSendMessage)
+                {
+                    await Vm.SendMessageAsync();
+                }
+            }
+        }
+    }
+
+    private async void OnComposerPaste(object sender, TextControlPasteEventArgs e)
+    {
+        try
+        {
+            var data = Clipboard.GetContent();
+            if (data.Contains(StandardDataFormats.Bitmap))
+            {
+                e.Handled = true;
+                var streamRef = await data.GetBitmapAsync();
+                using var stream = await streamRef.OpenReadAsync();
+                var tempPath = Path.Combine(Path.GetTempPath(), $"zapwin_paste_{DateTime.Now:yyyyMMdd_HHmmss}.png");
+                using var fs = File.Create(tempPath);
+                await stream.AsStreamForRead().CopyToAsync(fs);
+                Vm.StageAttachmentFromFile(tempPath);
+            }
+            else if (data.Contains(StandardDataFormats.StorageItems))
+            {
+                var items = await data.GetStorageItemsAsync();
+                if (items.FirstOrDefault() is StorageFile file && !string.IsNullOrEmpty(file.Path))
+                {
+                    e.Handled = true;
+                    await HandleIncomingLocalAttachmentAsync(file.Path);
+                }
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private void OnConversationDragOver(object sender, DragEventArgs e)
+    {
+        if (Vm.ShowConversationView && e.DataView.Contains(StandardDataFormats.StorageItems))
+        {
+            e.AcceptedOperation = DataPackageOperation.Copy;
+            e.DragUIOverride.Caption = "Adjuntar al chat";
+            e.DragUIOverride.IsCaptionVisible = true;
+        }
+    }
+
+    private async void OnConversationDrop(object sender, DragEventArgs e)
+    {
+        if (!Vm.ShowConversationView || !e.DataView.Contains(StandardDataFormats.StorageItems)) return;
+        try
+        {
+            var items = await e.DataView.GetStorageItemsAsync();
+            if (items.FirstOrDefault() is StorageFile file && !string.IsNullOrEmpty(file.Path))
+            {
+                await HandleIncomingLocalAttachmentAsync(file.Path);
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private async void OnPickImageClick(object sender, RoutedEventArgs e) =>
+        await PickAttachmentAsync([".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi"]);
+
+    private async void OnPickDocumentClick(object sender, RoutedEventArgs e) =>
+        await PickAttachmentAsync(["*"], allowVideoTrimEditor: false);
+
+    private async Task PickAttachmentAsync(string[] extensions, bool allowVideoTrimEditor = true)
+    {
+        try
+        {
+            var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.PicturesLibrary };
+            foreach (var ext in extensions) picker.FileTypeFilter.Add(ext);
+            InitializeWithWindow.Initialize(picker, App.WindowHandle);
+            var file = await picker.PickSingleFileAsync();
+            if (file is not null && !string.IsNullOrEmpty(file.Path))
+            {
+                if (allowVideoTrimEditor && VideoTrimService.IsVideoFile(file.Path))
+                {
+                    await OpenVideoTrimAndSendDialogAsync(file.Path);
+                }
+                else
+                {
+                    Vm.StageAttachmentFromFile(file.Path);
+                }
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private async Task HandleIncomingLocalAttachmentAsync(string filePath)
+    {
+        if (VideoTrimService.IsVideoFile(filePath))
+        {
+            await OpenVideoTrimAndSendDialogAsync(filePath);
+        }
+        else
+        {
+            Vm.StageAttachmentFromFile(filePath);
+        }
+    }
+
+    private async Task OpenVideoTrimAndSendDialogAsync(string filePath, bool defaultAsGif = false)
+    {
+        if (Vm.SelectedChat is null || !File.Exists(filePath)) return;
+
+        using var trimmer = new VideoTrimmerControl
+        {
+            MaxSelectionSeconds = null,
+            IsMuted = defaultAsGif
+        };
+
+        var captionBox = new TextBox
+        {
+            PlaceholderText = "Añade un comentario (opcional)…",
+            Text = Vm.ComposerText.Trim()
+        };
+
+        var muteCheck = new CheckBox
+        {
+            Content = "Silenciar audio",
+            IsChecked = defaultAsGif
+        };
+        var gifCheck = new CheckBox
+        {
+            Content = "Enviar como GIF",
+            IsChecked = defaultAsGif
+        };
+        ToolTipService.SetToolTip(gifCheck, "Disponible para fragmentos de hasta 7 segundos");
+
+        void SyncGifEligibility()
+        {
+            bool canGif = trimmer.SelectedDurationSeconds <= 7.05;
+            gifCheck.IsEnabled = canGif;
+            if (!canGif && gifCheck.IsChecked == true)
+            {
+                gifCheck.IsChecked = false;
+            }
+        }
+
+        trimmer.SelectionChanged += SyncGifEligibility;
+        muteCheck.Checked += (_, _) => trimmer.IsMuted = true;
+        muteCheck.Unchecked += (_, _) =>
+        {
+            if (gifCheck.IsChecked != true) trimmer.IsMuted = false;
+        };
+        gifCheck.Checked += (_, _) =>
+        {
+            muteCheck.IsChecked = true;
+            trimmer.IsMuted = true;
+        };
+
+        var optionsRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 18 };
+        optionsRow.Children.Add(muteCheck);
+        optionsRow.Children.Add(gifCheck);
+
+        var progressBar = new ProgressBar
+        {
+            Minimum = 0,
+            Maximum = 100,
+            Value = 0,
+            Visibility = Visibility.Collapsed
+        };
+        var statusLabel = new TextBlock
+        {
+            FontSize = 12,
+            Opacity = 0.8,
+            Visibility = Visibility.Collapsed
+        };
+
+        var contentPanel = new StackPanel { Spacing = 10 };
+        contentPanel.Children.Add(new TextBlock
+        {
+            Text = Path.GetFileName(filePath),
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        });
+        contentPanel.Children.Add(trimmer);
+        contentPanel.Children.Add(optionsRow);
+        contentPanel.Children.Add(captionBox);
+        contentPanel.Children.Add(progressBar);
+        contentPanel.Children.Add(statusLabel);
+
+        string? preparedVideoPath = null;
+        uint preparedDurationSecs = 0;
+        bool sendAsGif = false;
+        string? finalCaption = null;
+        CancellationTokenSource? trimCts = null;
+
+        var dialog = new ContentDialog
+        {
+            Title = "Recortar y enviar vídeo",
+            Content = contentPanel,
+            PrimaryButtonText = "Enviar vídeo",
+            CloseButtonText = "Cancelar",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = XamlRoot
+        };
+
+        dialog.PrimaryButtonClick += async (s, args) =>
+        {
+            var deferral = args.GetDeferral();
+            trimCts = new CancellationTokenSource();
+            try
+            {
+                s.IsPrimaryButtonEnabled = false;
+                trimmer.IsMuted = true;
+                progressBar.Visibility = Visibility.Visible;
+                progressBar.IsIndeterminate = false;
+                statusLabel.Text = "Preparando y recortando vídeo…";
+                statusLabel.Visibility = Visibility.Visible;
+
+                bool wantGif = gifCheck.IsChecked == true && trimmer.SelectedDurationSeconds <= 7.05;
+                bool wantMute = wantGif || muteCheck.IsChecked == true;
+                double start = trimmer.StartSeconds;
+                double end = trimmer.EndSeconds;
+                double total = trimmer.TotalDurationSeconds;
+
+                var progress = new Progress<double>(pct =>
+                {
+                    DispatcherQueue.TryEnqueue(() =>
+                    {
+                        progressBar.Value = Math.Clamp(pct, 0, 100);
+                        statusLabel.Text = $"Recortando vídeo… {pct:0}%";
+                    });
+                });
+
+                preparedVideoPath = await VideoTrimService.TrimVideoAsync(
+                    filePath, start, end, total, wantMute, progress, trimCts.Token);
+                preparedDurationSecs = (uint)Math.Max(1, Math.Round(end - start));
+                sendAsGif = wantGif;
+                finalCaption = captionBox.Text.Trim();
+            }
+            catch (OperationCanceledException)
+            {
+                args.Cancel = true;
+            }
+            catch (Exception ex)
+            {
+                args.Cancel = true;
+                s.IsPrimaryButtonEnabled = true;
+                progressBar.Visibility = Visibility.Collapsed;
+                statusLabel.Text = ex.Message;
+                statusLabel.Visibility = Visibility.Visible;
+            }
+            finally
+            {
+                deferral.Complete();
+            }
+        };
+
+        dialog.Closing += (_, _) =>
+        {
+            try { trimCts?.Cancel(); } catch { }
+        };
+
+        _ = trimmer.LoadVideoAsync(filePath);
+        SyncGifEligibility();
+
+        var result = await dialog.ShowAsync();
+        trimCts?.Dispose();
+
+        if (result == ContentDialogResult.Primary && !string.IsNullOrEmpty(preparedVideoPath))
+        {
+            if (!string.IsNullOrEmpty(Vm.ComposerText) &&
+                string.Equals(Vm.ComposerText.Trim(), finalCaption, StringComparison.Ordinal))
+            {
+                Vm.ComposerText = string.Empty;
+            }
+            await Vm.SendVideoFileAsync(
+                preparedVideoPath,
+                finalCaption,
+                preparedDurationSecs,
+                viewOnce: false,
+                gifPlayback: sendAsGif);
+        }
+    }
+
+    private async void OnCreatePollClick(object sender, RoutedEventArgs e)
+    {
+        var questionBox = new TextBox { Header = "Pregunta", PlaceholderText = "¿Qué plan hacemos hoy?" };
+        var opt1Box = new TextBox { Header = "Opción 1", PlaceholderText = "Primera opción" };
+        var opt2Box = new TextBox { Header = "Opción 2", PlaceholderText = "Segunda opción" };
+        var opt3Box = new TextBox { Header = "Opción 3 (opcional)", PlaceholderText = "Tercera opción" };
+        var opt4Box = new TextBox { Header = "Opción 4 (opcional)", PlaceholderText = "Cuarta opción" };
+        var multiToggle = new ToggleSwitch { Header = "Permitir varias respuestas", IsOn = true, OnContent = "Sí", OffContent = "Solo una" };
+
+        var panel = new StackPanel { Spacing = 10, Width = 380 };
+        panel.Children.Add(questionBox);
+        panel.Children.Add(opt1Box);
+        panel.Children.Add(opt2Box);
+        panel.Children.Add(opt3Box);
+        panel.Children.Add(opt4Box);
+        panel.Children.Add(multiToggle);
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "Crear encuesta",
+            Content = panel,
+            PrimaryButtonText = "Enviar encuesta",
+            CloseButtonText = "Cancelar",
+            DefaultButton = ContentDialogButton.Primary
+        };
+
+        var result = await dialog.ShowAsync();
+        if (result == ContentDialogResult.Primary)
+        {
+            var options = new[] { opt1Box.Text, opt2Box.Text, opt3Box.Text, opt4Box.Text }
+                .Select(s => s.Trim())
+                .Where(s => !string.IsNullOrEmpty(s))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            if (!string.IsNullOrWhiteSpace(questionBox.Text) && options.Count >= 2)
+            {
+                await Vm.CreatePollAsync(questionBox.Text, options, multiToggle.IsOn);
+            }
+        }
+    }
+
+    private async void OnPollOptionClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.DataContext is PollOptionItem option)
+        {
+            await Vm.VotePollOptionAsync(option);
+        }
+    }
+
+    private async void OnExportChatClick(object sender, RoutedEventArgs e)
+    {
+        if (Vm.SelectedChat is null) return;
+        try
+        {
+            var picker = new FileSavePicker
+            {
+                SuggestedStartLocation = PickerLocationId.DocumentsLibrary,
+                SuggestedFileName = $"ZapWin_{string.Concat(Vm.SelectedChat.Name.Where(c => !Path.GetInvalidFileNameChars().Contains(c)))}"
+            };
+            picker.FileTypeChoices.Add("Archivo de texto", [".txt"]);
+            InitializeWithWindow.Initialize(picker, App.WindowHandle);
+            var file = await picker.PickSaveFileAsync();
+            if (file is not null)
+            {
+                var content = Vm.BuildExportTranscript();
+                await FileIO.WriteTextAsync(file, content);
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private async void OnSwitchAccountClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.DataContext is AccountProfile profile)
+        {
+            await Vm.SwitchAccountAsync(profile.Id);
+        }
+    }
+
+    private async void OnAddAccountClick(object sender, RoutedEventArgs e)
+    {
+        var nameBox = new TextBox
+        {
+            Header = "Nombre para esta cuenta",
+            PlaceholderText = "Ej. Trabajo, Personal 2…"
+        };
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "Añadir cuenta de WhatsApp",
+            Content = nameBox,
+            PrimaryButtonText = "Crear y vincular",
+            CloseButtonText = "Cancelar",
+            DefaultButton = ContentDialogButton.Primary
+        };
+        var res = await dialog.ShowAsync();
+        if (res == ContentDialogResult.Primary)
+        {
+            await Vm.AddAccountAsync(nameBox.Text);
+        }
+    }
+
+    private async void OnConfigurePinClick(object sender, RoutedEventArgs e)
+    {
+        var pinBox = new PasswordBox { Header = "Nuevo PIN (4 a 8 dígitos)", MaxLength = 8 };
+        var confirmBox = new PasswordBox { Header = "Confirmar PIN", MaxLength = 8 };
+        var panel = new StackPanel { Spacing = 10, Width = 320 };
+        panel.Children.Add(pinBox);
+        panel.Children.Add(confirmBox);
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "Configurar bloqueo con PIN",
+            Content = panel,
+            PrimaryButtonText = "Guardar PIN",
+            CloseButtonText = "Cancelar",
+            DefaultButton = ContentDialogButton.Primary
+        };
+
+        var res = await dialog.ShowAsync();
+        if (res == ContentDialogResult.Primary)
+        {
+            var p1 = pinBox.Password.Trim();
+            var p2 = confirmBox.Password.Trim();
+            if (p1.Length >= 4 && p1 == p2)
+            {
+                Vm.ConfigurePin(p1);
+            }
+        }
+    }
+
+    private void OnUnlockAppClick(object sender, RoutedEventArgs e)
+    {
+        if (Vm.TryUnlockWithPin(UnlockPinBox.Password))
+        {
+            UnlockPinBox.Password = string.Empty;
+        }
+    }
+
+    private void OnUnlockPinKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == VirtualKey.Enter)
+        {
+            if (Vm.TryUnlockWithPin(UnlockPinBox.Password))
+            {
+                UnlockPinBox.Password = string.Empty;
+            }
+        }
+    }
+
+    private void OnEmojiStickerFlyoutOpened(object sender, object e)
+    {
+        if (Vm.EmojiEntries.Count == 0)
+        {
+            Vm.RefreshEmojiCatalog();
+        }
+        Vm.EnsureQuickStickersLoaded();
+        Vm.EnsureSyncedStickersLoaded();
+    }
+
+    private void OnEmojiStickerFlyoutClosed(object sender, object e)
+    {
+        Vm.ReleasePickerMedia();
+    }
+
+    private void OnEmojiButtonClick(object sender, RoutedEventArgs e)
+    {
+        string? emoji = (sender as FrameworkElement)?.Tag as string
+            ?? (sender as Button)?.Content as string;
+        if (!string.IsNullOrEmpty(emoji))
+        {
+            int pos = ComposerTextBox.SelectionStart;
+            var current = Vm.ComposerText ?? string.Empty;
+            if (pos >= 0 && pos <= current.Length)
+            {
+                Vm.ComposerText = current.Insert(pos, emoji);
+                ComposerTextBox.SelectionStart = pos + emoji.Length;
+            }
+            else
+            {
+                Vm.InsertEmoji(emoji);
+            }
+        }
+    }
+
+    private async void OnEmojiStickerTabChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
+    {
+        var tag = sender.SelectedItem?.Tag as string ?? "emojis";
+        EmojiTabPanel.Visibility = tag == "emojis" ? Visibility.Visible : Visibility.Collapsed;
+        GifTabPanel.Visibility = tag == "gifs" ? Visibility.Visible : Visibility.Collapsed;
+        StickerTabPanel.Visibility = tag == "stickers" ? Visibility.Visible : Visibility.Collapsed;
+
+        if (tag == "gifs" && Vm.GifResults.Count == 0 && !Vm.IsSearchingGifs)
+        {
+            await Vm.SearchGifsAsync();
+        }
+    }
+
+    private async void OnSearchGifsClick(object sender, RoutedEventArgs e) =>
+        await Vm.SearchGifsAsync();
+
+    private async void OnGifSearchKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == VirtualKey.Enter)
+        {
+            e.Handled = true;
+            await Vm.SearchGifsAsync();
+        }
+    }
+
+    private async void OnGifItemClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.Tag is string gifId && !string.IsNullOrWhiteSpace(gifId))
+        {
+            var sendTask = Vm.SendGifByIdAsync(gifId);
+            EmojiStickerFlyout.Hide();
+            await sendTask;
+        }
+    }
+
+    private async void OnPickLocalGifClick(object sender, RoutedEventArgs e)
+    {
+        EmojiStickerFlyout.Hide();
+        try
+        {
+            var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.PicturesLibrary };
+            picker.FileTypeFilter.Add(".gif");
+            picker.FileTypeFilter.Add(".mp4");
+            InitializeWithWindow.Initialize(picker, App.WindowHandle);
+            var file = await picker.PickSingleFileAsync();
+            if (file is not null && !string.IsNullOrEmpty(file.Path))
+            {
+                if (VideoTrimService.IsVideoFile(file.Path))
+                {
+                    await OpenVideoTrimAndSendDialogAsync(file.Path, defaultAsGif: true);
+                }
+                else
+                {
+                    await Vm.SendLocalGifAsync(file.Path);
+                }
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private async void OnStickerItemClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe)
+        {
+            if (fe.Tag is string stickerId && !string.IsNullOrWhiteSpace(stickerId))
+            {
+                var sendTask = Vm.SendStickerByIdAsync(stickerId);
+                EmojiStickerFlyout.Hide();
+                await sendTask;
+            }
+            else if (fe.DataContext is StickerPackItem sticker)
+            {
+                var sendTask = Vm.SendStickerAsync(sticker);
+                EmojiStickerFlyout.Hide();
+                await sendTask;
+            }
+        }
+    }
+
+    private async void OnRemoveSyncedStickerClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.Tag is string stickerId && !string.IsNullOrWhiteSpace(stickerId))
+        {
+            await Vm.RemoveSyncedStickerAsync(stickerId);
+        }
+    }
+
+    private async void OnSaveStickerMenuClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.DataContext is MessageItem msg)
+        {
+            await Vm.SaveStickerFromMessageAsync(msg);
+        }
+    }
+
+    private async void OnCreateStickerStudioClick(object sender, RoutedEventArgs e)
+    {
+        EmojiStickerFlyout.Hide();
+        if (Vm.SelectedChat is null) return;
+        try
+        {
+            var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.PicturesLibrary };
+            foreach (var ext in new[] { ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v" })
+            {
+                picker.FileTypeFilter.Add(ext);
+            }
+            InitializeWithWindow.Initialize(picker, App.WindowHandle);
+            var file = await picker.PickSingleFileAsync();
+            if (file is null || string.IsNullOrEmpty(file.Path)) return;
+
+            if (VideoTrimService.IsAnimatedStickerSource(file.Path))
+            {
+                await OpenVideoStickerEditorAsync(file.Path);
+            }
+            else
+            {
+                await OpenImageStickerEditorAsync(file.Path);
+            }
+        }
+        catch (Exception ex)
+        {
+            Vm.ShowError($"No se pudo abrir el creador de stickers: {ex.Message}");
+        }
+    }
+
+    private async void OnPickVideoStickerClick(object sender, RoutedEventArgs e)
+    {
+        EmojiStickerFlyout.Hide();
+        if (Vm.SelectedChat is null) return;
+        try
+        {
+            var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.VideosLibrary };
+            foreach (var ext in new[] { ".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v", ".gif" }) picker.FileTypeFilter.Add(ext);
+            InitializeWithWindow.Initialize(picker, App.WindowHandle);
+            var file = await picker.PickSingleFileAsync();
+            if (file is null || string.IsNullOrEmpty(file.Path)) return;
+
+            await OpenVideoStickerEditorAsync(file.Path);
+        }
+        catch (Exception ex)
+        {
+            Vm.ShowError($"No se pudo preparar el sticker desde vídeo: {ex.Message}");
+        }
+    }
+
+    private async Task OpenVideoStickerEditorAsync(string filePath)
+    {
+        bool isGif = filePath.EndsWith(".gif", StringComparison.OrdinalIgnoreCase);
+        using var trimmer = new VideoTrimmerControl
+        {
+            MaxSelectionSeconds = 5.0,
+            IsMuted = isGif
+        };
+
+        var audioCheck = new CheckBox
+        {
+            Content = "Incluir audio del vídeo (sticker con audio)",
+            IsChecked = !isGif
+        };
+        var cropCheck = new CheckBox
+        {
+            Content = "Recortar a cuadrado 1:1 (rellenar todo el sticker)",
+            IsChecked = false
+        };
+
+        audioCheck.Checked += (_, _) => trimmer.IsMuted = false;
+        audioCheck.Unchecked += (_, _) => trimmer.IsMuted = true;
+        cropCheck.Checked += (_, _) => trimmer.ShowSquareCropGuide = true;
+        cropCheck.Unchecked += (_, _) => trimmer.ShowSquareCropGuide = false;
+
+        var packBox = new TextBox
+        {
+            Header = "Nombre del paquete",
+            PlaceholderText = "Ej. Mis stickers",
+            Text = Vm.LastStickerPackName
+        };
+        var authorBox = new TextBox
+        {
+            Header = "Autor / Creador",
+            PlaceholderText = "Ej. Tu nombre",
+            Text = Vm.LastStickerAuthor
+        };
+
+        var metaGrid = new Grid { ColumnSpacing = 10 };
+        metaGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        metaGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        Grid.SetColumn(packBox, 0);
+        Grid.SetColumn(authorBox, 1);
+        metaGrid.Children.Add(packBox);
+        metaGrid.Children.Add(authorBox);
+
+        var panel = new StackPanel { Spacing = 10 };
+        panel.Children.Add(new TextBlock
+        {
+            Text = Path.GetFileName(filePath),
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        });
+        panel.Children.Add(trimmer);
+        panel.Children.Add(audioCheck);
+        panel.Children.Add(cropCheck);
+        panel.Children.Add(metaGrid);
+
+        if (VideoTrimService.FindFfmpegPath() is null)
+        {
+            panel.Children.Add(new InfoBar
+            {
+                IsOpen = true,
+                IsClosable = false,
+                Severity = InfoBarSeverity.Warning,
+                Title = "Se requiere FFmpeg",
+                Message = "Instala FFmpeg (winget install Gyan.FFmpeg) para convertir vídeos en stickers animados."
+            });
+        }
+
+        var dialog = new ContentDialog
+        {
+            Title = "Crear sticker animado desde vídeo",
+            Content = panel,
+            PrimaryButtonText = "Crear y enviar",
+            CloseButtonText = "Cancelar",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = XamlRoot
+        };
+
+        _ = trimmer.LoadVideoAsync(filePath);
+
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+        {
+            double start = trimmer.StartSeconds;
+            double dur = Math.Clamp(trimmer.SelectedDurationSeconds, 0.5, 5.0);
+            var pack = packBox.Text.Trim();
+            var author = authorBox.Text.Trim();
+            Vm.LastStickerPackName = pack;
+            Vm.LastStickerAuthor = author;
+            await Vm.SendVideoStickerAsync(
+                filePath,
+                start,
+                dur,
+                audioCheck.IsChecked == true,
+                cropCheck.IsChecked == true,
+                string.IsNullOrEmpty(pack) ? null : pack,
+                string.IsNullOrEmpty(author) ? null : author);
+        }
+    }
+
+    private async void OnPickCustomStickerClick(object sender, RoutedEventArgs e)
+    {
+        EmojiStickerFlyout.Hide();
+        if (Vm.SelectedChat is null) return;
+        try
+        {
+            var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.PicturesLibrary };
+            foreach (var ext in new[] { ".webp", ".png", ".jpg", ".jpeg", ".bmp" }) picker.FileTypeFilter.Add(ext);
+            InitializeWithWindow.Initialize(picker, App.WindowHandle);
+            var file = await picker.PickSingleFileAsync();
+            if (file is null || string.IsNullOrEmpty(file.Path)) return;
+
+            await OpenImageStickerEditorAsync(file.Path);
+        }
+        catch (Exception ex)
+        {
+            Vm.ShowError($"No se pudo preparar el sticker: {ex.Message}");
+        }
+    }
+
+    private async Task OpenImageStickerEditorAsync(string filePath)
+    {
+        var previewImage = new Image
+        {
+            Width = 176,
+            Height = 176,
+            Stretch = Stretch.Uniform
+        };
+        try
+        {
+            var bmp = new BitmapImage { DecodePixelWidth = 352 };
+            bmp.UriSource = new Uri(filePath);
+            previewImage.Source = bmp;
+        }
+        catch
+        {
+        }
+
+        // Checkerboard-inspired neutral sticker preview stage (exact 1:1 512x512 aspect)
+        var previewCard = new Border
+        {
+            Width = 184,
+            Height = 184,
+            Padding = new Thickness(4),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            CornerRadius = new CornerRadius(14),
+            BorderThickness = new Thickness(1),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(90, 0x25, 0xD3, 0x66)),
+            Background = new SolidColorBrush(Color.FromArgb(40, 128, 128, 128)),
+            Child = new Border
+            {
+                CornerRadius = new CornerRadius(10),
+                Child = previewImage
+            }
+        };
+
+        var cropCheck = new CheckBox
+        {
+            Content = "Recortar a cuadrado 1:1 (rellenar todo el sticker 512×512)",
+            IsChecked = false
+        };
+        cropCheck.Checked += (_, _) => previewImage.Stretch = Stretch.UniformToFill;
+        cropCheck.Unchecked += (_, _) => previewImage.Stretch = Stretch.Uniform;
+
+        var packBox = new TextBox
+        {
+            Header = "Nombre del paquete",
+            PlaceholderText = "Ej. Mis stickers",
+            Text = Vm.LastStickerPackName
+        };
+        var authorBox = new TextBox
+        {
+            Header = "Autor / Creador",
+            PlaceholderText = "Ej. Tu nombre",
+            Text = Vm.LastStickerAuthor
+        };
+        var metaGrid = new Grid { ColumnSpacing = 10 };
+        metaGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        metaGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        Grid.SetColumn(packBox, 0);
+        Grid.SetColumn(authorBox, 1);
+        metaGrid.Children.Add(packBox);
+        metaGrid.Children.Add(authorBox);
+
+        string? pickedAudioPath = null;
+        var audioStatus = new TextBlock
+        {
+            Text = "Sin audio adjunto (opcional, máx. 10 s)",
+            FontSize = 12,
+            Opacity = 0.78,
+            TextWrapping = TextWrapping.Wrap
+        };
+        var clearAudioBtn = new Button
+        {
+            Content = "Quitar audio",
+            Visibility = Visibility.Collapsed
+        };
+        var pickAudioBtn = new Button { Content = "Añadir audio (opcional)…" };
+        pickAudioBtn.Click += async (_, _) =>
+        {
+            try
+            {
+                var audPicker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.MusicLibrary };
+                foreach (var ext in new[] { ".ogg", ".opus", ".mp3", ".m4a", ".wav", ".mp4" }) audPicker.FileTypeFilter.Add(ext);
+                InitializeWithWindow.Initialize(audPicker, App.WindowHandle);
+                var af = await audPicker.PickSingleFileAsync();
+                if (af is not null && !string.IsNullOrEmpty(af.Path))
+                {
+                    pickedAudioPath = af.Path;
+                    audioStatus.Text = $"🔊 Audio: {af.Name}";
+                    clearAudioBtn.Visibility = Visibility.Visible;
+                }
+            }
+            catch
+            {
+            }
+        };
+        clearAudioBtn.Click += (_, _) =>
+        {
+            pickedAudioPath = null;
+            audioStatus.Text = "Sin audio adjunto (opcional, máx. 10 s)";
+            clearAudioBtn.Visibility = Visibility.Collapsed;
+        };
+
+        var audioBtns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        audioBtns.Children.Add(pickAudioBtn);
+        audioBtns.Children.Add(clearAudioBtn);
+
+        var panel = new StackPanel { Spacing = 10, Width = 440 };
+        panel.Children.Add(new TextBlock
+        {
+            Text = Path.GetFileName(filePath),
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        });
+        panel.Children.Add(previewCard);
+        panel.Children.Add(cropCheck);
+        panel.Children.Add(metaGrid);
+        panel.Children.Add(audioBtns);
+        panel.Children.Add(audioStatus);
+
+        var dialog = new ContentDialog
+        {
+            Title = "Crear sticker desde imagen",
+            Content = panel,
+            PrimaryButtonText = "Crear y enviar",
+            CloseButtonText = "Cancelar",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = XamlRoot
+        };
+
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+        {
+            var pack = packBox.Text.Trim();
+            var author = authorBox.Text.Trim();
+            Vm.LastStickerPackName = pack;
+            Vm.LastStickerAuthor = author;
+            await Vm.SendCustomStickerFileAsync(
+                filePath,
+                pickedAudioPath,
+                string.IsNullOrEmpty(pack) ? null : pack,
+                string.IsNullOrEmpty(author) ? null : author,
+                cropSquare: cropCheck.IsChecked == true);
+        }
+    }
+
+    private async void OnSendLocationClick(object sender, RoutedEventArgs e)
+    {
+        GeoSpot? parsedSpot = null;
+
+        var inputBox = new TextBox
+        {
+            Header = "Coordenadas, enlace de Google/Apple/OSM Maps o nombre de lugar",
+            PlaceholderText = "Ej. 40.41678, -3.70379 o https://maps.google.com/…"
+        };
+        var nameBox = new TextBox
+        {
+            Header = "Nombre del lugar (opcional)",
+            PlaceholderText = "Ej. Puerta del Sol, Oficina…"
+        };
+        var addressBox = new TextBox
+        {
+            Header = "Dirección (opcional)",
+            PlaceholderText = "Calle, ciudad…"
+        };
+        var statusLabel = new TextBlock
+        {
+            FontSize = 12,
+            Text = "Introduce coordenadas, pega un enlace de mapa o detecta tu ubicación actual.",
+            TextWrapping = TextWrapping.Wrap
+        };
+
+        var detectBtn = new Button { Content = "Detectar mi ubicación actual" };
+        var searchPlaceBtn = new Button { Content = "Buscar lugar" };
+
+        void UpdateParsed(GeoSpot? spot, string? message = null)
+        {
+            parsedSpot = spot;
+            if (spot is not null)
+            {
+                statusLabel.Text = $"✓ Ubicación lista: {spot.CoordinatesText}";
+                if (!string.IsNullOrWhiteSpace(spot.Name) && string.IsNullOrWhiteSpace(nameBox.Text))
+                {
+                    nameBox.Text = spot.Name;
+                }
+                if (!string.IsNullOrWhiteSpace(spot.Address) && string.IsNullOrWhiteSpace(addressBox.Text))
+                {
+                    addressBox.Text = spot.Address;
+                }
+            }
+            else
+            {
+                statusLabel.Text = message ?? "No se reconocieron coordenadas válidas en el texto.";
+            }
+        }
+
+        inputBox.TextChanged += (_, _) =>
+        {
+            var offline = LocationHelper.ParseOffline(inputBox.Text);
+            if (offline is not null) UpdateParsed(offline);
+        };
+
+        detectBtn.Click += async (_, _) =>
+        {
+            detectBtn.IsEnabled = false;
+            statusLabel.Text = "Obteniendo ubicación de Windows…";
+            var (spot, err) = await LocationHelper.TryGetCurrentLocationAsync();
+            detectBtn.IsEnabled = true;
+            if (spot is not null)
+            {
+                inputBox.Text = spot.CoordinatesText;
+                UpdateParsed(spot);
+            }
+            else
+            {
+                UpdateParsed(null, err);
+            }
+        };
+
+        searchPlaceBtn.Click += async (_, _) =>
+        {
+            if (string.IsNullOrWhiteSpace(inputBox.Text)) return;
+            searchPlaceBtn.IsEnabled = false;
+            statusLabel.Text = "Buscando lugar en OpenStreetMap…";
+            var spot = await LocationHelper.SearchPlaceAsync(inputBox.Text);
+            searchPlaceBtn.IsEnabled = true;
+            if (spot is not null)
+            {
+                inputBox.Text = spot.CoordinatesText;
+                nameBox.Text = spot.Name ?? nameBox.Text;
+                addressBox.Text = spot.Address ?? addressBox.Text;
+                UpdateParsed(spot);
+            }
+            else
+            {
+                UpdateParsed(null, "No se encontró ese lugar. Prueba con coordenadas (ej. 40.4168, -3.7038).");
+            }
+        };
+
+        var btnRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        btnRow.Children.Add(detectBtn);
+        btnRow.Children.Add(searchPlaceBtn);
+
+        var panel = new StackPanel { Spacing = 10, Width = 400 };
+        panel.Children.Add(btnRow);
+        panel.Children.Add(inputBox);
+        panel.Children.Add(nameBox);
+        panel.Children.Add(addressBox);
+        panel.Children.Add(statusLabel);
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "Enviar ubicación",
+            Content = panel,
+            PrimaryButtonText = "Enviar ubicación",
+            CloseButtonText = "Cancelar",
+            DefaultButton = ContentDialogButton.Primary
+        };
+
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+        {
+            parsedSpot ??= LocationHelper.ParseOffline(inputBox.Text);
+            if (parsedSpot is not null)
+            {
+                await Vm.SendLocationAsync(
+                    parsedSpot.Latitude,
+                    parsedSpot.Longitude,
+                    string.IsNullOrWhiteSpace(nameBox.Text) ? parsedSpot.Name : nameBox.Text,
+                    string.IsNullOrWhiteSpace(addressBox.Text) ? parsedSpot.Address : addressBox.Text);
+            }
+            else
+            {
+                Vm.ShowError("No se pudieron interpretar las coordenadas de ubicación.");
+            }
+        }
+    }
+
+    private async void OnLocationCardClick(object sender, RoutedEventArgs e)
+    {
+        MessageItem? msg = null;
+        if (sender is FrameworkElement fe)
+        {
+            if (fe.Tag is string msgId)
+            {
+                msg = Vm.Messages.FirstOrDefault(m => m.Id == msgId);
+            }
+            msg ??= fe.DataContext as MessageItem;
+        }
+        if (msg?.Latitude is double lat && msg.Longitude is double lng)
+        {
+            var url = new GeoSpot(lat, lng).OpenStreetMapUrl;
+            try { await Launcher.LaunchUriAsync(new Uri(url)); } catch { }
+        }
+    }
+
+    private void OnOpenStatusStoryClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.Tag is string statusId && !string.IsNullOrWhiteSpace(statusId))
+        {
+            Vm.OpenStatusStory(statusId);
+        }
+    }
+
+    private async void OnPostTextStatusClick(object sender, RoutedEventArgs e)
+    {
+        var textBox = new TextBox
+        {
+            Header = "Texto del estado",
+            PlaceholderText = "Escribe algo para tus contactos (visible 24h)…",
+            AcceptsReturn = true,
+            TextWrapping = TextWrapping.Wrap,
+            MinHeight = 90
+        };
+        var colorBox = new ComboBox
+        {
+            Header = "Color de fondo",
+            SelectedIndex = 0,
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        var colors = new (string Label, uint Argb)[]
+        {
+            ("Verde WhatsApp", 0xFF005C4B),
+            ("Azul océano", 0xFF1F4E79),
+            ("Morado intenso", 0xFF6B2D5C),
+            ("Coral cálido", 0xFFC0483E),
+            ("Gris pizarra", 0xFF263238),
+            ("Verde esmeralda", 0xFF1B7A43)
+        };
+        foreach (var c in colors) colorBox.Items.Add(c.Label);
+
+        var panel = new StackPanel { Spacing = 12, Width = 380 };
+        panel.Children.Add(textBox);
+        panel.Children.Add(colorBox);
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "Publicar estado de texto",
+            Content = panel,
+            PrimaryButtonText = "Publicar",
+            CloseButtonText = "Cancelar",
+            DefaultButton = ContentDialogButton.Primary
+        };
+
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary && !string.IsNullOrWhiteSpace(textBox.Text))
+        {
+            var idx = Math.Clamp(colorBox.SelectedIndex, 0, colors.Length - 1);
+            await Vm.PostTextStatusAsync(textBox.Text, colors[idx].Argb);
+        }
+    }
+
+    private async void OnPostImageStatusClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.PicturesLibrary };
+            foreach (var ext in new[] { ".png", ".jpg", ".jpeg", ".webp" }) picker.FileTypeFilter.Add(ext);
+            InitializeWithWindow.Initialize(picker, App.WindowHandle);
+            var file = await picker.PickSingleFileAsync();
+            if (file is null || string.IsNullOrEmpty(file.Path)) return;
+
+            var capBox = new TextBox
+            {
+                Header = "Comentario (opcional)",
+                PlaceholderText = "Añade un texto a tu estado…"
+            };
+            var dialog = new ContentDialog
+            {
+                XamlRoot = XamlRoot,
+                Title = "Publicar estado con foto",
+                Content = capBox,
+                PrimaryButtonText = "Publicar",
+                CloseButtonText = "Cancelar",
+                DefaultButton = ContentDialogButton.Primary
+            };
+            if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+            {
+                await Vm.PostImageStatusAsync(file.Path, capBox.Text);
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private async void OnStarMenuClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.DataContext is MessageItem msg)
+        {
+            await Vm.ToggleStarMessageAsync(msg);
+        }
+    }
+
+    private async void OnForwardMenuClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement fe || fe.DataContext is not MessageItem msg) return;
+        var candidates = Vm.GetForwardCandidateChats();
+        if (candidates.Count == 0) return;
+
+        var pickerList = new ListView
+        {
+            ItemsSource = candidates,
+            DisplayMemberPath = nameof(ChatItem.Name),
+            SelectionMode = ListViewSelectionMode.Single,
+            MaxHeight = 320,
+            SelectedIndex = 0
+        };
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "Reenviar mensaje a…",
+            Content = pickerList,
+            PrimaryButtonText = "Reenviar",
+            CloseButtonText = "Cancelar",
+            DefaultButton = ContentDialogButton.Primary
+        };
+
+        var res = await dialog.ShowAsync();
+        if (res == ContentDialogResult.Primary && pickerList.SelectedItem is ChatItem targetChat)
+        {
+            await Vm.ForwardMessageToChatAsync(msg, targetChat);
+        }
+    }
+
+    private static string FormatReceiptTime(long? unixSecs)
+    {
+        if (!unixSecs.HasValue || unixSecs.Value <= 0) return string.Empty;
+        var dt = DateTimeOffset.FromUnixTimeSeconds(unixSecs.Value).ToLocalTime();
+        var today = DateTimeOffset.Now.Date;
+        if (dt.Date == today) return $"Hoy, {dt:HH:mm}";
+        if (dt.Date == today.AddDays(-1)) return $"Ayer, {dt:HH:mm}";
+        return dt.ToString("dd/MM/yyyy HH:mm");
+    }
+
+    private async void OnMessageInfoMenuClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement fe || fe.DataContext is not MessageItem msg) return;
+
+        var receipts = msg.FromMe
+            ? await Vm.GetMessageReceiptsAsync(msg)
+            : [];
+
+        var dt = msg.Timestamp > 0
+            ? DateTimeOffset.FromUnixTimeSeconds(msg.Timestamp).ToLocalTime().ToString("dd/MM/yyyy HH:mm:ss")
+            : "Desconocida";
+
+        var panel = new StackPanel { Spacing = 12, Width = 380 };
+
+        // Message preview header
+        var previewBorder = new Border
+        {
+            Padding = new Thickness(10, 7, 10, 7),
+            CornerRadius = new CornerRadius(8),
+            Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"]
+        };
+        var previewText = new TextBlock
+        {
+            Text = string.IsNullOrWhiteSpace(msg.Text) ? $"[{msg.Kind}]" : msg.Text,
+            MaxLines = 3,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            TextWrapping = TextWrapping.Wrap
+        };
+        previewBorder.Child = previewText;
+        panel.Children.Add(previewBorder);
+
+        if (msg.FromMe)
+        {
+            var playedList = receipts.Where(r => r.PlayedTs is > 0).ToList();
+            var readList = receipts.Where(r => r.ReadTs is > 0 && !(r.PlayedTs is > 0)).ToList();
+            var deliveredList = receipts.Where(r => r.DeliveredTs is > 0 && !(r.ReadTs is > 0) && !(r.PlayedTs is > 0)).ToList();
+
+            void AddReceiptSection(string header, string tickGlyph, bool blueAccent, List<MessageReceiptDto> items, Func<MessageReceiptDto, long?> tsSelector)
+            {
+                var headerRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+                var glyphTb = new TextBlock
+                {
+                    Text = tickGlyph,
+                    FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                    Foreground = blueAccent
+                        ? new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(255, 0x53, 0xBD, 0xEB))
+                        : (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+                };
+                headerRow.Children.Add(glyphTb);
+                headerRow.Children.Add(new TextBlock
+                {
+                    Text = $"{header} ({items.Count})",
+                    FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                    FontSize = 13
+                });
+                panel.Children.Add(headerRow);
+
+                var listPanel = new StackPanel { Spacing = 6, Margin = new Thickness(4, 0, 0, 0) };
+                foreach (var r in items)
+                {
+                    var row = new Grid { ColumnSpacing = 8 };
+                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                    var nameTb = new TextBlock
+                    {
+                        Text = string.IsNullOrWhiteSpace(r.Name) ? r.UserJid : r.Name,
+                        TextTrimming = TextTrimming.CharacterEllipsis
+                    };
+                    var timeTb = new TextBlock
+                    {
+                        Text = FormatReceiptTime(tsSelector(r)),
+                        FontSize = 12,
+                        Opacity = 0.7
+                    };
+                    Grid.SetColumn(nameTb, 0);
+                    Grid.SetColumn(timeTb, 1);
+                    row.Children.Add(nameTb);
+                    row.Children.Add(timeTb);
+                    listPanel.Children.Add(row);
+                }
+                panel.Children.Add(listPanel);
+            }
+
+            if (playedList.Count > 0)
+            {
+                AddReceiptSection("Reproducido por", "▶", true, playedList, r => r.PlayedTs);
+            }
+            if (readList.Count > 0)
+            {
+                AddReceiptSection("Leído por", "✓✓", true, readList, r => r.ReadTs);
+            }
+            if (deliveredList.Count > 0)
+            {
+                AddReceiptSection("Entregado a", "✓✓", false, deliveredList, r => r.DeliveredTs);
+            }
+            if (playedList.Count == 0 && readList.Count == 0 && deliveredList.Count == 0)
+            {
+                panel.Children.Add(new TextBlock
+                {
+                    Text = msg.IsGroupChat
+                        ? "Aún no hay confirmaciones individuales registradas para este mensaje. Las lecturas y entregas del grupo se registran automáticamente al recibirse."
+                        : (msg.IsRead ? "✓✓ Leído por el destinatario." : "✓✓ Entregado al destinatario."),
+                    FontSize = 12,
+                    Opacity = 0.75,
+                    TextWrapping = TextWrapping.Wrap
+                });
+            }
+
+            if (msg.IsGroupChat && Vm.SelectedGroupMembers.Count > 1)
+            {
+                int otherMembers = Math.Max(0, Vm.SelectedGroupMembers.Count - 1);
+                int seenCount = playedList.Count + readList.Count;
+                int pendingRead = Math.Max(0, otherMembers - seenCount);
+                if (pendingRead > 0)
+                {
+                    panel.Children.Add(new TextBlock
+                    {
+                        Text = $"Pendiente de lectura: {pendingRead} participante{(pendingRead == 1 ? "" : "s")}",
+                        FontSize = 12,
+                        Opacity = 0.65
+                    });
+                }
+            }
+        }
+
+        // Metadata section
+        panel.Children.Add(new Border
+        {
+            Height = 1,
+            Margin = new Thickness(0, 4, 0, 4),
+            Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"]
+        });
+        void AddRow(string label, string value)
+        {
+            var sp = new StackPanel { Spacing = 1 };
+            sp.Children.Add(new TextBlock { Text = label, FontSize = 11, Opacity = 0.65 });
+            sp.Children.Add(new TextBlock { Text = value, FontSize = 12, IsTextSelectionEnabled = true, TextWrapping = TextWrapping.Wrap });
+            panel.Children.Add(sp);
+        }
+
+        AddRow("Remitente", msg.FromMe ? "Tú" : msg.SenderName);
+        AddRow("Fecha y hora", dt);
+        AddRow("Estado", msg.Status switch
+        {
+            "read" => "Leído (✓✓)",
+            "delivered" => "Entregado (✓✓)",
+            "sent" => "Enviado (✓)",
+            "pending" => "Enviando…",
+            _ => msg.Status
+        });
+        if (msg.IsStarred) AddRow("Destacado", "Sí ★");
+        if (msg.IsEdited) AddRow("Editado", "Sí");
+        if (!string.IsNullOrEmpty(msg.MediaFilename)) AddRow("Archivo", msg.MediaFilename);
+
+        var scroll = new ScrollViewer
+        {
+            Content = panel,
+            MaxHeight = 460,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+        };
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "Info del mensaje",
+            Content = scroll,
+            CloseButtonText = "Cerrar",
+            DefaultButton = ContentDialogButton.Close
+        };
+        await dialog.ShowAsync();
+    }
+
+    private async void OnClearChatClick(object sender, RoutedEventArgs e)
+    {
+        if (Vm.SelectedChat is null) return;
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "Vaciar chat",
+            Content = $"¿Seguro que quieres borrar todos los mensajes locales de «{Vm.SelectedChat.Name}»? Esta acción no se puede deshacer.",
+            PrimaryButtonText = "Vaciar chat",
+            CloseButtonText = "Cancelar",
+            DefaultButton = ContentDialogButton.Close
+        };
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+        {
+            await Vm.ClearSelectedChatAsync();
+        }
+    }
+
+    private void OnLocalVideoFrameReady(int width, int height, byte[] bgra)
+    {
+        RenderVideoFrame(ref _localVideoBitmap, LocalVideoPreviewImage, width, height, bgra);
+    }
+
+    private void OnRemoteVideoFrameReady(int width, int height, byte[] bgra)
+    {
+        RenderVideoFrame(ref _remoteVideoBitmap, RemoteVideoImage, width, height, bgra);
+    }
+
+    private static void RenderVideoFrame(ref WriteableBitmap? bitmap, Image target, int width, int height, byte[] bgra)
+    {
+        try
+        {
+            if (bitmap is null || bitmap.PixelWidth != width || bitmap.PixelHeight != height)
+            {
+                bitmap = new WriteableBitmap(width, height);
+                target.Source = bitmap;
+            }
+            using var stream = bitmap.PixelBuffer.AsStream();
+            stream.Write(bgra, 0, Math.Min(bgra.Length, width * height * 4));
+            bitmap.Invalidate();
+        }
+        catch
+        {
+        }
+    }
+
+    private async void OnCallBackClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.DataContext is CallEntryItem call)
+        {
+            await Vm.StartCallByChatIdAsync(call.ChatId, call.PeerName, call.IsVideo);
+        }
+    }
+
+    private void OnCommunitiesSubTabChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
+    {
+        if (sender.SelectedItem?.Tag is string tag && int.TryParse(tag, out var idx))
+        {
+            Vm.CommunitiesSubTabIndex = idx;
+        }
+    }
+
+    private async void OnOpenSubgroupClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.DataContext is CommunitySubgroupItem subgroup)
+        {
+            await Vm.OpenOrJoinSubgroupAsync(subgroup);
+        }
+    }
+
+    private void OnOpenStarredChatClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.DataContext is MessageItem msg)
+        {
+            Vm.OpenStarredMessage(msg);
+        }
+    }
+
+    private void OnReplyMenuClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.DataContext is MessageItem msg)
+        {
+            Vm.StartReply(msg);
+            ComposerTextBox.Focus(FocusState.Programmatic);
+        }
+    }
+
+    private void OnEditMenuClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.DataContext is MessageItem msg)
+        {
+            Vm.StartEdit(msg);
+            ComposerTextBox.Focus(FocusState.Programmatic);
+            ComposerTextBox.SelectionStart = ComposerTextBox.Text.Length;
+        }
+    }
+
+    private async void OnDeleteMenuClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement fe || fe.DataContext is not MessageItem msg) return;
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "Eliminar mensaje",
+            Content = msg.FromMe
+                ? "¿Cómo quieres eliminar este mensaje?"
+                : "¿Seguro que quieres eliminar este mensaje de tu archivo local?",
+            PrimaryButtonText = "Eliminar para mí",
+            CloseButtonText = "Cancelar",
+            DefaultButton = ContentDialogButton.Close
+        };
+        if (msg.FromMe)
+        {
+            dialog.SecondaryButtonText = "Eliminar para todos";
+        }
+
+        var result = await dialog.ShowAsync();
+        if (result == ContentDialogResult.Primary)
+        {
+            await Vm.DeleteMessageInternalAsync(msg, forEveryone: false);
+        }
+        else if (result == ContentDialogResult.Secondary)
+        {
+            await Vm.DeleteMessageInternalAsync(msg, forEveryone: true);
+        }
+    }
+
+    private async void OnQuickReactClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is MenuFlyoutItem item &&
+            item.DataContext is MessageItem msg &&
+            item.Tag is string emoji)
+        {
+            await Vm.ReactInternalAsync(msg, emoji);
+        }
+    }
+
+    private async void OnMoreReactionEmojisClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement fe || fe.DataContext is not MessageItem msg) return;
+
+        string? chosenEmoji = null;
+        ContentDialog? dialog = null;
+
+        var inputBox = new TextBox
+        {
+            PlaceholderText = "Buscar emoji o pega cualquiera (Win + .)…",
+            Header = "Emoji de reacción"
+        };
+
+        var emojiPanel = new VariableSizedWrapGrid
+        {
+            Orientation = Orientation.Horizontal,
+            ItemWidth = 42,
+            ItemHeight = 42
+        };
+
+        void PopulateEmojis(string filter)
+        {
+            emojiPanel.Children.Clear();
+            var q = filter.Trim();
+            foreach (var (glyph, name, cat) in MainPageViewModel.AllEmojis)
+            {
+                if (!string.IsNullOrEmpty(q) &&
+                    !name.Contains(q, StringComparison.OrdinalIgnoreCase) &&
+                    !cat.Contains(q, StringComparison.OrdinalIgnoreCase) &&
+                    !glyph.Contains(q, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                var btn = new Button
+                {
+                    Content = glyph,
+                    FontFamily = (Microsoft.UI.Xaml.Media.FontFamily)Application.Current.Resources["WhatsAppEmojiFontFamily"],
+                    FontSize = 20,
+                    Width = 38,
+                    Height = 38,
+                    Padding = new Thickness(0),
+                    Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent),
+                    BorderThickness = new Thickness(0),
+                    CornerRadius = new CornerRadius(8),
+                    Tag = glyph
+                };
+                ToolTipService.SetToolTip(btn, name);
+                btn.Click += (_, _) =>
+                {
+                    chosenEmoji = glyph;
+                    dialog?.Hide();
+                };
+                emojiPanel.Children.Add(btn);
+            }
+        }
+
+        PopulateEmojis(string.Empty);
+        inputBox.TextChanged += (_, _) => PopulateEmojis(inputBox.Text);
+
+        var scroll = new ScrollViewer
+        {
+            Content = emojiPanel,
+            Height = 250,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+        };
+
+        var hint = new TextBlock
+        {
+            Text = "Pulsa un emoji o usa Win + . en el cuadro de arriba para elegir cualquier emoji de Windows.",
+            FontSize = 11,
+            Opacity = 0.7,
+            TextWrapping = TextWrapping.Wrap
+        };
+
+        var content = new StackPanel { Spacing = 10, Width = 356 };
+        content.Children.Add(inputBox);
+        content.Children.Add(scroll);
+        content.Children.Add(hint);
+
+        dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "Reaccionar con emoji",
+            Content = content,
+            PrimaryButtonText = "Reaccionar",
+            SecondaryButtonText = "Quitar reacción",
+            CloseButtonText = "Cancelar",
+            DefaultButton = ContentDialogButton.Primary
+        };
+
+        var result = await dialog.ShowAsync();
+        if (chosenEmoji is not null)
+        {
+            await Vm.ReactInternalAsync(msg, chosenEmoji);
+        }
+        else if (result == ContentDialogResult.Primary)
+        {
+            var raw = inputBox.Text.Trim();
+            if (!string.IsNullOrEmpty(raw))
+            {
+                // Extract first grapheme cluster (supports compound emojis like 👨‍👩‍👧‍👦 or ❤️)
+                var enumerator = System.Globalization.StringInfo.GetTextElementEnumerator(raw);
+                var firstEmoji = enumerator.MoveNext() ? enumerator.GetTextElement() : raw;
+                await Vm.ReactInternalAsync(msg, firstEmoji);
+            }
+        }
+        else if (result == ContentDialogResult.Secondary)
+        {
+            await Vm.ReactInternalAsync(msg, string.Empty);
+        }
+    }
+
+    private void OnCopyMenuClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.DataContext is MessageItem msg)
+        {
+            Vm.CopyMessageText(msg);
+        }
+    }
+
+    private async void OnMediaCardClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.DataContext is MessageItem msg)
+        {
+            await Vm.DownloadOrOpenMediaAsync(msg);
+        }
+    }
+
+    private WebView2? _ytWebView;
+    private string? _ytCurrentUrl;
+    private bool _ytExpanded;
+
+    private async void OnLinkPreviewCardClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement fe || fe.DataContext is not MessageItem msg) return;
+
+        if (msg.IsYouTubeLink && !string.IsNullOrEmpty(msg.YouTubeVideoId))
+        {
+            var fallbackUrl = !string.IsNullOrWhiteSpace(msg.LinkUrl)
+                ? msg.LinkUrl
+                : $"https://www.youtube.com/watch?v={msg.YouTubeVideoId}";
+            await OpenYouTubeMiniPlayerAsync(msg.YouTubeVideoId, msg.LinkTitle ?? "YouTube", fallbackUrl);
+            return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(msg.LinkUrl) && Uri.TryCreate(msg.LinkUrl, UriKind.Absolute, out var uri))
+        {
+            try { await Windows.System.Launcher.LaunchUriAsync(uri); } catch { }
+        }
+    }
+
+    private async Task OpenYouTubeMiniPlayerAsync(string videoId, string title, string originalUrl)
+    {
+        try
+        {
+            _ytCurrentUrl = originalUrl;
+            YouTubeMiniPlayerTitle.Text = string.IsNullOrWhiteSpace(title) ? "YouTube" : title;
+            YouTubeMiniPlayerCard.Visibility = Visibility.Visible;
+
+            var playerDir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "ZapWin",
+                "ytplayer");
+            Directory.CreateDirectory(playerDir);
+
+            var embedUrl = $"https://www.youtube.com/embed/{Uri.EscapeDataString(videoId)}?autoplay=1&rel=0";
+            var html =
+                "<!doctype html><html><head><meta charset='utf-8'>" +
+                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hidden;}" +
+                "iframe{position:fixed;inset:0;width:100%;height:100%;border:0;}</style></head><body>" +
+                $"<iframe src=\"{embedUrl}\" referrerpolicy=\"strict-origin-when-cross-origin\" " +
+                "allow=\"accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen\" " +
+                "allowfullscreen></iframe></body></html>";
+            var htmlPath = Path.Combine(playerDir, "yt.html");
+            await File.WriteAllTextAsync(htmlPath, html);
+
+            if (_ytWebView is null)
+            {
+                _ytWebView = new WebView2
+                {
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    VerticalAlignment = VerticalAlignment.Stretch
+                };
+                YouTubeWebViewHost.Children.Clear();
+                YouTubeWebViewHost.Children.Add(_ytWebView);
+                await _ytWebView.EnsureCoreWebView2Async();
+                if (_ytWebView.CoreWebView2 is not null)
+                {
+                    _ytWebView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
+                    _ytWebView.CoreWebView2.Settings.AreDevToolsEnabled = false;
+                    _ytWebView.CoreWebView2.Settings.IsStatusBarEnabled = false;
+                    _ytWebView.CoreWebView2.SetVirtualHostNameToFolderMapping(
+                        "player.zapwin.local",
+                        playerDir,
+                        Microsoft.Web.WebView2.Core.CoreWebView2HostResourceAccessKind.Allow);
+                }
+            }
+
+            _ytWebView.Source = new Uri($"https://player.zapwin.local/yt.html?v={Uri.EscapeDataString(videoId)}&t={DateTimeOffset.UtcNow.Ticks}");
+        }
+        catch
+        {
+            CloseYouTubeMiniPlayer();
+            if (Uri.TryCreate(originalUrl, UriKind.Absolute, out var uri))
+            {
+                try { await Windows.System.Launcher.LaunchUriAsync(uri); } catch { }
+            }
+        }
+    }
+
+    public void CloseYouTubeMiniPlayer()
+    {
+        YouTubeMiniPlayerCard.Visibility = Visibility.Collapsed;
+        _ytCurrentUrl = null;
+        if (_ytWebView is not null)
+        {
+            try
+            {
+                YouTubeWebViewHost.Children.Clear();
+                _ytWebView.Close();
+            }
+            catch
+            {
+            }
+            _ytWebView = null;
+        }
+    }
+
+    private void OnYouTubeCloseClick(object sender, RoutedEventArgs e)
+    {
+        CloseYouTubeMiniPlayer();
+    }
+
+    private void OnYouTubeToggleSizeClick(object sender, RoutedEventArgs e)
+    {
+        _ytExpanded = !_ytExpanded;
+        if (_ytExpanded)
+        {
+            YouTubeMiniPlayerCard.Width = 602;
+            YouTubeVideoFrame.Width = 600;
+            YouTubeVideoFrame.Height = 338;
+            YouTubeSizeIcon.Glyph = "\uE73F";
+        }
+        else
+        {
+            YouTubeMiniPlayerCard.Width = 390;
+            YouTubeVideoFrame.Width = 388;
+            YouTubeVideoFrame.Height = 218;
+            YouTubeSizeIcon.Glyph = "\uE740";
+        }
+    }
+
+    private async void OnYouTubeOpenExternalClick(object sender, RoutedEventArgs e)
+    {
+        if (!string.IsNullOrWhiteSpace(_ytCurrentUrl) && Uri.TryCreate(_ytCurrentUrl, UriKind.Absolute, out var uri))
+        {
+            CloseYouTubeMiniPlayer();
+            try { await Windows.System.Launcher.LaunchUriAsync(uri); } catch { }
+        }
+    }
+
+    private void OnVoicePlayPauseClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.DataContext is MessageItem msg)
+        {
+            Vm.ToggleAudioPlayback(msg);
+        }
+    }
+
+    private void OnSearchResultItemClick(object sender, ItemClickEventArgs e)
+    {
+        if (e.ClickedItem is SearchResultItem result)
+        {
+            var match = Vm.Messages.FirstOrDefault(m => m.Id == result.MessageId);
+            if (match is not null)
+            {
+                MessagesListView.ScrollIntoView(match, ScrollIntoViewAlignment.Leading);
+            }
+        }
+    }
+
+    private async void OnChatPinClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.DataContext is ChatItem chat)
+        {
+            await Vm.TogglePinChatAsync(chat);
+        }
+    }
+
+    private async void OnChatMuteClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.DataContext is ChatItem chat)
+        {
+            await Vm.ToggleMuteChatAsync(chat);
+        }
+    }
+
+    private async void OnNewDirectChatClick(object sender, RoutedEventArgs e)
+    {
+        await Vm.EnsureContactsLoadedAsync();
+        await Task.Delay(120);
+
+        var filterBox = new TextBox
+        {
+            Header = "Buscar contacto o escribir teléfono",
+            PlaceholderText = "Nombre o +34612345678…"
+        };
+        var contactsList = new ListView
+        {
+            ItemsSource = Vm.Contacts.ToList(),
+            SelectionMode = ListViewSelectionMode.Single,
+            MaxHeight = 280
+        };
+        filterBox.TextChanged += (_, _) =>
+        {
+            var q = filterBox.Text.Trim();
+            contactsList.ItemsSource = string.IsNullOrEmpty(q)
+                ? Vm.Contacts.ToList()
+                : Vm.Contacts.Where(c =>
+                    c.Name.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                    c.PhoneLabel.Contains(q, StringComparison.OrdinalIgnoreCase)).ToList();
+        };
+
+        var panel = new StackPanel { Spacing = 10, Width = 380 };
+        panel.Children.Add(filterBox);
+        panel.Children.Add(contactsList);
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "Nuevo chat",
+            Content = panel,
+            PrimaryButtonText = "Abrir chat",
+            CloseButtonText = "Cancelar",
+            DefaultButton = ContentDialogButton.Primary
+        };
+
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+        {
+            if (contactsList.SelectedItem is ContactItem contact)
+            {
+                await Vm.StartDirectChatAsync(contact.Jid);
+            }
+            else if (!string.IsNullOrWhiteSpace(filterBox.Text))
+            {
+                await Vm.StartDirectChatAsync(filterBox.Text);
+            }
+        }
+    }
+
+    private async void OnNewGroupClick(object sender, RoutedEventArgs e)
+    {
+        await Vm.EnsureContactsLoadedAsync();
+        await Task.Delay(120);
+
+        var nameBox = new TextBox
+        {
+            Header = "Nombre del grupo",
+            PlaceholderText = "Ej. Proyecto fin de semana…"
+        };
+        var filterBox = new TextBox
+        {
+            Header = "Seleccionar participantes",
+            PlaceholderText = "Filtrar contactos…"
+        };
+        var contactsList = new ListView
+        {
+            ItemsSource = Vm.Contacts.ToList(),
+            SelectionMode = ListViewSelectionMode.Multiple,
+            MaxHeight = 260
+        };
+        filterBox.TextChanged += (_, _) =>
+        {
+            var q = filterBox.Text.Trim();
+            contactsList.ItemsSource = string.IsNullOrEmpty(q)
+                ? Vm.Contacts.ToList()
+                : Vm.Contacts.Where(c =>
+                    c.Name.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                    c.PhoneLabel.Contains(q, StringComparison.OrdinalIgnoreCase)).ToList();
+        };
+
+        var panel = new StackPanel { Spacing = 10, Width = 380 };
+        panel.Children.Add(nameBox);
+        panel.Children.Add(filterBox);
+        panel.Children.Add(contactsList);
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "Crear nuevo grupo",
+            Content = panel,
+            PrimaryButtonText = "Crear grupo",
+            CloseButtonText = "Cancelar",
+            DefaultButton = ContentDialogButton.Primary
+        };
+
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+        {
+            var picked = contactsList.SelectedItems.OfType<ContactItem>().Select(c => c.Jid).ToList();
+            if (!string.IsNullOrWhiteSpace(nameBox.Text) && picked.Count > 0)
+            {
+                await Vm.CreateGroupAsync(nameBox.Text, picked);
+            }
+        }
+    }
+
+    private async void OnPickCustomSoundClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.MusicLibrary };
+            foreach (var ext in new[] { ".wav", ".mp3", ".m4a", ".ogg", ".flac" })
+            {
+                picker.FileTypeFilter.Add(ext);
+            }
+            InitializeWithWindow.Initialize(picker, App.WindowHandle);
+            var file = await picker.PickSingleFileAsync();
+            if (file is not null && !string.IsNullOrEmpty(file.Path))
+            {
+                Vm.SetCustomNotificationSound(file.Path);
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private async void OnChatArchiveClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.DataContext is ChatItem chat)
+        {
+            await Vm.ToggleArchiveChatAsync(chat);
+        }
+    }
+
+    private async void OnChatMarkUnreadClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.DataContext is ChatItem chat)
+        {
+            await Vm.MarkChatUnreadAsync(chat);
+        }
+    }
+
+    public void Shutdown()
+    {
+        Vm.ScrollToBottomRequested -= OnScrollToBottomRequested;
+        Vm.ScrollToMessageRequested -= OnScrollToMessageRequested;
+        Vm.ThemeChangeRequested -= OnThemeChangeRequested;
+        Vm.BringWindowToFrontRequested -= OnBringWindowToFrontRequested;
+        Vm.ExitApplicationRequested -= OnExitApplicationRequested;
+        Vm.LightboxVideoSourceChanged -= OnLightboxVideoSourceChanged;
+        Vm.LocalVideoFrameReady -= OnLocalVideoFrameReady;
+        Vm.RemoteVideoFrameReady -= OnRemoteVideoFrameReady;
+        Vm.PropertyChanged -= OnVmPropertyChanged;
+        CloseYouTubeMiniPlayer();
+        LightboxVideoPlayer.Source = null;
+        _lightboxMediaSource?.Dispose();
+        _lightboxMediaSource = null;
+        Vm.Dispose();
+    }
+}

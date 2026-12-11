@@ -1,0 +1,10 @@
+{
+  "profiles": {
+    "ZapWin (Package)": {
+      "commandName": "MsixPackage"
+    },
+    "ZapWin (Unpackaged)": {
+      "commandName": "Project"
+    }
+  }
+}

@@ -1,0 +1,36 @@
+# Rust
+zapwin-core/target/
+
+# .NET / WinUI 3
+ZapWin/bin/
+ZapWin/obj/
+ZapWin/AppPackages/
+ZapWin/BundleArtifacts/
+ZapWin/zapwin-core.exe
+ZapWin/ui-test-artifacts/
+ZapWin/test-results.json
+
+# Packaging & certificates
+*.pfx
+*.cer
+*.msix
+*.msixbundle
+*.appx
+*.appxsym
+*.appxupload
+
+# Runtime databases, logs & local data
+*.db
+*.db-wal
+*.db-shm
+crash.log
+crash.log.old
+zapwin-data/
+
+# OS / IDE
+.vs/
+.vscode/
+*.user
+*.suo
+Thumbs.db
+.DS_Store

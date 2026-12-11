@@ -1,0 +1,109 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Application
+    x:Class="ZapWin.App"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:ZapWin">
+    <Application.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
+            </ResourceDictionary.MergedDictionaries>
+
+            <ResourceDictionary.ThemeDictionaries>
+                <ResourceDictionary x:Key="Light">
+                    <SolidColorBrush x:Key="BrandAccentBrush" Color="#00A884" />
+                    <SolidColorBrush x:Key="BrandAccentHoverBrush" Color="#008F70" />
+                    <SolidColorBrush x:Key="OutgoingBubbleBrush" Color="#D9FDD3" />
+                    <SolidColorBrush x:Key="OutgoingBubbleBorderBrush" Color="#BBEAB4" />
+                    <SolidColorBrush x:Key="OutgoingBubbleForegroundBrush" Color="#111B21" />
+                    <SolidColorBrush x:Key="IncomingBubbleBrush" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="IncomingBubbleBorderBrush" Color="#14000000" />
+                    <SolidColorBrush x:Key="QuotedSurfaceBrush" Color="#10000000" />
+                    <SolidColorBrush x:Key="QuotedBarAccentBrush" Color="#00A884" />
+                    <SolidColorBrush x:Key="UnreadBadgeBrush" Color="#00A884" />
+                    <SolidColorBrush x:Key="UnreadBadgeForegroundBrush" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="ReadTickBrush" Color="#0078D4" />
+                    <SolidColorBrush x:Key="StatusOnlineBrush" Color="#107C10" />
+                    <SolidColorBrush x:Key="StatusWarningBrush" Color="#C17900" />
+                    <SolidColorBrush x:Key="RailSurfaceBrush" Color="#09000000" />
+                    <SolidColorBrush x:Key="ChatListSurfaceBrush" Color="#75FFFFFF" />
+                    <SolidColorBrush x:Key="ConversationSurfaceBrush" Color="#55F5F7F9" />
+                    <SolidColorBrush x:Key="ReactionPillBrush" Color="#EEFFFFFF" />
+                    <SolidColorBrush x:Key="ReactionPillBorderBrush" Color="#18000000" />
+                    <SolidColorBrush x:Key="CallAcceptBrush" Color="#107C10" />
+                    <SolidColorBrush x:Key="CallDangerBrush" Color="#C42B1C" />
+                    <SolidColorBrush x:Key="StarAccentBrush" Color="#D98A00" />
+                    <SolidColorBrush x:Key="MentionAccentBrush" Color="#027EB5" />
+                    <SolidColorBrush x:Key="CallBannerSurfaceBrush" Color="#F2ECF9F5" />
+                </ResourceDictionary>
+
+                <ResourceDictionary x:Key="Dark">
+                    <SolidColorBrush x:Key="BrandAccentBrush" Color="#25D366" />
+                    <SolidColorBrush x:Key="BrandAccentHoverBrush" Color="#1FB858" />
+                    <SolidColorBrush x:Key="OutgoingBubbleBrush" Color="#005C4B" />
+                    <SolidColorBrush x:Key="OutgoingBubbleBorderBrush" Color="#1AFFFFFF" />
+                    <SolidColorBrush x:Key="OutgoingBubbleForegroundBrush" Color="#F3F7F5" />
+                    <SolidColorBrush x:Key="IncomingBubbleBrush" Color="#262B2E" />
+                    <SolidColorBrush x:Key="IncomingBubbleBorderBrush" Color="#18FFFFFF" />
+                    <SolidColorBrush x:Key="QuotedSurfaceBrush" Color="#22000000" />
+                    <SolidColorBrush x:Key="QuotedBarAccentBrush" Color="#25D366" />
+                    <SolidColorBrush x:Key="UnreadBadgeBrush" Color="#25D366" />
+                    <SolidColorBrush x:Key="UnreadBadgeForegroundBrush" Color="#0A1410" />
+                    <SolidColorBrush x:Key="ReadTickBrush" Color="#53BDEB" />
+                    <SolidColorBrush x:Key="StatusOnlineBrush" Color="#6CCB5F" />
+                    <SolidColorBrush x:Key="StatusWarningBrush" Color="#FCE100" />
+                    <SolidColorBrush x:Key="RailSurfaceBrush" Color="#1A000000" />
+                    <SolidColorBrush x:Key="ChatListSurfaceBrush" Color="#40202020" />
+                    <SolidColorBrush x:Key="ConversationSurfaceBrush" Color="#32181B1E" />
+                    <SolidColorBrush x:Key="ReactionPillBrush" Color="#E02B3135" />
+                    <SolidColorBrush x:Key="ReactionPillBorderBrush" Color="#24FFFFFF" />
+                    <SolidColorBrush x:Key="CallAcceptBrush" Color="#25D366" />
+                    <SolidColorBrush x:Key="CallDangerBrush" Color="#FF5A5F" />
+                    <SolidColorBrush x:Key="StarAccentBrush" Color="#F5B82E" />
+                    <SolidColorBrush x:Key="MentionAccentBrush" Color="#53BDEB" />
+                    <SolidColorBrush x:Key="CallBannerSurfaceBrush" Color="#E8142E27" />
+                </ResourceDictionary>
+
+                <ResourceDictionary x:Key="HighContrast">
+                    <SolidColorBrush x:Key="BrandAccentBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+                    <SolidColorBrush x:Key="BrandAccentHoverBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+                    <SolidColorBrush x:Key="OutgoingBubbleBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+                    <SolidColorBrush x:Key="OutgoingBubbleBorderBrush" Color="{ThemeResource SystemColorHighlightTextColor}" />
+                    <SolidColorBrush x:Key="OutgoingBubbleForegroundBrush" Color="{ThemeResource SystemColorHighlightTextColor}" />
+                    <SolidColorBrush x:Key="IncomingBubbleBrush" Color="{ThemeResource SystemColorWindowColor}" />
+                    <SolidColorBrush x:Key="IncomingBubbleBorderBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+                    <SolidColorBrush x:Key="QuotedSurfaceBrush" Color="{ThemeResource SystemColorWindowColor}" />
+                    <SolidColorBrush x:Key="QuotedBarAccentBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+                    <SolidColorBrush x:Key="UnreadBadgeBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+                    <SolidColorBrush x:Key="UnreadBadgeForegroundBrush" Color="{ThemeResource SystemColorHighlightTextColor}" />
+                    <SolidColorBrush x:Key="ReadTickBrush" Color="{ThemeResource SystemColorHotlightColor}" />
+                    <SolidColorBrush x:Key="StatusOnlineBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+                    <SolidColorBrush x:Key="StatusWarningBrush" Color="{ThemeResource SystemColorHotlightColor}" />
+                    <SolidColorBrush x:Key="MentionAccentBrush" Color="{ThemeResource SystemColorHotlightColor}" />
+                    <SolidColorBrush x:Key="RailSurfaceBrush" Color="{ThemeResource SystemColorWindowColor}" />
+                    <SolidColorBrush x:Key="ChatListSurfaceBrush" Color="{ThemeResource SystemColorWindowColor}" />
+                    <SolidColorBrush x:Key="ConversationSurfaceBrush" Color="{ThemeResource SystemColorWindowColor}" />
+                    <SolidColorBrush x:Key="ReactionPillBrush" Color="{ThemeResource SystemColorButtonFaceColor}" />
+                    <SolidColorBrush x:Key="ReactionPillBorderBrush" Color="{ThemeResource SystemColorButtonTextColor}" />
+                    <SolidColorBrush x:Key="CallAcceptBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+                    <SolidColorBrush x:Key="CallDangerBrush" Color="{ThemeResource SystemColorHotlightColor}" />
+                    <SolidColorBrush x:Key="StarAccentBrush" Color="{ThemeResource SystemColorHotlightColor}" />
+                    <SolidColorBrush x:Key="CallBannerSurfaceBrush" Color="{ThemeResource SystemColorWindowColor}" />
+                </ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
+
+            <!-- Global text font with bundled WhatsApp 2.26 Color Emoji (Unicode 16/17) fallback -->
+            <FontFamily x:Key="ContentControlThemeFontFamily">Segoe UI Variable Text, ms-appx:///Assets/Fonts/WhatsAppEmoji.ttf#Apple Color Emoji, Segoe UI Emoji</FontFamily>
+            <FontFamily x:Key="WhatsAppEmojiFontFamily">ms-appx:///Assets/Fonts/WhatsAppEmoji.ttf#Apple Color Emoji, Segoe UI Emoji</FontFamily>
+
+            <Style x:Key="RailIconButtonStyle" TargetType="Button" BasedOn="{StaticResource SubtleButtonStyle}">
+                <Setter Property="Width" Value="42" />
+                <Setter Property="Height" Value="42" />
+                <Setter Property="Padding" Value="0" />
+                <Setter Property="CornerRadius" Value="8" />
+                <Setter Property="HorizontalAlignment" Value="Center" />
+            </Style>
+        </ResourceDictionary>
+    </Application.Resources>
+</Application>

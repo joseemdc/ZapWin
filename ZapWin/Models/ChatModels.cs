@@ -1,0 +1,1370 @@
+using System.Collections.ObjectModel;
+using System.Text.Json.Serialization;
+using CommunityToolkit.Mvvm.ComponentModel;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
+
+namespace ZapWin.Models;
+
+public enum ConnectionPhase
+{
+    Starting,
+    Unlinked,
+    Connecting,
+    Connected,
+    Disconnected,
+    LoggedOut,
+    Failed,
+    Demo
+}
+
+public sealed record QuotedPreview(string Id, string SenderName, string Text);
+
+public sealed class PendingAttachment : ObservableObject
+{
+    public required string FilePath { get; init; }
+    public required string FileName { get; init; }
+    public required bool IsImage { get; init; }
+    public long FileSizeBytes { get; init; }
+    public BitmapImage? Thumbnail { get; init; }
+
+    public string FormattedSize => FormatBytes(FileSizeBytes);
+    public bool IsVideo => !IsImage && (
+        FileName.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase) ||
+        FileName.EndsWith(".mov", StringComparison.OrdinalIgnoreCase) ||
+        FileName.EndsWith(".mkv", StringComparison.OrdinalIgnoreCase) ||
+        FileName.EndsWith(".webm", StringComparison.OrdinalIgnoreCase) ||
+        FileName.EndsWith(".m4v", StringComparison.OrdinalIgnoreCase) ||
+        FileName.EndsWith(".avi", StringComparison.OrdinalIgnoreCase));
+    public bool SupportsViewOnce => IsImage || IsVideo;
+    public string KindLabel => IsImage ? "Foto adjunta" : (IsVideo ? "Vídeo adjunto" : "Documento adjunto");
+
+    public static string FormatBytes(long bytes)
+    {
+        if (bytes <= 0) return string.Empty;
+        if (bytes < 1024) return $"{bytes} B";
+        if (bytes < 1024 * 1024) return $"{bytes / 1024.0:0.#} KB";
+        return $"{bytes / (1024.0 * 1024.0):0.#} MB";
+    }
+}
+
+public sealed class SearchResultItem : ObservableObject
+{
+    public required string ChatId { get; init; }
+    public required string ChatName { get; init; }
+    public required string MessageId { get; init; }
+    public required string SenderName { get; init; }
+    public required string Text { get; init; }
+    public required long Timestamp { get; init; }
+
+    public string FormattedTime =>
+        Timestamp > 0
+            ? DateTimeOffset.FromUnixTimeSeconds(Timestamp).ToLocalTime().ToString("dd/MM HH:mm")
+            : string.Empty;
+}
+
+public sealed class ReactionChip : ObservableObject
+{
+    public required string Emoji { get; init; }
+    public int Count { get; init; } = 1;
+    public bool FromMe { get; init; }
+    public string Display => Count > 1 ? $"{Emoji} {Count}" : Emoji;
+}
+
+public sealed class StickerPackItem : ObservableObject
+{
+    public string Id { get; init; } = Guid.NewGuid().ToString("N");
+    public required string Name { get; init; }
+    public required string FilePath { get; init; }
+    public string? SendPath { get; init; }
+    public string? AudioPath { get; init; }
+    public bool IsFavorite { get; init; }
+    public ImageSource? Preview { get; init; }
+    public bool HasAudio => !string.IsNullOrWhiteSpace(AudioPath) && File.Exists(AudioPath);
+}
+
+public sealed class EmojiEntry : ObservableObject
+{
+    public required string Glyph { get; init; }
+    public required string Name { get; init; }
+    public required string Category { get; init; }
+}
+
+public sealed class GifPickerItem : ObservableObject
+{
+    public required string Id { get; init; }
+    public required string Title { get; init; }
+    public required string PreviewUrl { get; init; }
+    public required string Mp4Url { get; init; }
+    public ImageSource? PreviewImage { get; init; }
+}
+
+public sealed partial class StatusStoryItem : ObservableObject
+{
+    public required string Id { get; init; }
+    public required string SenderJid { get; init; }
+    public required string SenderName { get; init; }
+    public bool FromMe { get; init; }
+    public long Timestamp { get; init; }
+    public required string Kind { get; init; }
+    public string Text { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial string? MediaPath { get; set; }
+
+    [ObservableProperty]
+    public partial ImageSource? MediaImage { get; set; }
+
+    public uint? BackgroundArgb { get; init; }
+
+    [ObservableProperty]
+    public partial bool IsViewed { get; set; }
+
+    public bool IsImageStatus => Kind == "image" && MediaImage is not null;
+    public bool IsTextStatus => !IsImageStatus;
+    public bool HasCaption => IsImageStatus && !string.IsNullOrWhiteSpace(Text);
+
+    public SolidColorBrush BackgroundBrush
+    {
+        get
+        {
+            uint argb = BackgroundArgb ?? 0xFF005C4B;
+            byte a = (byte)((argb >> 24) & 0xFF);
+            if (a == 0) a = 255;
+            byte r = (byte)((argb >> 16) & 0xFF);
+            byte g = (byte)((argb >> 8) & 0xFF);
+            byte b = (byte)(argb & 0xFF);
+            return new SolidColorBrush(Windows.UI.Color.FromArgb(a, r, g, b));
+        }
+    }
+
+    public string FormattedTime
+    {
+        get
+        {
+            if (Timestamp <= 0) return string.Empty;
+            var dt = DateTimeOffset.FromUnixTimeSeconds(Timestamp).ToLocalTime();
+            var diff = DateTimeOffset.Now - dt;
+            if (diff.TotalMinutes < 1) return "Ahora mismo";
+            if (diff.TotalMinutes < 60) return $"Hace {(int)diff.TotalMinutes} min";
+            if (dt.Date == DateTimeOffset.Now.Date) return $"Hoy, {dt:HH:mm}";
+            return $"Ayer, {dt:HH:mm}";
+        }
+    }
+
+    public string Initials
+    {
+        get
+        {
+            var parts = SenderName.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                .Select(p => new string(p.Where(char.IsLetterOrDigit).ToArray()))
+                .Where(p => p.Length > 0).ToArray();
+            if (parts.Length >= 2) return $"{char.ToUpperInvariant(parts[0][0])}{char.ToUpperInvariant(parts[1][0])}";
+            if (parts.Length == 1) return parts[0].Length >= 2 ? parts[0][..2].ToUpperInvariant() : parts[0].ToUpperInvariant();
+            return "ST";
+        }
+    }
+
+    public string PreviewSnippet => Kind == "image"
+        ? (string.IsNullOrWhiteSpace(Text) ? "📷 Foto" : $"📷 {Text}")
+        : (string.IsNullOrWhiteSpace(Text) ? "Estado" : Text);
+
+    partial void OnMediaPathChanged(string? value)
+    {
+        MediaImage = Helpers.ImageCache.GetOrLoad(value, decodePixelWidth: 540);
+        OnPropertyChanged(nameof(IsImageStatus));
+        OnPropertyChanged(nameof(IsTextStatus));
+        OnPropertyChanged(nameof(HasCaption));
+    }
+}
+
+public sealed class CommunitySubgroupItem : ObservableObject
+{
+    public required string CommunityId { get; init; }
+    public required string Id { get; init; }
+    public required string Name { get; init; }
+    public uint ParticipantCount { get; init; }
+    public bool IsAnnouncement { get; init; }
+    public bool IsGeneral { get; init; }
+
+    public string IconGlyph => IsAnnouncement ? "\uE789" : "\uE902";
+    public string MetaLabel => IsAnnouncement
+        ? $"Avisos de la comunidad · {ParticipantCount} miembros"
+        : (ParticipantCount > 0 ? $"{ParticipantCount} miembros" : "Grupo de comunidad");
+}
+
+public sealed class CommunityItem : ObservableObject
+{
+    public required string Id { get; init; }
+    public required string Name { get; init; }
+    public uint ParticipantCount { get; init; }
+    public ObservableCollection<CommunitySubgroupItem> Subgroups { get; } = [];
+
+    public string Subtitle => Subgroups.Count == 1
+        ? $"1 grupo · {ParticipantCount} miembros"
+        : $"{Subgroups.Count} grupos · {ParticipantCount} miembros";
+}
+
+public sealed class ChannelItem : ObservableObject
+{
+    public required string Id { get; init; }
+    public required string Name { get; init; }
+    public string Description { get; init; } = string.Empty;
+    public ulong SubscriberCount { get; init; }
+
+    public string SubscribersLabel => SubscriberCount switch
+    {
+        >= 1_000_000 => $"{SubscriberCount / 1_000_000.0:0.#} M seguidores",
+        >= 1_000 => $"{SubscriberCount / 1_000.0:0.#} mil seguidores",
+        > 0 => $"{SubscriberCount} seguidores",
+        _ => "Canal de WhatsApp"
+    };
+
+    public string Initials
+    {
+        get
+        {
+            var parts = Name.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                .Select(p => new string(p.Where(char.IsLetterOrDigit).ToArray()))
+                .Where(p => p.Length > 0).ToArray();
+            if (parts.Length >= 2) return $"{char.ToUpperInvariant(parts[0][0])}{char.ToUpperInvariant(parts[1][0])}";
+            if (parts.Length == 1) return parts[0].Length >= 2 ? parts[0][..2].ToUpperInvariant() : parts[0].ToUpperInvariant();
+            return "CH";
+        }
+    }
+}
+
+public sealed partial class CallEntryItem : ObservableObject
+{
+    public required string Id { get; init; }
+    public required string ChatId { get; init; }
+    public required string PeerName { get; init; }
+    public bool IsVideo { get; init; }
+    public bool IsIncoming { get; init; }
+
+    [ObservableProperty]
+    public partial string Outcome { get; set; } = "completed";
+
+    public long Timestamp { get; init; }
+
+    [ObservableProperty]
+    public partial uint DurationSecs { get; set; }
+
+    public bool IsMissed => Outcome is "missed" or "rejected";
+    public string DirectionGlyph => IsIncoming ? "\uE77E" : "\uE72A";
+    public string MediaGlyph => IsVideo ? "\uE714" : "\uE717";
+
+    public string OutcomeLabel => Outcome switch
+    {
+        "missed" => IsIncoming ? "Perdida" : "Sin respuesta",
+        "rejected" => "Rechazada",
+        "ringing" => "Sonando…",
+        "active" => "En curso",
+        _ when DurationSecs > 0 => $"{(IsIncoming ? "Entrante" : "Saliente")} · {DurationSecs / 60}:{DurationSecs % 60:D2}",
+        _ => IsIncoming ? "Entrante" : "Saliente"
+    };
+
+    public string FormattedTime
+    {
+        get
+        {
+            if (Timestamp <= 0) return string.Empty;
+            var dt = DateTimeOffset.FromUnixTimeSeconds(Timestamp).ToLocalTime();
+            var now = DateTimeOffset.Now;
+            if (dt.Date == now.Date) return $"Hoy, {dt:HH:mm}";
+            if (dt.Date == now.Date.AddDays(-1)) return $"Ayer, {dt:HH:mm}";
+            return dt.ToString("dd/MM/yy HH:mm");
+        }
+    }
+
+    public string Initials
+    {
+        get
+        {
+            var letterParts = PeerName.Trim()
+                .Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                .Select(p => new string(p.Where(char.IsLetterOrDigit).ToArray()))
+                .Where(p => p.Length > 0)
+                .ToArray();
+            if (letterParts.Length >= 2) return $"{char.ToUpperInvariant(letterParts[0][0])}{char.ToUpperInvariant(letterParts[1][0])}";
+            if (letterParts.Length == 1) return letterParts[0].Length >= 2 ? letterParts[0][..2].ToUpperInvariant() : letterParts[0].ToUpperInvariant();
+            return "?";
+        }
+    }
+
+    partial void OnOutcomeChanged(string value)
+    {
+        OnPropertyChanged(nameof(IsMissed));
+        OnPropertyChanged(nameof(OutcomeLabel));
+    }
+    partial void OnDurationSecsChanged(uint value) => OnPropertyChanged(nameof(OutcomeLabel));
+}
+
+public sealed partial class PollOptionItem : ObservableObject
+{
+    public required string ChatId { get; init; }
+    public required string MessageId { get; init; }
+    public required int Index { get; init; }
+
+    [ObservableProperty]
+    public partial string Text { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial int Votes { get; set; }
+
+    [ObservableProperty]
+    public partial bool VotedByMe { get; set; }
+
+    [ObservableProperty]
+    public partial double Percentage { get; set; }
+
+    public string CheckGlyph => VotedByMe ? "\uE73E" : "\uE915";
+    public string VotesLabel => Votes == 1 ? "1 voto" : $"{Votes} votos";
+
+    partial void OnVotesChanged(int value) => OnPropertyChanged(nameof(VotesLabel));
+    partial void OnVotedByMeChanged(bool value) => OnPropertyChanged(nameof(CheckGlyph));
+}
+
+public sealed class ContactItem : ObservableObject
+{
+    public required string Jid { get; init; }
+    public required string Name { get; init; }
+    public string PhoneLabel => ChatItem.FormatPhoneFromJidOrNumber(null, Jid) ?? string.Empty;
+    public override string ToString() => string.IsNullOrEmpty(PhoneLabel) ? Name : $"{Name} ({PhoneLabel})";
+}
+
+public sealed class GroupMemberItem : ObservableObject
+{
+    public required string Jid { get; init; }
+    public required string Name { get; init; }
+    public bool IsAdmin { get; init; }
+    public string RoleLabel => IsAdmin ? "Admin" : string.Empty;
+
+    public string PhoneLabel
+    {
+        get
+        {
+            if (Jid.EndsWith("@s.whatsapp.net", StringComparison.OrdinalIgnoreCase))
+            {
+                var user = Jid.Split('@')[0].Split(':')[0];
+                if (!string.IsNullOrEmpty(user) && user.All(char.IsDigit))
+                {
+                    var formatted = "+" + user;
+                    if (!string.Equals(Name.Trim(), formatted, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return formatted;
+                    }
+                }
+            }
+            return string.Empty;
+        }
+    }
+
+    public string MentionSubtitle =>
+        !string.IsNullOrEmpty(PhoneLabel) && IsAdmin ? $"{PhoneLabel} · Admin"
+        : !string.IsNullOrEmpty(PhoneLabel) ? PhoneLabel
+        : RoleLabel;
+
+    public bool HasMentionSubtitle => !string.IsNullOrEmpty(MentionSubtitle);
+
+    public SolidColorBrush AvatarBrush => MessageItem.GetSenderBrush(!string.IsNullOrWhiteSpace(Jid) ? Jid : Name);
+
+    public string Initials
+    {
+        get
+        {
+            var parts = Name.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                .Select(p => new string(p.Where(char.IsLetterOrDigit).ToArray()))
+                .Where(p => p.Length > 0).ToArray();
+            if (parts.Length >= 2) return $"{char.ToUpperInvariant(parts[0][0])}{char.ToUpperInvariant(parts[1][0])}";
+            if (parts.Length == 1) return parts[0].Length >= 2 ? parts[0][..2].ToUpperInvariant() : parts[0].ToUpperInvariant();
+            return "?";
+        }
+    }
+}
+
+public sealed partial class ChatItem : ObservableObject
+{
+    public required string Id { get; init; }
+
+    [ObservableProperty]
+    public partial string Name { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial string? Phone { get; set; }
+
+    [ObservableProperty]
+    public partial bool IsGroup { get; set; }
+
+    [ObservableProperty]
+    public partial string LastMessage { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial long LastTimestamp { get; set; }
+
+    [ObservableProperty]
+    public partial int UnreadCount { get; set; }
+
+    [ObservableProperty]
+    public partial bool IsPinned { get; set; }
+
+    [ObservableProperty]
+    public partial bool IsArchived { get; set; }
+
+    [ObservableProperty]
+    public partial bool IsMuted { get; set; }
+
+    [ObservableProperty]
+    public partial string TypingText { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial string PresenceText { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial string? AvatarPath { get; set; }
+
+    private ImageSource? _avatarImage;
+    private bool _avatarImageResolved;
+
+    public ImageSource? AvatarImage
+    {
+        get
+        {
+            if (!_avatarImageResolved)
+            {
+                _avatarImageResolved = true;
+                _avatarImage = Helpers.ImageCache.GetOrLoad(AvatarPath, decodePixelWidth: 96);
+            }
+            return _avatarImage;
+        }
+    }
+
+    [ObservableProperty]
+    public partial uint DisappearingSecs { get; set; }
+
+    [ObservableProperty]
+    public partial bool IsBlocked { get; set; }
+
+    [ObservableProperty]
+    public partial bool LastFromMe { get; set; }
+
+    [ObservableProperty]
+    public partial string LastStatus { get; set; } = string.Empty;
+
+    public bool HasUnread => UnreadCount > 0;
+    public bool IsTyping => !string.IsNullOrEmpty(TypingText);
+    public bool ShowLastStatusTick => LastFromMe && !IsTyping && !string.IsNullOrEmpty(LastStatusGlyph);
+    public bool IsLastRead => string.Equals(LastStatus, "read", StringComparison.OrdinalIgnoreCase);
+    public bool ShowLastUnreadTick => ShowLastStatusTick && !IsLastRead;
+    public bool ShowLastReadTick => ShowLastStatusTick && IsLastRead;
+    public string LastStatusGlyph => !LastFromMe
+        ? string.Empty
+        : LastStatus switch
+        {
+            "pending" => "◷",
+            "sent" => "✓",
+            "delivered" => "✓✓",
+            "read" => "✓✓",
+            "failed" => "!",
+            _ => string.Empty
+        };
+    public string SubtitlePreview => IsTyping ? TypingText : (string.IsNullOrEmpty(LastMessage) ? "Sin mensajes aún" : LastMessage);
+    public string PinMenuText => IsPinned ? "Desfijar chat" : "Fijar chat";
+    public string ArchiveMenuText => IsArchived ? "Desarchivar chat" : "Archivar chat";
+    public string MuteMenuText => IsMuted ? "Activar notificaciones" : "Silenciar chat";
+    public string BlockButtonText => IsBlocked ? "Desbloquear contacto" : "Bloquear contacto";
+    public string PhoneOrJidLabel =>
+        Id.EndsWith("@newsletter", StringComparison.OrdinalIgnoreCase)
+            ? "Canal de difusión"
+            : Id.EndsWith("@broadcast", StringComparison.OrdinalIgnoreCase)
+                ? "Lista de difusión"
+                : IsGroup || Id.Contains("@g.us", StringComparison.OrdinalIgnoreCase)
+                    ? "Grupo de WhatsApp"
+                    : (FormatPhoneFromJidOrNumber(Phone, Id) ?? "Número privado (LID)");
+
+    public static string? FormatPhoneFromJidOrNumber(string? explicitPhone, string? jid)
+    {
+        string? digits = null;
+        if (!string.IsNullOrWhiteSpace(explicitPhone))
+        {
+            var cleaned = new string(explicitPhone.Where(char.IsDigit).ToArray());
+            if (cleaned.Length >= 7) digits = cleaned;
+        }
+        else if (!string.IsNullOrWhiteSpace(jid) && jid.EndsWith("@s.whatsapp.net", StringComparison.OrdinalIgnoreCase))
+        {
+            var user = jid.Split('@')[0].Split(':')[0];
+            if (user.Length >= 7 && user.All(char.IsDigit)) digits = user;
+        }
+
+        if (digits is null) return null;
+        // Clean international grouping: +34 612 345 678 / +1 555 123 4567
+        if (digits.Length == 11 && digits.StartsWith("34", StringComparison.Ordinal))
+        {
+            return $"+34 {digits[2..5]} {digits[5..8]} {digits[8..11]}";
+        }
+        if (digits.Length == 11 && digits.StartsWith("1", StringComparison.Ordinal))
+        {
+            return $"+1 {digits[1..4]} {digits[4..7]} {digits[7..11]}";
+        }
+        return $"+{digits}";
+    }
+    public string DisappearingLabel => DisappearingSecs switch
+    {
+        86400 => "24 horas",
+        604800 => "7 días",
+        7776000 => "90 días",
+        _ => "Desactivados"
+    };
+    public int DisappearingOptionIndex => DisappearingSecs switch
+    {
+        86400 => 1,
+        604800 => 2,
+        7776000 => 3,
+        _ => 0
+    };
+
+    public string FormattedTime
+    {
+        get
+        {
+            if (LastTimestamp <= 0) return string.Empty;
+            var dt = DateTimeOffset.FromUnixTimeSeconds(LastTimestamp).ToLocalTime();
+            var now = DateTimeOffset.Now;
+            if (dt.Date == now.Date) return dt.ToString("HH:mm");
+            if (dt.Date == now.Date.AddDays(-1)) return "Ayer";
+            if ((now.Date - dt.Date).TotalDays < 7) return dt.ToString("ddd");
+            return dt.ToString("dd/MM/yy");
+        }
+    }
+
+    public string Initials
+    {
+        get
+        {
+            var trimmed = Name.Trim();
+            if (string.IsNullOrEmpty(trimmed)) return "?";
+            var letterParts = trimmed
+                .Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                .Select(p => new string(p.Where(char.IsLetterOrDigit).ToArray()))
+                .Where(p => p.Length > 0)
+                .ToArray();
+
+            if (letterParts.Length >= 2)
+            {
+                return $"{char.ToUpperInvariant(letterParts[0][0])}{char.ToUpperInvariant(letterParts[1][0])}";
+            }
+            if (letterParts.Length == 1)
+            {
+                var word = letterParts[0];
+                return word.Length >= 2
+                    ? word[..2].ToUpperInvariant()
+                    : word.ToUpperInvariant();
+            }
+            return "#";
+        }
+    }
+
+    partial void OnLastMessageChanged(string value) => OnPropertyChanged(nameof(SubtitlePreview));
+    partial void OnTypingTextChanged(string value)
+    {
+        OnPropertyChanged(nameof(IsTyping));
+        OnPropertyChanged(nameof(SubtitlePreview));
+        OnPropertyChanged(nameof(ShowLastStatusTick));
+        OnPropertyChanged(nameof(ShowLastUnreadTick));
+        OnPropertyChanged(nameof(ShowLastReadTick));
+    }
+    partial void OnLastFromMeChanged(bool value)
+    {
+        OnPropertyChanged(nameof(LastStatusGlyph));
+        OnPropertyChanged(nameof(ShowLastStatusTick));
+        OnPropertyChanged(nameof(ShowLastUnreadTick));
+        OnPropertyChanged(nameof(ShowLastReadTick));
+    }
+    partial void OnLastStatusChanged(string value)
+    {
+        OnPropertyChanged(nameof(LastStatusGlyph));
+        OnPropertyChanged(nameof(IsLastRead));
+        OnPropertyChanged(nameof(ShowLastStatusTick));
+        OnPropertyChanged(nameof(ShowLastUnreadTick));
+        OnPropertyChanged(nameof(ShowLastReadTick));
+    }
+    partial void OnLastTimestampChanged(long value) => OnPropertyChanged(nameof(FormattedTime));
+    partial void OnUnreadCountChanged(int value) => OnPropertyChanged(nameof(HasUnread));
+    partial void OnNameChanged(string value) => OnPropertyChanged(nameof(Initials));
+    partial void OnPhoneChanged(string? value) => OnPropertyChanged(nameof(PhoneOrJidLabel));
+    partial void OnIsPinnedChanged(bool value) => OnPropertyChanged(nameof(PinMenuText));
+    partial void OnIsArchivedChanged(bool value) => OnPropertyChanged(nameof(ArchiveMenuText));
+    partial void OnIsMutedChanged(bool value) => OnPropertyChanged(nameof(MuteMenuText));
+    partial void OnIsBlockedChanged(bool value) => OnPropertyChanged(nameof(BlockButtonText));
+    partial void OnDisappearingSecsChanged(uint value)
+    {
+        OnPropertyChanged(nameof(DisappearingLabel));
+        OnPropertyChanged(nameof(DisappearingOptionIndex));
+    }
+    partial void OnAvatarPathChanged(string? value)
+    {
+        _avatarImage = null;
+        _avatarImageResolved = false;
+        OnPropertyChanged(nameof(AvatarImage));
+    }
+}
+
+public sealed partial class MessageItem : ObservableObject
+{
+    public required string Id { get; init; }
+    public required string ChatId { get; init; }
+    public required string Sender { get; init; }
+    public required string SenderName { get; init; }
+    public required bool FromMe { get; init; }
+    public required long Timestamp { get; init; }
+    public bool IsGroupChat { get; init; }
+
+    [ObservableProperty]
+    public partial string Text { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial string Kind { get; set; } = "text";
+
+    [ObservableProperty]
+    public partial string Status { get; set; } = "sent";
+
+    [ObservableProperty]
+    public partial string? MediaPath { get; set; }
+
+    [ObservableProperty]
+    public partial string? MediaMime { get; set; }
+
+    [ObservableProperty]
+    public partial string? MediaFilename { get; set; }
+
+    [ObservableProperty]
+    public partial ulong? MediaSize { get; set; }
+
+    [ObservableProperty]
+    public partial uint? MediaDurationSecs { get; set; }
+
+    [ObservableProperty]
+    public partial bool IsEdited { get; set; }
+
+    [ObservableProperty]
+    public partial bool IsStarred { get; set; }
+
+    [ObservableProperty]
+    public partial bool HasDownloadableMedia { get; set; }
+
+    [ObservableProperty]
+    public partial bool IsDownloadingMedia { get; set; }
+
+    [ObservableProperty]
+    public partial bool IsPlayingAudio { get; set; }
+
+    [ObservableProperty]
+    public partial double AudioProgress { get; set; }
+
+    [ObservableProperty]
+    public partial string AudioPositionLabel { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial string AudioSpeedLabel { get; set; } = "1x";
+
+    [ObservableProperty]
+    public partial string DateSeparatorLabel { get; set; } = string.Empty;
+
+    public bool AnimateEntrance { get; set; }
+
+    public bool ShowDateSeparator => !string.IsNullOrEmpty(DateSeparatorLabel);
+
+    partial void OnDateSeparatorLabelChanged(string value) => OnPropertyChanged(nameof(ShowDateSeparator));
+
+    [ObservableProperty]
+    public partial ImageSource? MediaImage { get; set; }
+
+    [ObservableProperty]
+    public partial string? SenderAvatarPath { get; set; }
+
+    [ObservableProperty]
+    public partial ImageSource? SenderAvatarImage { get; set; }
+
+    public bool ShowGroupSenderAvatar => !FromMe && IsGroupChat;
+    public bool HasSenderAvatarImage => SenderAvatarImage is not null;
+
+    private static readonly Windows.UI.Color[] SenderPaletteColors =
+    [
+        Windows.UI.Color.FromArgb(255, 0x2A, 0xB8, 0x85), // Emerald
+        Windows.UI.Color.FromArgb(255, 0x4E, 0x9A, 0xF1), // Sky Blue
+        Windows.UI.Color.FromArgb(255, 0xE8, 0x64, 0x64), // Coral
+        Windows.UI.Color.FromArgb(255, 0xE5, 0xA0, 0x20), // Amber
+        Windows.UI.Color.FromArgb(255, 0xB0, 0x72, 0xEE), // Violet
+        Windows.UI.Color.FromArgb(255, 0x20, 0xB8, 0xA6), // Teal
+        Windows.UI.Color.FromArgb(255, 0xEA, 0x5E, 0x82), // Rose
+        Windows.UI.Color.FromArgb(255, 0x73, 0x7F, 0xF0), // Indigo
+        Windows.UI.Color.FromArgb(255, 0x78, 0xB8, 0x2A), // Lime
+        Windows.UI.Color.FromArgb(255, 0xEC, 0x7E, 0x32), // Orange
+        Windows.UI.Color.FromArgb(255, 0x2B, 0xA8, 0xE0), // Cyan
+        Windows.UI.Color.FromArgb(255, 0xD9, 0x62, 0xE6), // Fuchsia
+    ];
+
+    private static readonly SolidColorBrush?[] SenderBrushCache = new SolidColorBrush?[SenderPaletteColors.Length];
+
+    internal static SolidColorBrush GetSenderBrush(string key)
+    {
+        uint hash = 2166136261u;
+        foreach (char c in key)
+        {
+            hash ^= char.ToLowerInvariant(c);
+            hash *= 16777619u;
+        }
+        int idx = (int)(hash % (uint)SenderPaletteColors.Length);
+        return SenderBrushCache[idx] ??= new SolidColorBrush(SenderPaletteColors[idx]);
+    }
+
+    public SolidColorBrush SenderColorBrush =>
+        GetSenderBrush(!string.IsNullOrWhiteSpace(Sender) ? Sender : SenderName);
+
+    public string SenderInitials
+    {
+        get
+        {
+            var trimmed = SenderName.Trim();
+            if (string.IsNullOrEmpty(trimmed)) return "?";
+            var parts = trimmed
+                .Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                .Select(p => new string(p.Where(char.IsLetterOrDigit).ToArray()))
+                .Where(p => p.Length > 0)
+                .ToArray();
+            if (parts.Length >= 2)
+                return $"{char.ToUpperInvariant(parts[0][0])}{char.ToUpperInvariant(parts[1][0])}";
+            if (parts.Length == 1)
+                return parts[0].Length >= 2 ? parts[0][..2].ToUpperInvariant() : parts[0].ToUpperInvariant();
+            return "?";
+        }
+    }
+
+    partial void OnSenderAvatarPathChanged(string? value)
+    {
+        SenderAvatarImage = Helpers.ImageCache.GetOrLoad(value, decodePixelWidth: 64);
+        OnPropertyChanged(nameof(HasSenderAvatarImage));
+    }
+
+    [ObservableProperty]
+    public partial string PollQuestion { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial bool PollAllowMultiple { get; set; }
+
+    [ObservableProperty]
+    public partial int PollTotalVotes { get; set; }
+
+    public double? Latitude { get; init; }
+    public double? Longitude { get; init; }
+    public string? LocationName { get; init; }
+    public string? LocationAddress { get; init; }
+
+    [ObservableProperty]
+    public partial bool IsDeleted { get; set; }
+
+    [ObservableProperty]
+    public partial bool IsViewOnce { get; set; }
+
+    [ObservableProperty]
+    public partial string? StickerAudioPath { get; set; }
+
+    [ObservableProperty]
+    public partial string? LinkTitle { get; set; }
+
+    [ObservableProperty]
+    public partial string? LinkDescription { get; set; }
+
+    [ObservableProperty]
+    public partial string? LinkUrl { get; set; }
+
+    [ObservableProperty]
+    public partial string? LinkThumbPath { get; set; }
+
+    [ObservableProperty]
+    public partial ImageSource? LinkThumbImage { get; set; }
+
+    [ObservableProperty]
+    public partial ImageSource? MapImage { get; set; }
+
+    [ObservableProperty]
+    public partial Thickness MapPinMargin { get; set; } = new(0);
+
+    [ObservableProperty]
+    public partial bool HasCustomMapPinPosition { get; set; }
+
+    public QuotedPreview? Quoted { get; init; }
+
+    [ObservableProperty]
+    public partial string? QuotedSenderOverride { get; set; }
+
+    partial void OnQuotedSenderOverrideChanged(string? value) => OnPropertyChanged(nameof(QuotedSender));
+
+    public ObservableCollection<ReactionChip> Reactions { get; } = [];
+    public ObservableCollection<PollOptionItem> PollOptions { get; } = [];
+
+    public HorizontalAlignment BubbleAlignment => FromMe ? HorizontalAlignment.Right : HorizontalAlignment.Left;
+    public bool ShowSenderHeader => !FromMe && IsGroupChat && !string.IsNullOrWhiteSpace(SenderName);
+    public bool HasQuoted => Quoted is not null;
+    public bool HasReactions => Reactions.Count > 0;
+    public bool HasPoll => PollOptions.Count > 0;
+    public bool IsLocationMessage => Kind == "location" && Latitude.HasValue && Longitude.HasValue;
+    public string LocationTitle => !string.IsNullOrWhiteSpace(LocationName)
+        ? LocationName!
+        : "Ubicación compartida";
+    public string LocationSubtitle => !string.IsNullOrWhiteSpace(LocationAddress)
+        ? LocationAddress!
+        : (Latitude.HasValue && Longitude.HasValue
+            ? string.Format(System.Globalization.CultureInfo.InvariantCulture, "{0:F5}, {1:F5}", Latitude.Value, Longitude.Value)
+            : string.Empty);
+    public string PollMetaText => PollAllowMultiple
+        ? $"Varias opciones · {PollTotalVotes} votos"
+        : $"Una opción · {PollTotalVotes} votos";
+    public bool IsRead => string.Equals(Status, "read", StringComparison.OrdinalIgnoreCase);
+    public bool CanEdit => FromMe && Kind == "text";
+    public string StarMenuText => IsStarred ? "Quitar destacado" : "Destacar mensaje";
+
+    private bool _hasLocalMedia;
+    private bool _hasStickerAudio;
+    private string? _youtubeVideoId;
+    private bool _youtubeVideoIdResolved;
+
+    public bool HasLocalMedia => _hasLocalMedia;
+    public bool IsStickerMedia => Kind == "sticker";
+    public bool HasStickerAudio => IsStickerMedia && _hasStickerAudio;
+    public string StickerAudioGlyph => IsPlayingAudio ? "\uE769" : "\uE767";
+    public bool IsImageMedia => Kind is "image" or "sticker";
+    public bool IsPhotoWithFile => Kind == "image" && HasLocalMedia && MediaImage is not null;
+    public bool IsInlineGif => Kind == "gif" && HasLocalMedia;
+    public bool IsStickerWithFile => Kind == "sticker" && HasLocalMedia && MediaImage is not null;
+    public bool IsFramelessSticker => IsStickerWithFile && !IsDeleted && !IsViewOnce;
+    public bool ShowBubbleFrame => !IsFramelessSticker;
+    public bool IsPhotoWithoutCaption => (IsPhotoWithFile || IsInlineGif) && !ShowBodyText;
+    public bool ShowBottomContentArea => !IsPhotoWithoutCaption;
+    public double BubbleMaxWidth => (IsPhotoWithFile || IsInlineGif || IsLocationMessage || HasLinkPreview) ? 330 : 520;
+    public CornerRadius PhotoClipCornerRadius => new(
+        ShowSenderHeader || HasQuoted || IsDeleted || IsViewOnce ? 0 : 9,
+        ShowSenderHeader || HasQuoted || IsDeleted || IsViewOnce ? 0 : 9,
+        ShowBodyText ? 0 : 9,
+        ShowBodyText ? 0 : 9);
+    public bool IsImageWithFile => IsPhotoWithFile;
+    public bool IsVoiceOrAudio => Kind is "voice" or "audio";
+    public bool IsVideoMedia => Kind is "video" or "gif";
+    public bool IsGifMedia => Kind == "gif";
+    public bool IsDocumentOrVideo => Kind is "document" or "video" || (Kind == "gif" && !HasLocalMedia);
+    public string DocumentIconGlyph => Kind == "gif" ? "\uE91B" : (Kind == "video" ? "\uE714" : "\uE8A5");
+    public bool NeedsMediaDownload => HasDownloadableMedia && !HasLocalMedia;
+    public string ViewOnceBadgeText => "Visualización única";
+
+    public bool HasLinkPreview => !string.IsNullOrWhiteSpace(LinkTitle) || !string.IsNullOrWhiteSpace(LinkDescription) || LinkThumbImage is not null;
+    public bool HasLinkThumb => LinkThumbImage is not null;
+    public bool HasLinkDescription => !string.IsNullOrWhiteSpace(LinkDescription);
+    public string? YouTubeVideoId
+    {
+        get
+        {
+            if (!_youtubeVideoIdResolved)
+            {
+                _youtubeVideoIdResolved = true;
+                var candidate = !string.IsNullOrWhiteSpace(LinkUrl)
+                    ? LinkUrl
+                    : Services.RichPreviewService.ExtractFirstUrl(Text);
+                _youtubeVideoId = Services.RichPreviewService.ExtractYouTubeVideoId(candidate);
+            }
+            return _youtubeVideoId;
+        }
+    }
+    public bool IsYouTubeLink => !string.IsNullOrEmpty(YouTubeVideoId);
+    public string LinkDomain
+    {
+        get
+        {
+            if (!string.IsNullOrWhiteSpace(LinkUrl) && Uri.TryCreate(LinkUrl, UriKind.Absolute, out var u))
+            {
+                return u.Host.StartsWith("www.", StringComparison.OrdinalIgnoreCase) ? u.Host[4..] : u.Host;
+            }
+            return LinkUrl ?? string.Empty;
+        }
+    }
+
+    public bool HasMapImage => MapImage is not null;
+
+    public bool ShowBodyText
+    {
+        get
+        {
+            if (HasPoll || IsLocationMessage) return false;
+            if (string.IsNullOrWhiteSpace(Text)) return false;
+            if ((IsPhotoWithFile || IsStickerWithFile) && Text is "📷 Foto" or "✨ Sticker" or "🔊 Sticker con audio") return false;
+            if (IsInlineGif && Text is "🎞️ GIF" or "🎬 Vídeo") return false;
+            if (IsVoiceOrAudio && Text is "Nota de voz" or "🎤 Nota de voz" or "🎵 Audio") return false;
+            if (IsDocumentOrVideo && Text is "🎞️ GIF" or "🎬 Vídeo") return false;
+            if (IsDocumentOrVideo && !string.IsNullOrEmpty(MediaFilename) && Text == MediaFilename) return false;
+            return true;
+        }
+    }
+
+    public string DocumentTitle => !string.IsNullOrWhiteSpace(MediaFilename)
+        ? MediaFilename
+        : (Kind == "gif" ? "GIF animado" : (Kind == "video" ? "Vídeo adjunto" : "Documento"));
+
+    public string DocumentSubtitle
+    {
+        get
+        {
+            var size = MediaSize.HasValue ? PendingAttachment.FormatBytes((long)MediaSize.Value) : string.Empty;
+            var state = HasLocalMedia ? "Listo para abrir" : (IsDownloadingMedia ? "Descargando…" : "Pulsa para descargar");
+            return string.IsNullOrEmpty(size) ? state : $"{size} · {state}";
+        }
+    }
+
+    public string PlayPauseGlyph => IsPlayingAudio ? "\uE769" : "\uE768";
+
+    public string AudioDurationText
+    {
+        get
+        {
+            if (!string.IsNullOrEmpty(AudioPositionLabel)) return AudioPositionLabel;
+            var secs = MediaDurationSecs ?? 0;
+            return $"{secs / 60}:{secs % 60:D2}";
+        }
+    }
+
+    public string QuotedId => Quoted?.Id ?? string.Empty;
+    public string QuotedSender => !string.IsNullOrEmpty(QuotedSenderOverride)
+        ? QuotedSenderOverride
+        : (Quoted?.SenderName ?? string.Empty);
+    public string QuotedText => Quoted?.Text ?? string.Empty;
+
+    public static string FormatDateSeparator(long unixSecs)
+    {
+        if (unixSecs <= 0) return string.Empty;
+        var dt = DateTimeOffset.FromUnixTimeSeconds(unixSecs).ToLocalTime().Date;
+        var today = DateTimeOffset.Now.Date;
+        if (dt == today) return "Hoy";
+        if (dt == today.AddDays(-1)) return "Ayer";
+        var culture = System.Globalization.CultureInfo.GetCultureInfo("es-ES");
+        return dt.Year == today.Year
+            ? dt.ToString("d 'de' MMMM", culture)
+            : dt.ToString("d 'de' MMMM 'de' yyyy", culture);
+    }
+
+    public string FormattedTime =>
+        Timestamp > 0
+            ? DateTimeOffset.FromUnixTimeSeconds(Timestamp).ToLocalTime().ToString("HH:mm")
+            : string.Empty;
+
+    public string TimestampLabel => IsEdited ? $"editado · {FormattedTime}" : FormattedTime;
+
+    public string StatusGlyph => !FromMe
+        ? string.Empty
+        : Status switch
+        {
+            "pending" => "◷",
+            "sent" => "✓",
+            "delivered" => "✓✓",
+            "read" => "✓✓",
+            "failed" => "!",
+            _ => string.Empty
+        };
+
+    public void RefreshMediaImage()
+    {
+        _hasLocalMedia = !string.IsNullOrWhiteSpace(MediaPath) && File.Exists(MediaPath);
+        MediaImage = _hasLocalMedia && IsImageMedia
+            ? Helpers.ImageCache.GetOrLoad(MediaPath, decodePixelWidth: 640, autoPlay: true)
+            : null;
+        if (IsLocationMessage && MapImage is null && _hasLocalMedia)
+        {
+            MapImage = Helpers.ImageCache.GetOrLoad(MediaPath, decodePixelWidth: 480, autoPlay: false);
+        }
+        NotifyMediaComputed();
+    }
+
+    public void RefreshLinkThumbImage()
+    {
+        LinkThumbImage = Helpers.ImageCache.GetOrLoad(LinkThumbPath, decodePixelWidth: 480, autoPlay: false);
+        OnPropertyChanged(nameof(HasLinkPreview));
+        OnPropertyChanged(nameof(HasLinkThumb));
+        OnPropertyChanged(nameof(BubbleMaxWidth));
+    }
+
+    public void ReleaseVisualResources()
+    {
+        MediaImage = null;
+        SenderAvatarImage = null;
+        LinkThumbImage = null;
+        MapImage = null;
+    }
+
+    public void SetReactions(IEnumerable<ReactionDto> rawReactions)
+    {
+        Reactions.Clear();
+        var grouped = rawReactions
+            .Where(r => !string.IsNullOrEmpty(r.Emoji))
+            .GroupBy(r => r.Emoji)
+            .Select(g => new ReactionChip
+            {
+                Emoji = g.Key,
+                Count = g.Count(),
+                FromMe = g.Any(x => x.FromMe)
+            });
+
+        foreach (var chip in grouped)
+        {
+            Reactions.Add(chip);
+        }
+        OnPropertyChanged(nameof(HasReactions));
+    }
+
+    public void SetPoll(PollDto? poll)
+    {
+        PollOptions.Clear();
+        if (poll is null)
+        {
+            PollQuestion = string.Empty;
+            PollTotalVotes = 0;
+            PollAllowMultiple = false;
+        }
+        else
+        {
+            PollQuestion = poll.Question;
+            PollAllowMultiple = poll.AllowMultiple;
+            PollTotalVotes = (int)poll.TotalVotes;
+            double denom = Math.Max(1.0, poll.TotalVotes);
+            foreach (var opt in poll.Options)
+            {
+                PollOptions.Add(new PollOptionItem
+                {
+                    ChatId = ChatId,
+                    MessageId = Id,
+                    Index = opt.Index,
+                    Text = opt.Text,
+                    Votes = (int)opt.Votes,
+                    VotedByMe = opt.VotedByMe,
+                    Percentage = poll.TotalVotes > 0 ? (opt.Votes / denom) * 100.0 : 0.0
+                });
+            }
+        }
+        OnPropertyChanged(nameof(HasPoll));
+        OnPropertyChanged(nameof(PollMetaText));
+        OnPropertyChanged(nameof(ShowBodyText));
+    }
+
+    private void NotifyMediaComputed()
+    {
+        OnPropertyChanged(nameof(HasLocalMedia));
+        OnPropertyChanged(nameof(IsPhotoWithFile));
+        OnPropertyChanged(nameof(IsInlineGif));
+        OnPropertyChanged(nameof(IsDocumentOrVideo));
+        OnPropertyChanged(nameof(IsStickerWithFile));
+        OnPropertyChanged(nameof(IsFramelessSticker));
+        OnPropertyChanged(nameof(ShowBubbleFrame));
+        OnPropertyChanged(nameof(IsPhotoWithoutCaption));
+        OnPropertyChanged(nameof(ShowBottomContentArea));
+        OnPropertyChanged(nameof(BubbleMaxWidth));
+        OnPropertyChanged(nameof(PhotoClipCornerRadius));
+        OnPropertyChanged(nameof(IsImageWithFile));
+        OnPropertyChanged(nameof(NeedsMediaDownload));
+        OnPropertyChanged(nameof(ViewOnceBadgeText));
+        OnPropertyChanged(nameof(ShowBodyText));
+        OnPropertyChanged(nameof(DocumentSubtitle));
+    }
+
+    partial void OnMediaPathChanged(string? value)
+    {
+        IsDownloadingMedia = false;
+        RefreshMediaImage();
+    }
+
+    partial void OnIsDownloadingMediaChanged(bool value) => OnPropertyChanged(nameof(DocumentSubtitle));
+    partial void OnTextChanged(string value)
+    {
+        _youtubeVideoIdResolved = false;
+        OnPropertyChanged(nameof(ShowBodyText));
+        OnPropertyChanged(nameof(YouTubeVideoId));
+        OnPropertyChanged(nameof(IsYouTubeLink));
+    }
+    partial void OnIsDeletedChanged(bool value)
+    {
+        OnPropertyChanged(nameof(IsFramelessSticker));
+        OnPropertyChanged(nameof(ShowBubbleFrame));
+        OnPropertyChanged(nameof(PhotoClipCornerRadius));
+    }
+    partial void OnIsViewOnceChanged(bool value)
+    {
+        OnPropertyChanged(nameof(IsFramelessSticker));
+        OnPropertyChanged(nameof(ShowBubbleFrame));
+        OnPropertyChanged(nameof(PhotoClipCornerRadius));
+    }
+    partial void OnLinkTitleChanged(string? value)
+    {
+        OnPropertyChanged(nameof(HasLinkPreview));
+        OnPropertyChanged(nameof(BubbleMaxWidth));
+    }
+    partial void OnLinkDescriptionChanged(string? value)
+    {
+        OnPropertyChanged(nameof(HasLinkPreview));
+        OnPropertyChanged(nameof(HasLinkDescription));
+    }
+    partial void OnLinkUrlChanged(string? value)
+    {
+        _youtubeVideoIdResolved = false;
+        OnPropertyChanged(nameof(LinkDomain));
+        OnPropertyChanged(nameof(YouTubeVideoId));
+        OnPropertyChanged(nameof(IsYouTubeLink));
+    }
+    partial void OnLinkThumbPathChanged(string? value) => RefreshLinkThumbImage();
+    partial void OnLinkThumbImageChanged(ImageSource? value)
+    {
+        OnPropertyChanged(nameof(HasLinkPreview));
+        OnPropertyChanged(nameof(HasLinkThumb));
+        OnPropertyChanged(nameof(BubbleMaxWidth));
+    }
+    partial void OnMapImageChanged(ImageSource? value) => OnPropertyChanged(nameof(HasMapImage));
+    partial void OnIsEditedChanged(bool value) => OnPropertyChanged(nameof(TimestampLabel));
+    partial void OnIsStarredChanged(bool value) => OnPropertyChanged(nameof(StarMenuText));
+    partial void OnIsPlayingAudioChanged(bool value)
+    {
+        OnPropertyChanged(nameof(PlayPauseGlyph));
+        OnPropertyChanged(nameof(StickerAudioGlyph));
+    }
+    partial void OnStickerAudioPathChanged(string? value)
+    {
+        _hasStickerAudio = !string.IsNullOrWhiteSpace(value) && File.Exists(value);
+        OnPropertyChanged(nameof(HasStickerAudio));
+    }
+    partial void OnAudioPositionLabelChanged(string value) => OnPropertyChanged(nameof(AudioDurationText));
+    partial void OnMediaDurationSecsChanged(uint? value) => OnPropertyChanged(nameof(AudioDurationText));
+
+    partial void OnStatusChanged(string value)
+    {
+        OnPropertyChanged(nameof(StatusGlyph));
+        OnPropertyChanged(nameof(IsRead));
+    }
+}
+
+// --- JSON DTOs for zapwin-core NDJSON IPC ---
+
+public sealed class ChatDto
+{
+    [JsonPropertyName("id")] public string Id { get; set; } = string.Empty;
+    [JsonPropertyName("name")] public string Name { get; set; } = string.Empty;
+    [JsonPropertyName("phone")] public string? Phone { get; set; }
+    [JsonPropertyName("is_group")] public bool IsGroup { get; set; }
+    [JsonPropertyName("last_message")] public string LastMessage { get; set; } = string.Empty;
+    [JsonPropertyName("last_timestamp")] public long LastTimestamp { get; set; }
+    [JsonPropertyName("last_from_me")] public bool LastFromMe { get; set; }
+    [JsonPropertyName("last_status")] public string LastStatus { get; set; } = string.Empty;
+    [JsonPropertyName("unread_count")] public int UnreadCount { get; set; }
+    [JsonPropertyName("is_pinned")] public bool IsPinned { get; set; }
+    [JsonPropertyName("is_archived")] public bool IsArchived { get; set; }
+    [JsonPropertyName("is_muted")] public bool IsMuted { get; set; }
+    [JsonPropertyName("avatar_path")] public string? AvatarPath { get; set; }
+    [JsonPropertyName("disappearing_secs")] public uint DisappearingSecs { get; set; }
+    [JsonPropertyName("is_blocked")] public bool IsBlocked { get; set; }
+}
+
+public sealed class ContactDto
+{
+    [JsonPropertyName("jid")] public string Jid { get; set; } = string.Empty;
+    [JsonPropertyName("name")] public string Name { get; set; } = string.Empty;
+}
+
+public sealed class GroupMemberDto
+{
+    [JsonPropertyName("jid")] public string Jid { get; set; } = string.Empty;
+    [JsonPropertyName("name")] public string Name { get; set; } = string.Empty;
+    [JsonPropertyName("is_admin")] public bool IsAdmin { get; set; }
+}
+
+public sealed class CallEntryDto
+{
+    [JsonPropertyName("id")] public string Id { get; set; } = string.Empty;
+    [JsonPropertyName("chat_id")] public string ChatId { get; set; } = string.Empty;
+    [JsonPropertyName("peer_name")] public string PeerName { get; set; } = string.Empty;
+    [JsonPropertyName("is_video")] public bool IsVideo { get; set; }
+    [JsonPropertyName("is_incoming")] public bool IsIncoming { get; set; }
+    [JsonPropertyName("outcome")] public string Outcome { get; set; } = "completed";
+    [JsonPropertyName("timestamp")] public long Timestamp { get; set; }
+    [JsonPropertyName("duration_secs")] public uint DurationSecs { get; set; }
+}
+
+public sealed class CallStateDto
+{
+    [JsonPropertyName("call_id")] public string CallId { get; set; } = string.Empty;
+    [JsonPropertyName("chat_id")] public string ChatId { get; set; } = string.Empty;
+    [JsonPropertyName("peer_name")] public string PeerName { get; set; } = string.Empty;
+    [JsonPropertyName("is_video")] public bool IsVideo { get; set; }
+    [JsonPropertyName("phase")] public string Phase { get; set; } = "ended";
+    [JsonPropertyName("is_muted")] public bool Muted { get; set; }
+    [JsonPropertyName("is_camera_enabled")] public bool IsCameraEnabled { get; set; }
+    [JsonPropertyName("video_port")] public int? VideoPort { get; set; }
+    [JsonPropertyName("reason")] public string? Reason { get; set; }
+}
+
+public sealed class CommunitySubgroupDto
+{
+    [JsonPropertyName("id")] public string Id { get; set; } = string.Empty;
+    [JsonPropertyName("name")] public string Name { get; set; } = string.Empty;
+    [JsonPropertyName("participant_count")] public uint ParticipantCount { get; set; }
+    [JsonPropertyName("is_announcement")] public bool IsAnnouncement { get; set; }
+    [JsonPropertyName("is_general")] public bool IsGeneral { get; set; }
+}
+
+public sealed class CommunityDto
+{
+    [JsonPropertyName("id")] public string Id { get; set; } = string.Empty;
+    [JsonPropertyName("name")] public string Name { get; set; } = string.Empty;
+    [JsonPropertyName("participant_count")] public uint ParticipantCount { get; set; }
+    [JsonPropertyName("subgroups")] public List<CommunitySubgroupDto> Subgroups { get; set; } = [];
+}
+
+public sealed class ChannelDto
+{
+    [JsonPropertyName("id")] public string Id { get; set; } = string.Empty;
+    [JsonPropertyName("name")] public string Name { get; set; } = string.Empty;
+    [JsonPropertyName("description")] public string Description { get; set; } = string.Empty;
+    [JsonPropertyName("subscriber_count")] public ulong SubscriberCount { get; set; }
+}
+
+public sealed class QuotedDto
+{
+    [JsonPropertyName("id")] public string Id { get; set; } = string.Empty;
+    [JsonPropertyName("sender_name")] public string SenderName { get; set; } = string.Empty;
+    [JsonPropertyName("text")] public string Text { get; set; } = string.Empty;
+}
+
+public sealed class ReactionDto
+{
+    [JsonPropertyName("emoji")] public string Emoji { get; set; } = string.Empty;
+    [JsonPropertyName("sender")] public string Sender { get; set; } = string.Empty;
+    [JsonPropertyName("from_me")] public bool FromMe { get; set; }
+}
+
+public sealed class PollOptionDto
+{
+    [JsonPropertyName("index")] public int Index { get; set; }
+    [JsonPropertyName("text")] public string Text { get; set; } = string.Empty;
+    [JsonPropertyName("votes")] public uint Votes { get; set; }
+    [JsonPropertyName("voted_by_me")] public bool VotedByMe { get; set; }
+}
+
+public sealed class PollDto
+{
+    [JsonPropertyName("question")] public string Question { get; set; } = string.Empty;
+    [JsonPropertyName("allow_multiple")] public bool AllowMultiple { get; set; }
+    [JsonPropertyName("total_votes")] public uint TotalVotes { get; set; }
+    [JsonPropertyName("options")] public List<PollOptionDto> Options { get; set; } = [];
+}
+
+public sealed class MessageDto
+{
+    [JsonPropertyName("id")] public string Id { get; set; } = string.Empty;
+    [JsonPropertyName("chat_id")] public string ChatId { get; set; } = string.Empty;
+    [JsonPropertyName("sender")] public string Sender { get; set; } = string.Empty;
+    [JsonPropertyName("sender_name")] public string SenderName { get; set; } = string.Empty;
+    [JsonPropertyName("from_me")] public bool FromMe { get; set; }
+    [JsonPropertyName("timestamp")] public long Timestamp { get; set; }
+    [JsonPropertyName("text")] public string Text { get; set; } = string.Empty;
+    [JsonPropertyName("kind")] public string Kind { get; set; } = "text";
+    [JsonPropertyName("status")] public string Status { get; set; } = "sent";
+    [JsonPropertyName("quoted")] public QuotedDto? Quoted { get; set; }
+    [JsonPropertyName("reactions")] public List<ReactionDto> Reactions { get; set; } = [];
+    [JsonPropertyName("media_path")] public string? MediaPath { get; set; }
+    [JsonPropertyName("media_mime")] public string? MediaMime { get; set; }
+    [JsonPropertyName("media_filename")] public string? MediaFilename { get; set; }
+    [JsonPropertyName("media_size")] public ulong? MediaSize { get; set; }
+    [JsonPropertyName("media_duration_secs")] public uint? MediaDurationSecs { get; set; }
+    [JsonPropertyName("is_edited")] public bool IsEdited { get; set; }
+    [JsonPropertyName("is_starred")] public bool IsStarred { get; set; }
+    [JsonPropertyName("has_downloadable_media")] public bool HasDownloadableMedia { get; set; }
+    [JsonPropertyName("poll")] public PollDto? Poll { get; set; }
+    [JsonPropertyName("latitude")] public double? Latitude { get; set; }
+    [JsonPropertyName("longitude")] public double? Longitude { get; set; }
+    [JsonPropertyName("location_name")] public string? LocationName { get; set; }
+    [JsonPropertyName("location_address")] public string? LocationAddress { get; set; }
+    [JsonPropertyName("is_deleted")] public bool IsDeleted { get; set; }
+    [JsonPropertyName("link_title")] public string? LinkTitle { get; set; }
+    [JsonPropertyName("link_description")] public string? LinkDescription { get; set; }
+    [JsonPropertyName("link_url")] public string? LinkUrl { get; set; }
+    [JsonPropertyName("link_thumb_path")] public string? LinkThumbPath { get; set; }
+    [JsonPropertyName("is_view_once")] public bool IsViewOnce { get; set; }
+    [JsonPropertyName("sticker_audio_path")] public string? StickerAudioPath { get; set; }
+}
+
+public sealed class StickerDto
+{
+    [JsonPropertyName("id")] public string Id { get; set; } = string.Empty;
+    [JsonPropertyName("path")] public string Path { get; set; } = string.Empty;
+    [JsonPropertyName("send_path")] public string? SendPath { get; set; }
+    [JsonPropertyName("audio_path")] public string? AudioPath { get; set; }
+    [JsonPropertyName("is_favorite")] public bool IsFavorite { get; set; }
+    [JsonPropertyName("timestamp")] public long Timestamp { get; set; }
+}
+
+public sealed class StatusUpdateDto
+{
+    [JsonPropertyName("id")] public string Id { get; set; } = string.Empty;
+    [JsonPropertyName("sender_jid")] public string SenderJid { get; set; } = string.Empty;
+    [JsonPropertyName("sender_name")] public string SenderName { get; set; } = string.Empty;
+    [JsonPropertyName("from_me")] public bool FromMe { get; set; }
+    [JsonPropertyName("timestamp")] public long Timestamp { get; set; }
+    [JsonPropertyName("kind")] public string Kind { get; set; } = "text";
+    [JsonPropertyName("text")] public string Text { get; set; } = string.Empty;
+    [JsonPropertyName("media_path")] public string? MediaPath { get; set; }
+    [JsonPropertyName("media_mime")] public string? MediaMime { get; set; }
+    [JsonPropertyName("background_argb")] public uint? BackgroundArgb { get; set; }
+    [JsonPropertyName("is_viewed")] public bool IsViewed { get; set; }
+}
+
+public sealed class MessageReceiptDto
+{
+    [JsonPropertyName("user_jid")] public string UserJid { get; set; } = string.Empty;
+    [JsonPropertyName("name")] public string Name { get; set; } = string.Empty;
+    [JsonPropertyName("delivered_ts")] public long? DeliveredTs { get; set; }
+    [JsonPropertyName("read_ts")] public long? ReadTs { get; set; }
+    [JsonPropertyName("played_ts")] public long? PlayedTs { get; set; }
+}
+
+public sealed class CoreEventEnvelope
+{
+    [JsonPropertyName("type")] public string Type { get; set; } = string.Empty;
+    [JsonPropertyName("status")] public string? Status { get; set; }
+    [JsonPropertyName("qr")] public string? Qr { get; set; }
+    [JsonPropertyName("pair_code")] public string? PairCode { get; set; }
+    [JsonPropertyName("reason")] public string? Reason { get; set; }
+    [JsonPropertyName("me_jid")] public string? MeJid { get; set; }
+    [JsonPropertyName("me_name")] public string? MeName { get; set; }
+    [JsonPropertyName("chats")] public List<ChatDto>? Chats { get; set; }
+    [JsonPropertyName("chat")] public ChatDto? Chat { get; set; }
+    [JsonPropertyName("chat_id")] public string? ChatId { get; set; }
+    [JsonPropertyName("avatar_path")] public string? AvatarPath { get; set; }
+    [JsonPropertyName("messages")] public List<MessageDto>? Messages { get; set; }
+    [JsonPropertyName("prepend")] public bool Prepend { get; set; }
+    [JsonPropertyName("has_more")] public bool HasMore { get; set; }
+    [JsonPropertyName("message")] public MessageDto? Message { get; set; }
+    [JsonPropertyName("message_id")] public string? MessageId { get; set; }
+    [JsonPropertyName("query")] public string? Query { get; set; }
+    [JsonPropertyName("results")] public List<MessageDto>? Results { get; set; }
+    [JsonPropertyName("calls")] public List<CallEntryDto>? Calls { get; set; }
+    [JsonPropertyName("call")] public CallStateDto? Call { get; set; }
+    [JsonPropertyName("communities")] public List<CommunityDto>? Communities { get; set; }
+    [JsonPropertyName("channels")] public List<ChannelDto>? Channels { get; set; }
+    [JsonPropertyName("channel_id")] public string? ChannelId { get; set; }
+    [JsonPropertyName("notify")] public bool Notify { get; set; }
+    [JsonPropertyName("preview_path")] public string? PreviewPath { get; set; }
+    [JsonPropertyName("sender")] public string? Sender { get; set; }
+    [JsonPropertyName("activity")] public string? Activity { get; set; }
+    [JsonPropertyName("online")] public bool Online { get; set; }
+    [JsonPropertyName("last_seen")] public long? LastSeen { get; set; }
+    [JsonPropertyName("contacts")] public List<ContactDto>? Contacts { get; set; }
+    [JsonPropertyName("description")] public string? Description { get; set; }
+    [JsonPropertyName("participants")] public List<GroupMemberDto>? Participants { get; set; }
+    [JsonPropertyName("receipts")] public List<MessageReceiptDto>? Receipts { get; set; }
+    [JsonPropertyName("stickers")] public List<StickerDto>? Stickers { get; set; }
+    [JsonPropertyName("statuses")] public List<StatusUpdateDto>? Statuses { get; set; }
+    [JsonIgnore] public StatusUpdateDto? StatusItem { get; set; }
+    [JsonPropertyName("progress")] public int Progress { get; set; }
+}

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="ZapWin.Controls.ChatWallpaperView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid x:Name="RootGrid" IsHitTestVisible="False">
+        <Border x:Name="ColorLayer" />
+        <Canvas x:Name="DoodleCanvas" />
+        <Image
+            x:Name="CustomImageLayer"
+            HorizontalAlignment="Stretch"
+            VerticalAlignment="Stretch"
+            Stretch="UniformToFill"
+            Visibility="Collapsed" />
+    </Grid>
+</UserControl>
