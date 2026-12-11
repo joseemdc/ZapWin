@@ -50,13 +50,52 @@ use crate::protocol::{
 
 const AUTO_DOWNLOAD_LIMIT_BYTES: u64 = 4 * 1024 * 1024;
 
+struct StderrLogger {
+    max_level: log::LevelFilter,
+}
+
+impl log::Log for StderrLogger {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        metadata.level() <= self.max_level
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        if self.enabled(record.metadata()) {
+            eprintln!("[{}] [{}] {}", record.level(), record.target(), record.args());
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+fn init_stderr_logger() {
+    let level = std::env::var("RUST_LOG")
+        .ok()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+        .map(|s| match s {
+            "trace" => log::LevelFilter::Trace,
+            "debug" => log::LevelFilter::Debug,
+            "info" => log::LevelFilter::Info,
+            "warn" => log::LevelFilter::Warn,
+            "error" => log::LevelFilter::Error,
+            "off" => log::LevelFilter::Off,
+            _ => log::LevelFilter::Info,
+        })
+        .unwrap_or(log::LevelFilter::Warn);
+    let logger = Box::leak(Box::new(StderrLogger { max_level: level }));
+    let _ = log::set_logger(logger);
+    log::set_max_level(level);
+}
+
 struct BridgeHandler {
-    tx: mpsc::UnboundedSender<Arc<wa_events::Event>>,
+    generation: u64,
+    tx: mpsc::UnboundedSender<(u64, Arc<wa_events::Event>)>,
 }
 
 impl wa_events::EventHandler for BridgeHandler {
     fn handle_event(&self, event: Arc<wa_events::Event>) {
-        let _ = self.tx.send(event);
+        let _ = self.tx.send((self.generation, event));
     }
 }
 
@@ -1443,8 +1482,10 @@ fn build_reply_context(
 struct Worker {
     data_dir: PathBuf,
     archive: Archive,
-    wa_tx: mpsc::UnboundedSender<Arc<wa_events::Event>>,
+    wa_tx: mpsc::UnboundedSender<(u64, Arc<wa_events::Event>)>,
     internal_tx: mpsc::UnboundedSender<InternalEvent>,
+    bot_gen: u64,
+    is_connected: bool,
     client: Option<Arc<Client>>,
     handle: Option<BotHandle>,
     qr: Option<String>,
@@ -1464,7 +1505,7 @@ struct Worker {
 impl Worker {
     fn new(
         data_dir: PathBuf,
-        wa_tx: mpsc::UnboundedSender<Arc<wa_events::Event>>,
+        wa_tx: mpsc::UnboundedSender<(u64, Arc<wa_events::Event>)>,
         internal_tx: mpsc::UnboundedSender<InternalEvent>,
     ) -> Result<Self> {
         let archive = Archive::open(&data_dir.join("archive.db"))?;
@@ -1473,6 +1514,8 @@ impl Worker {
             archive,
             wa_tx,
             internal_tx,
+            bot_gen: 0,
+            is_connected: false,
             client: None,
             handle: None,
             qr: None,
@@ -1617,8 +1660,6 @@ impl Worker {
         self.qr = None;
         self.pair_code = None;
         self.emit_status("starting", None);
-        self.emit_chats();
-        self.emit_calls();
 
         let session_path = self.data_dir.join("session.db");
         if let Some(parent) = session_path.parent() {
@@ -1633,7 +1674,9 @@ impl Worker {
             }
         };
 
+        self.bot_gen = self.bot_gen.wrapping_add(1);
         let handler = BridgeHandler {
+            generation: self.bot_gen,
             tx: self.wa_tx.clone(),
         };
 
@@ -1651,8 +1694,16 @@ impl Worker {
         match bot {
             Ok(bot) => {
                 let handle = bot.spawn();
+                let is_paired = handle.client().pn().is_some();
                 self.client = Some(handle.client());
                 self.handle = Some(handle);
+                if is_paired {
+                    self.emit_chats();
+                    self.emit_calls();
+                } else {
+                    emit(&OutgoingEvent::Chats { chats: Vec::new() });
+                    emit(&OutgoingEvent::CallLog { calls: Vec::new() });
+                }
                 self.emit_status("connecting", None);
             }
             Err(err) => {
@@ -1662,14 +1713,109 @@ impl Worker {
     }
 
     async fn stop_bot(&mut self) {
+        self.bot_gen = self.bot_gen.wrapping_add(1);
+        self.is_connected = false;
         if let Some(call) = self.active_call.take() {
             let _ = call.handle.terminate().await;
         }
         self.pending_offer = None;
+        let released = self.handle.as_ref().map(|h| h.client().store_release());
         self.client = None;
         if let Some(handle) = self.handle.take() {
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(4), handle.shutdown()).await;
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(3), handle.shutdown()).await;
         }
+        if let Some(released) = released {
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), released.wait()).await;
+        }
+    }
+
+    async fn remove_session_files(&self) {
+        let targets = [
+            "session.db",
+            "session.db-wal",
+            "session.db-shm",
+            "whatsapp.db",
+            "whatsapp.db-wal",
+            "whatsapp.db-shm",
+        ];
+        for attempt in 0..15u32 {
+            let mut remaining = false;
+            for name in &targets {
+                let path = self.data_dir.join(name);
+                if path.exists() {
+                    if std::fs::remove_file(&path).is_err() && path.exists() {
+                        remaining = true;
+                    }
+                }
+            }
+            if !remaining {
+                return;
+            }
+            if attempt < 14 {
+                tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+            }
+        }
+        // Fallback: if anything external still holds a handle on Windows, rename out of the way
+        let ts = now_unix();
+        for name in &targets {
+            let path = self.data_dir.join(name);
+            if path.exists() {
+                let renamed = self.data_dir.join(format!("{name}.stale.{ts}"));
+                let _ = std::fs::rename(&path, renamed);
+            }
+        }
+    }
+
+    fn clear_cached_media_dirs(&self) {
+        for sub in ["avatars", "media", "statuses", "stickers"] {
+            let dir = self.data_dir.join(sub);
+            if dir.exists() {
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+        }
+    }
+
+    async fn reset_session_and_relink(&mut self, wipe_archive: bool, status_reason: Option<String>) {
+        self.stop_bot().await;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        self.remove_session_files().await;
+
+        self.is_connected = false;
+        self.qr = None;
+        self.pair_code = None;
+        self.me_jid = None;
+        self.me_lid = None;
+        self.me_name = None;
+        self.open_chat_id = None;
+        self.avatar_fetch_requested.clear();
+        self.media_dl_in_flight.clear();
+
+        if wipe_archive {
+            let _ = self.archive.clear_account_data();
+            self.clear_cached_media_dirs();
+            emit(&OutgoingEvent::Chats { chats: Vec::new() });
+            emit(&OutgoingEvent::CallLog { calls: Vec::new() });
+            emit(&OutgoingEvent::Statuses {
+                statuses: Vec::new(),
+            });
+            emit(&OutgoingEvent::Stickers {
+                stickers: Vec::new(),
+            });
+            emit(&OutgoingEvent::StarredMessages {
+                messages: Vec::new(),
+            });
+            emit(&OutgoingEvent::Communities {
+                communities: Vec::new(),
+            });
+            emit(&OutgoingEvent::Channels {
+                channels: Vec::new(),
+            });
+            self.emit_status("logged_out", status_reason);
+        } else {
+            self.emit_status("unlinked", status_reason);
+        }
+
+        self.start_bot().await;
     }
 
     fn emit_stickers(&self) {
@@ -4293,17 +4439,24 @@ impl Worker {
                 }
             }
             IncomingCommand::Relink => {
-                self.start_bot().await;
+                if self.is_connected {
+                    self.emit_status("connected", None);
+                } else {
+                    self.reset_session_and_relink(false, Some("Generando un nuevo código QR…".to_owned()))
+                        .await;
+                }
             }
             IncomingCommand::Logout => {
-                if let Some(client) = self.client.clone() {
-                    let _ = client.logout().await;
+                if self.is_connected {
+                    if let Some(client) = self.client.clone() {
+                        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), client.logout()).await;
+                    }
                 }
-                self.stop_bot().await;
-                let _ = std::fs::remove_file(self.data_dir.join("session.db"));
-                self.qr = None;
-                self.pair_code = None;
-                self.emit_status("logged_out", None);
+                self.reset_session_and_relink(
+                    true,
+                    Some("Sesión cerrada. Escanea el nuevo código QR para volver a vincular.".to_owned()),
+                )
+                .await;
             }
             IncomingCommand::Shutdown => {
                 self.stop_bot().await;
@@ -4814,7 +4967,10 @@ impl Worker {
         }
     }
 
-    async fn handle_wa_event(&mut self, event: Arc<wa_events::Event>) {
+    async fn handle_wa_event(&mut self, generation: u64, event: Arc<wa_events::Event>) {
+        if generation != self.bot_gen {
+            return;
+        }
         use wa_events::Event as E;
         match &*event {
             E::IncomingCall(call) => {
@@ -4957,9 +5113,21 @@ impl Worker {
                 self.emit_status("connecting", None);
             }
             E::Connected(_) => {
+                self.is_connected = true;
                 if let Some(client) = &self.client {
                     self.me_jid = client.pn().map(|j| j.to_non_ad_string());
                     self.me_lid = client.lid().map(|j| j.to_non_ad_string());
+                    if let Some(me_pn) = self.me_jid.as_deref() {
+                        if let Some(prev) = self.archive.get_meta("account_jid") {
+                            if !prev.is_empty() && prev != me_pn {
+                                let _ = self.archive.clear_account_data();
+                                self.clear_cached_media_dirs();
+                                self.avatar_fetch_requested.clear();
+                                self.media_dl_in_flight.clear();
+                            }
+                        }
+                        let _ = self.archive.set_meta("account_jid", me_pn);
+                    }
                     if let (Some(lid), Some(pn)) = (self.me_lid.as_deref(), self.me_jid.as_deref()) {
                         let _ = self.archive.upsert_lid_pn(lid, pn);
                     }
@@ -5282,12 +5450,62 @@ impl Worker {
                 }
             }
             E::Disconnected(d) => {
+                self.is_connected = false;
                 self.emit_status("disconnected", Some(d.reason.to_string()));
             }
-            E::LoggedOut(_) => {
-                self.qr = None;
-                self.pair_code = None;
-                self.emit_status("logged_out", None);
+            E::LoggedOut(info) => {
+                let reason = match info.reason {
+                    wa_events::ConnectFailureReason::AccountLocked => {
+                        "Cuenta bloqueada por WhatsApp. Escanea un nuevo código QR cuando esté disponible.".to_owned()
+                    }
+                    _ => "Sesión cerrada desde el teléfono. Escanea el nuevo código QR.".to_owned(),
+                };
+                self.reset_session_and_relink(true, Some(reason)).await;
+            }
+            E::ConnectFailure(cf) => {
+                self.is_connected = false;
+                if matches!(
+                    cf.reason,
+                    wa_events::ConnectFailureReason::LoggedOut
+                        | wa_events::ConnectFailureReason::UnknownLogout
+                        | wa_events::ConnectFailureReason::AccountLocked
+                ) {
+                    self.reset_session_and_relink(
+                        true,
+                        Some("La sesión ya no es válida en WhatsApp. Escanea el nuevo código QR.".to_owned()),
+                    )
+                    .await;
+                } else {
+                    let msg = cf
+                        .message
+                        .clone()
+                        .unwrap_or_else(|| format!("Error de conexión ({:?})", cf.reason));
+                    self.emit_status("failed", Some(msg));
+                }
+            }
+            E::StreamReplaced(_) => {
+                self.is_connected = false;
+                self.emit_status(
+                    "disconnected",
+                    Some("Sesión abierta en otra instancia de ZapWin.".to_owned()),
+                );
+            }
+            E::ClientOutdated(_) => {
+                self.is_connected = false;
+                self.emit_status(
+                    "failed",
+                    Some("Versión de protocolo de WhatsApp caducada. Actualiza ZapWin.".to_owned()),
+                );
+            }
+            E::TemporaryBan(ban) => {
+                self.is_connected = false;
+                self.emit_status(
+                    "failed",
+                    Some(format!(
+                        "Cuenta restringida temporalmente por WhatsApp ({} s).",
+                        ban.expire.as_secs()
+                    )),
+                );
             }
             E::Messages(batch) => {
                 let is_burst = batch.messages.len() > 8;
@@ -6302,8 +6520,9 @@ fn parse_history_chunk(compressed: &[u8]) -> Result<HistoryBatch, String> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    init_stderr_logger();
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<IncomingCommand>();
-    let (wa_tx, mut wa_rx) = mpsc::unbounded_channel::<Arc<wa_events::Event>>();
+    let (wa_tx, mut wa_rx) = mpsc::unbounded_channel::<(u64, Arc<wa_events::Event>)>();
     let (internal_tx, mut internal_rx) = mpsc::unbounded_channel::<InternalEvent>();
 
     tokio::spawn(async move {
@@ -6340,8 +6559,8 @@ async fn main() -> Result<()> {
                     break;
                 }
             }
-            Some(ev) = wa_rx.recv() => {
-                worker.handle_wa_event(ev).await;
+            Some((generation, ev)) = wa_rx.recv() => {
+                worker.handle_wa_event(generation, ev).await;
             }
             Some(ev) = internal_rx.recv() => {
                 worker.handle_internal(ev);

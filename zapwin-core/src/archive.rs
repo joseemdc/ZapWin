@@ -312,6 +312,27 @@ impl Archive {
         Ok(())
     }
 
+    pub fn clear_account_data(&self) -> Result<()> {
+        self.conn.execute_batch(
+            "
+            BEGIN IMMEDIATE;
+            DELETE FROM messages;
+            DELETE FROM chats;
+            DELETE FROM reactions;
+            DELETE FROM message_receipts;
+            DELETE FROM calls;
+            DELETE FROM statuses;
+            DELETE FROM contacts;
+            DELETE FROM jid_aliases;
+            DELETE FROM stickers;
+            DELETE FROM meta WHERE key != 'schema_ver';
+            COMMIT;
+            ",
+        )?;
+        let _ = self.conn.pragma_update(None, "wal_checkpoint", "TRUNCATE");
+        Ok(())
+    }
+
     pub fn upsert_contact_with_priority(&self, jid: &str, name: &str, priority: i32) -> Result<bool> {
         let jid = jid.trim();
         let clean = name.trim();

@@ -2282,28 +2282,113 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         QrImage = null;
         PairCode = string.Empty;
         IsWaitingForQr = true;
-        await _core.RelinkAsync();
+        StatusSummary = "Generando nuevo código QR…";
+        ActiveSection = NavSection.Link;
+        NotifyViewVisibility();
+        if (_core.IsRunning)
+        {
+            await _core.RelinkAsync();
+        }
+        else
+        {
+            await SwitchToLiveModeAsync();
+        }
     }
 
     [RelayCommand]
     public async Task LogoutAsync()
     {
         _audio.Stop();
+        await _recorder.CancelAsync();
+        IsRecordingVoice = false;
         ClearError();
         if (IsDemoMode)
         {
             await SwitchToLiveModeAsync();
             return;
         }
+        ClearLocalAccountUiState();
+        QrImage = null;
+        PairCode = string.Empty;
+        IsWaitingForQr = true;
+        ConnectionState = ConnectionPhase.LoggedOut;
+        StatusSummary = "Cerrando sesión y generando nuevo código QR…";
+        TitleBarSubtitle = $"{ActiveAccountLabel} · Sesión cerrada";
+        ActiveSection = NavSection.Link;
+        NotifyViewVisibility();
+
+        if (!_core.IsRunning)
+        {
+            var started = await _core.StartAsync(_settings.GetActiveAccountDataDir());
+            if (!started)
+            {
+                IsWaitingForQr = false;
+                ConnectionState = ConnectionPhase.Failed;
+                StatusSummary = "No se encontró zapwin-core.exe";
+                NotifyViewVisibility();
+                return;
+            }
+        }
         await _core.LogoutAsync();
+    }
+
+    private void ClearLocalAccountUiState()
+    {
+        _chatSwitchCts?.Cancel();
         _allChats.Clear();
         FilteredChats.Clear();
-        Messages.Clear();
+        ReleaseMessages();
+        MessageSearchResults.Clear();
+        CallHistory.Clear();
+        StarredMessages.Clear();
+        Communities.Clear();
+        Channels.Clear();
+        ChannelMessages.Clear();
+        SharedMediaItems.Clear();
+        SyncedStickers.Clear();
+        _rawSyncedStickers.Clear();
+        StatusStories.Clear();
+        Contacts.Clear();
+        SelectedGroupMembers.Clear();
+        MentionSuggestions.Clear();
+        _pendingMentions.Clear();
+        _typingExpiry.Clear();
+        _chatDrafts.Clear();
+        _avatarCache.Clear();
+        _pendingNotificationToasts.Clear();
         SelectedChat = null;
+        SelectedChannel = null;
+        ActiveStatusStory = null;
+        ReplyingTo = null;
+        EditingMessage = null;
+        PendingAttachment = null;
+        ComposerText = string.Empty;
+        IsInfoPaneOpen = false;
+        IsLightboxOpen = false;
+        LightboxImage = null;
+        LightboxFilePath = null;
+        IsLightboxVideo = false;
+        HasMoreOlderMessages = false;
+        IsLoadingOlderMessages = false;
+        IsSyncing = false;
+        SyncProgress = 0;
+        EndLocalCallState();
         MeDisplayName = "Sin vincular";
         MeJid = string.Empty;
+        _meRawJid = string.Empty;
+        MeAvatarImage = null;
+        var active = _settings.GetActiveAccount();
+        if (!string.IsNullOrEmpty(active.PhoneHint))
+        {
+            active.PhoneHint = string.Empty;
+            _settings.Save();
+        }
+        OnPropertyChanged(nameof(HasCallHistory));
+        OnPropertyChanged(nameof(HasStarredMessages));
+        OnPropertyChanged(nameof(HasSharedMedia));
+        OnPropertyChanged(nameof(HasSyncedStickers));
+        OnPropertyChanged(nameof(HasStatuses));
         UpdateTotalUnread();
-        NotifyViewVisibility();
     }
 
     public void StageAttachmentFromFile(string filePath)
@@ -4518,7 +4603,9 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
             ConnectionPhase.Disconnected => string.IsNullOrWhiteSpace(ev.Reason)
                 ? "Desconectado · Reintentando…"
                 : $"Desconectado: {ev.Reason}",
-            ConnectionPhase.LoggedOut => "Sesión cerrada desde el teléfono",
+            ConnectionPhase.LoggedOut => string.IsNullOrWhiteSpace(ev.Reason)
+                ? "Sesión cerrada. Generando nuevo código QR…"
+                : ev.Reason,
             ConnectionPhase.Failed => ev.Reason ?? "Error de conexión",
             _ => StatusSummary
         };
@@ -4529,15 +4616,29 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
             ConnectionPhase.Unlinked => $"{ActiveAccountLabel} · Vincular dispositivo",
             ConnectionPhase.Connecting => $"{ActiveAccountLabel} · Conectando…",
             ConnectionPhase.Disconnected => $"{ActiveAccountLabel} · Sin conexión",
+            ConnectionPhase.LoggedOut => $"{ActiveAccountLabel} · Sesión cerrada",
+            ConnectionPhase.Failed => $"{ActiveAccountLabel} · Error de conexión",
             _ => ActiveAccountLabel
         };
 
         if (!string.IsNullOrEmpty(ev.PairCode)) PairCode = ev.PairCode;
 
-        if (!string.IsNullOrEmpty(ev.Qr))
+        if (ConnectionState == ConnectionPhase.LoggedOut)
         {
-            IsWaitingForQr = false;
-            QrImage = await QrRenderService.RenderQrAsync(ev.Qr);
+            ClearLocalAccountUiState();
+            QrImage = null;
+            PairCode = string.Empty;
+            IsWaitingForQr = true;
+            ActiveSection = NavSection.Link;
+        }
+        else if (!string.IsNullOrEmpty(ev.Qr))
+        {
+            var renderedQr = await QrRenderService.RenderQrAsync(ev.Qr);
+            if (ConnectionState == ConnectionPhase.Unlinked)
+            {
+                QrImage = renderedQr;
+                IsWaitingForQr = false;
+            }
         }
         else if (ConnectionState == ConnectionPhase.Connected)
         {
@@ -4548,7 +4649,11 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
             _ = _core.ListCallsAsync();
             _ = _core.ListStarredAsync();
         }
-        else if (ConnectionState == ConnectionPhase.Unlinked)
+        else if (ConnectionState == ConnectionPhase.Failed)
+        {
+            IsWaitingForQr = false;
+        }
+        else if (ConnectionState is ConnectionPhase.Unlinked or ConnectionPhase.Starting or ConnectionPhase.Connecting)
         {
             IsWaitingForQr = QrImage is null;
         }

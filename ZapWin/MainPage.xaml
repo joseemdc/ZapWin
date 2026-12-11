@@ -3450,8 +3450,9 @@
                                                     HorizontalAlignment="Center"
                                                     FontSize="12"
                                                     Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                                    Text="Esperando código QR de WhatsApp…"
-                                                    TextAlignment="Center" />
+                                                    Text="{x:Bind Vm.StatusSummary, Mode=OneWay}"
+                                                    TextAlignment="Center"
+                                                    TextWrapping="Wrap" />
                                             </StackPanel>
                                         </Grid>
                                     </Border>
@@ -3510,6 +3511,10 @@
                                         AutomationProperties.AutomationId="RefreshQrButton"
                                         Command="{x:Bind Vm.RelinkCommand}"
                                         Content="Renovar código" />
+                                    <Button
+                                        AutomationProperties.AutomationId="LinkLogoutButton"
+                                        Command="{x:Bind Vm.LogoutCommand}"
+                                        Content="Cerrar sesión" />
                                 </StackPanel>
                             </StackPanel>
                         </Border>
