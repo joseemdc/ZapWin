@@ -176,12 +176,19 @@ impl Archive {
                 is_viewed INTEGER NOT NULL DEFAULT 0
             );
             CREATE INDEX IF NOT EXISTS idx_statuses_ts ON statuses(timestamp DESC);
+            CREATE TABLE IF NOT EXISTS group_members (
+                chat_id TEXT NOT NULL,
+                member_jid TEXT NOT NULL,
+                is_admin INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (chat_id, member_jid)
+            );
+            CREATE INDEX IF NOT EXISTS idx_group_members_member ON group_members(member_jid);
             ",
         )?;
 
         let archive = Self { conn };
 
-        if archive.get_meta("schema_ver").as_deref() != Some("2") {
+        if archive.get_meta("schema_ver").as_deref() != Some("3") {
             let migrations = [
                 "ALTER TABLE contacts ADD COLUMN priority INTEGER NOT NULL DEFAULT 1",
                 "ALTER TABLE chats ADD COLUMN is_muted INTEGER NOT NULL DEFAULT 0",
@@ -190,6 +197,8 @@ impl Archive {
                 "ALTER TABLE chats ADD COLUMN is_blocked INTEGER NOT NULL DEFAULT 0",
                 "ALTER TABLE chats ADD COLUMN last_from_me INTEGER NOT NULL DEFAULT 0",
                 "ALTER TABLE chats ADD COLUMN last_status TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE chats ADD COLUMN read_through INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE chats ADD COLUMN about TEXT",
                 "ALTER TABLE messages ADD COLUMN raw_proto BLOB",
                 "ALTER TABLE messages ADD COLUMN media_path TEXT",
                 "ALTER TABLE messages ADD COLUMN media_mime TEXT",
@@ -220,7 +229,7 @@ impl Archive {
             let _ = archive.conn.execute_batch(
                 "DELETE FROM chats WHERE id LIKE '%@newsletter' OR id LIKE '%@broadcast';",
             );
-            let _ = archive.set_meta("schema_ver", "2");
+            let _ = archive.set_meta("schema_ver", "3");
         }
 
         // Run one-time legacy sticker cleanup & chat status backfill only once per archive
@@ -325,6 +334,7 @@ impl Archive {
             DELETE FROM contacts;
             DELETE FROM jid_aliases;
             DELETE FROM stickers;
+            DELETE FROM group_members;
             DELETE FROM meta WHERE key != 'schema_ver';
             COMMIT;
             ",
@@ -1211,6 +1221,15 @@ impl Archive {
         let poll_json = poll_state.and_then(|(p, _)| serde_json::to_string(p).ok());
         let poll_secret = poll_state.and_then(|(_, s)| s);
 
+        let existed = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM messages WHERE chat_id = ?1 AND id = ?2 LIMIT 1",
+                params![canon_chat_id, msg.id],
+                |_| Ok(()),
+            )
+            .is_ok();
+
         self.conn.execute(
             "INSERT INTO messages
                 (id, chat_id, sender, sender_name, from_me, timestamp, text, kind, status,
@@ -1282,17 +1301,31 @@ impl Archive {
             ],
         )?;
 
-        let unread_delta = if increment_unread && !msg.from_me { 1 } else { 0 };
-        self.conn.execute(
-            "UPDATE chats
-             SET last_message = CASE WHEN ?2 >= last_timestamp THEN ?3 ELSE last_message END,
-                 last_from_me = CASE WHEN ?2 >= last_timestamp THEN ?5 ELSE last_from_me END,
-                 last_status = CASE WHEN ?2 >= last_timestamp THEN ?6 ELSE last_status END,
-                 last_timestamp = MAX(last_timestamp, ?2),
-                 unread_count = unread_count + ?4
-             WHERE id = ?1",
-            params![canon_chat_id, msg.timestamp, msg.text, unread_delta, msg.from_me as i32, msg.status],
-        )?;
+        if msg.from_me {
+            self.conn.execute(
+                "UPDATE chats
+                 SET last_message = CASE WHEN ?2 >= last_timestamp THEN ?3 ELSE last_message END,
+                     last_from_me = CASE WHEN ?2 >= last_timestamp THEN 1 ELSE last_from_me END,
+                     last_status = CASE WHEN ?2 >= last_timestamp THEN ?4 ELSE last_status END,
+                     last_timestamp = MAX(last_timestamp, ?2),
+                     read_through = MAX(read_through, ?2),
+                     unread_count = CASE WHEN ?2 >= last_timestamp THEN 0 ELSE unread_count END
+                 WHERE id = ?1",
+                params![canon_chat_id, msg.timestamp, msg.text, msg.status],
+            )?;
+        } else {
+            let should_inc = if increment_unread && !existed { 1i32 } else { 0i32 };
+            self.conn.execute(
+                "UPDATE chats
+                 SET last_message = CASE WHEN ?2 >= last_timestamp THEN ?3 ELSE last_message END,
+                     last_from_me = CASE WHEN ?2 >= last_timestamp THEN 0 ELSE last_from_me END,
+                     last_status = CASE WHEN ?2 >= last_timestamp THEN ?5 ELSE last_status END,
+                     last_timestamp = MAX(last_timestamp, ?2),
+                     unread_count = CASE WHEN ?4 = 1 AND ?2 > read_through THEN unread_count + 1 ELSE unread_count END
+                 WHERE id = ?1",
+                params![canon_chat_id, msg.timestamp, msg.text, should_inc, msg.status],
+            )?;
+        }
         Ok(())
     }
 
@@ -2044,17 +2077,319 @@ impl Archive {
 
     pub fn mark_read(&self, chat_id: &str) -> Result<Option<ChatDto>> {
         let resolved = self.resolve_existing_chat_id(chat_id);
-        self.conn.execute("UPDATE chats SET unread_count = 0 WHERE id = ?1", params![resolved])?;
+        for cid in self.related_chat_ids(&resolved) {
+            let _ = self.conn.execute(
+                "UPDATE chats
+                 SET unread_count = 0,
+                     read_through = MAX(
+                         read_through,
+                         MAX(last_timestamp, COALESCE((SELECT MAX(timestamp) FROM messages WHERE chat_id = ?1), 0))
+                     )
+                 WHERE id = ?1",
+                params![cid],
+            );
+        }
+        self.get_chat(&resolved)
+    }
+
+    pub fn mark_read_through(&self, chat_id: &str, through_ts: i64) -> Result<Option<ChatDto>> {
+        let resolved = self.resolve_existing_chat_id(chat_id);
+        for cid in self.related_chat_ids(&resolved) {
+            let _ = self.conn.execute(
+                "UPDATE chats
+                 SET read_through = MAX(read_through, ?2),
+                     unread_count = MIN(
+                         unread_count,
+                         (SELECT COUNT(*) FROM messages
+                          WHERE chat_id = ?1 AND from_me = 0
+                            AND timestamp > MAX(chats.read_through, ?2))
+                     )
+                 WHERE id = ?1",
+                params![cid, through_ts],
+            );
+        }
+        self.get_chat(&resolved)
+    }
+
+    pub fn mark_read_to(&self, chat_id: &str, msg_id: &str) -> Result<Option<ChatDto>> {
+        let resolved = self.resolve_existing_chat_id(chat_id);
+        let mut found: Option<(String, i64, i64)> = None;
+        for cid in self.related_chat_ids(&resolved) {
+            if let Ok((ts, rowid)) = self.conn.query_row(
+                "SELECT timestamp, rowid FROM messages WHERE chat_id = ?1 AND id = ?2 LIMIT 1",
+                params![cid, msg_id],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+            ) {
+                found = Some((cid, ts, rowid));
+                break;
+            }
+        }
+        let Some((cid, msg_ts, msg_rowid)) = found else {
+            return Ok(None);
+        };
+        let remaining: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM messages
+                 WHERE chat_id = ?1 AND from_me = 0
+                   AND (timestamp > ?2 OR (timestamp = ?2 AND rowid > ?3))",
+                params![cid, msg_ts, msg_rowid],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        for alias_cid in self.related_chat_ids(&resolved) {
+            let _ = self.conn.execute(
+                "UPDATE chats
+                 SET read_through = MAX(read_through, ?2),
+                     unread_count = MIN(unread_count, ?3)
+                 WHERE id = ?1",
+                params![alias_cid, msg_ts, remaining.max(0)],
+            );
+        }
+        self.get_chat(&resolved)
+    }
+
+    pub fn set_unread_count(&self, chat_id: &str, unread: u32, latest_ts: i64) -> Result<Option<ChatDto>> {
+        if unread == 0 {
+            return self.mark_read_through(chat_id, latest_ts);
+        }
+        let resolved = self.resolve_existing_chat_id(chat_id);
+        for cid in self.related_chat_ids(&resolved) {
+            let _ = self.conn.execute(
+                "UPDATE chats SET unread_count = ?2 WHERE id = ?1",
+                params![cid, unread],
+            );
+        }
         self.get_chat(&resolved)
     }
 
     pub fn mark_unread(&self, chat_id: &str) -> Result<Option<ChatDto>> {
         let resolved = self.resolve_existing_chat_id(chat_id);
-        self.conn.execute(
-            "UPDATE chats SET unread_count = MAX(unread_count, 1) WHERE id = ?1",
-            params![resolved],
-        )?;
+        for cid in self.related_chat_ids(&resolved) {
+            let _ = self.conn.execute(
+                "UPDATE chats SET unread_count = MAX(unread_count, 1) WHERE id = ?1",
+                params![cid],
+            );
+        }
         self.get_chat(&resolved)
+    }
+
+    pub fn set_chat_about(&self, chat_id: &str, about: Option<&str>) -> Result<()> {
+        let resolved = self.resolve_existing_chat_id(chat_id);
+        let clean = about.map(str::trim).filter(|s| !s.is_empty());
+        for cid in self.related_chat_ids(&resolved) {
+            let _ = self.conn.execute(
+                "UPDATE chats SET about = ?2 WHERE id = ?1",
+                params![cid, clean],
+            );
+        }
+        Ok(())
+    }
+
+    pub fn get_chat_about(&self, chat_id: &str) -> Option<String> {
+        let resolved = self.resolve_existing_chat_id(chat_id);
+        self.conn
+            .query_row("SELECT about FROM chats WHERE id = ?1", params![resolved], |row| {
+                row.get::<_, Option<String>>(0)
+            })
+            .ok()
+            .flatten()
+    }
+
+    pub fn replace_group_members(&self, chat_id: &str, members: &[(String, bool)]) -> Result<()> {
+        let resolved = self.resolve_existing_chat_id(chat_id);
+        self.with_transaction(|archive| {
+            archive.conn.execute(
+                "DELETE FROM group_members WHERE chat_id = ?1",
+                params![resolved],
+            )?;
+            let mut stmt = archive.conn.prepare(
+                "INSERT OR REPLACE INTO group_members (chat_id, member_jid, is_admin) VALUES (?1, ?2, ?3)",
+            )?;
+            for (jid, is_admin) in members {
+                let _ = stmt.execute(params![resolved, jid, *is_admin as i32]);
+            }
+            Ok(())
+        })
+    }
+
+    pub fn list_common_groups(&self, contact_jid: &str) -> Result<Vec<ChatDto>> {
+        let mut candidates = vec![contact_jid.to_owned()];
+        for alias in self.related_jids(contact_jid) {
+            if !candidates.contains(&alias) {
+                candidates.push(alias);
+            }
+        }
+        let mut group_ids: Vec<String> = Vec::new();
+        for member in &candidates {
+            let mut stmt = self.conn.prepare(
+                "SELECT DISTINCT chat_id FROM group_members WHERE member_jid = ?1
+                 UNION
+                 SELECT DISTINCT chat_id FROM messages WHERE sender = ?1 AND chat_id LIKE '%@g.us'",
+            )?;
+            let rows = stmt.query_map(params![member], |r| r.get::<_, String>(0))?;
+            for r in rows.flatten() {
+                if !group_ids.contains(&r) {
+                    group_ids.push(r);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for gid in group_ids {
+            if let Ok(Some(chat)) = self.get_chat(&gid) {
+                if chat.is_group {
+                    out.push(chat);
+                }
+            }
+        }
+        out.sort_by(|a, b| b.last_timestamp.cmp(&a.last_timestamp));
+        Ok(out)
+    }
+
+    pub fn get_chat_stats(&self, chat_id: &str) -> Result<(u64, u64, u64)> {
+        let resolved = self.resolve_existing_chat_id(chat_id);
+        let msg_count: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM messages WHERE chat_id = ?1",
+                params![resolved],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let mut stmt = self.conn.prepare(
+            "SELECT media_path, media_size FROM messages
+             WHERE chat_id = ?1 AND (media_path IS NOT NULL OR has_media = 1)",
+        )?;
+        let rows = stmt.query_map(params![resolved], |r| {
+            Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<i64>>(1)?))
+        })?;
+        let mut media_count: u64 = 0;
+        let mut media_bytes: u64 = 0;
+        for row in rows.flatten() {
+            media_count += 1;
+            if let Some(p) = row.0 {
+                if let Ok(meta) = std::fs::metadata(&p) {
+                    media_bytes += meta.len();
+                    continue;
+                }
+            }
+            if let Some(sz) = row.1 {
+                if sz > 0 {
+                    media_bytes += sz as u64;
+                }
+            }
+        }
+        Ok((msg_count.max(0) as u64, media_count, media_bytes))
+    }
+
+    pub fn list_chat_media(&self, chat_id: &str, limit: usize) -> Result<Vec<MessageDto>> {
+        let resolved = self.resolve_existing_chat_id(chat_id);
+        let mut stmt = self.conn.prepare(
+            "SELECT id, chat_id, sender, sender_name, from_me, timestamp, text, kind, status,
+                    quoted_id, quoted_sender, quoted_text,
+                    media_path, media_mime, media_filename, media_size, media_duration_secs,
+                    is_edited, is_starred, has_media, poll_json,
+                    latitude, longitude, location_name, location_address,
+                    is_deleted, link_title, link_description, link_url, link_thumb_path, is_view_once, sticker_audio_path
+             FROM messages
+             WHERE chat_id = ?1 AND is_deleted = 0 AND kind IN ('image', 'video', 'gif')
+             ORDER BY timestamp DESC
+             LIMIT ?2",
+        )?;
+        let iter = stmt.query_map(params![resolved, limit as i64], row_to_message)?;
+        let mut out = Vec::new();
+        for item in iter {
+            out.push(item?);
+        }
+        Ok(out)
+    }
+
+    pub fn list_chat_docs(&self, chat_id: &str, limit: usize) -> Result<Vec<MessageDto>> {
+        let resolved = self.resolve_existing_chat_id(chat_id);
+        let mut stmt = self.conn.prepare(
+            "SELECT id, chat_id, sender, sender_name, from_me, timestamp, text, kind, status,
+                    quoted_id, quoted_sender, quoted_text,
+                    media_path, media_mime, media_filename, media_size, media_duration_secs,
+                    is_edited, is_starred, has_media, poll_json,
+                    latitude, longitude, location_name, location_address,
+                    is_deleted, link_title, link_description, link_url, link_thumb_path, is_view_once, sticker_audio_path
+             FROM messages
+             WHERE chat_id = ?1 AND is_deleted = 0 AND kind IN ('document', 'audio')
+             ORDER BY timestamp DESC
+             LIMIT ?2",
+        )?;
+        let iter = stmt.query_map(params![resolved, limit as i64], row_to_message)?;
+        let mut out = Vec::new();
+        for item in iter {
+            out.push(item?);
+        }
+        Ok(out)
+    }
+
+    pub fn list_chat_links(&self, chat_id: &str, limit: usize) -> Result<Vec<MessageDto>> {
+        let resolved = self.resolve_existing_chat_id(chat_id);
+        let mut stmt = self.conn.prepare(
+            "SELECT id, chat_id, sender, sender_name, from_me, timestamp, text, kind, status,
+                    quoted_id, quoted_sender, quoted_text,
+                    media_path, media_mime, media_filename, media_size, media_duration_secs,
+                    is_edited, is_starred, has_media, poll_json,
+                    latitude, longitude, location_name, location_address,
+                    is_deleted, link_title, link_description, link_url, link_thumb_path, is_view_once, sticker_audio_path
+             FROM messages
+             WHERE chat_id = ?1 AND is_deleted = 0
+               AND (link_url IS NOT NULL
+                    OR text LIKE '%http://%' COLLATE NOCASE
+                    OR text LIKE '%https://%' COLLATE NOCASE
+                    OR text LIKE '%www.%' COLLATE NOCASE)
+             ORDER BY timestamp DESC
+             LIMIT ?2",
+        )?;
+        let iter = stmt.query_map(params![resolved, limit as i64], row_to_message)?;
+        let mut out = Vec::new();
+        for item in iter {
+            out.push(item?);
+        }
+        Ok(out)
+    }
+
+    pub fn clear_cached_media_paths(&self, cache_root: &Path) -> Result<()> {
+        let prefix = cache_root.to_string_lossy().to_lowercase();
+        let mut stmt = self.conn.prepare(
+            "SELECT chat_id, id, media_path, link_thumb_path, sticker_audio_path FROM messages
+             WHERE media_path IS NOT NULL OR link_thumb_path IS NOT NULL OR sticker_audio_path IS NOT NULL",
+        )?;
+        let rows: Vec<(String, String, Option<String>, Option<String>, Option<String>)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
+            .flatten()
+            .collect();
+        drop(stmt);
+
+        self.with_transaction(|archive| {
+            for (cid, mid, mp, ltp, sap) in rows {
+                let clear_mp = mp
+                    .as_deref()
+                    .is_some_and(|p| p.to_lowercase().starts_with(&prefix) || !Path::new(p).exists());
+                let clear_ltp = ltp
+                    .as_deref()
+                    .is_some_and(|p| p.to_lowercase().starts_with(&prefix) || !Path::new(p).exists());
+                let clear_sap = sap
+                    .as_deref()
+                    .is_some_and(|p| p.to_lowercase().starts_with(&prefix) || !Path::new(p).exists());
+                if clear_mp || clear_ltp || clear_sap {
+                    let _ = archive.conn.execute(
+                        "UPDATE messages
+                         SET media_path = CASE WHEN ?3 = 1 THEN NULL ELSE media_path END,
+                             link_thumb_path = CASE WHEN ?4 = 1 THEN NULL ELSE link_thumb_path END,
+                             sticker_audio_path = CASE WHEN ?5 = 1 THEN NULL ELSE sticker_audio_path END
+                         WHERE chat_id = ?1 AND id = ?2",
+                        params![cid, mid, clear_mp as i32, clear_ltp as i32, clear_sap as i32],
+                    );
+                }
+            }
+            let _ = archive.conn.execute("UPDATE chats SET avatar_path = NULL", []);
+            let _ = archive.conn.execute("UPDATE statuses SET media_path = NULL", []);
+            Ok(())
+        })
     }
 
     pub fn set_pinned(&self, chat_id: &str, pinned: bool) -> Result<Option<ChatDto>> {

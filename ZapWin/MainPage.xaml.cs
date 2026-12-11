@@ -488,8 +488,11 @@ public sealed partial class MainPage : Page
         if (e.Key == VirtualKey.Enter)
         {
             var shiftState = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift);
+            var ctrlState = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control);
             bool isShiftDown = (shiftState & CoreVirtualKeyStates.Down) == CoreVirtualKeyStates.Down;
-            if (!isShiftDown)
+            bool isCtrlDown = (ctrlState & CoreVirtualKeyStates.Down) == CoreVirtualKeyStates.Down;
+            bool shouldSend = Vm.EnterSends ? !isShiftDown : isCtrlDown;
+            if (shouldSend)
             {
                 e.Handled = true;
                 if (Vm.CanSendMessage)
@@ -831,22 +834,60 @@ public sealed partial class MainPage : Page
         if (Vm.SelectedChat is null) return;
         try
         {
+            var safeName = string.Concat(Vm.SelectedChat.Name.Where(c => !Path.GetInvalidFileNameChars().Contains(c)));
+            if (string.IsNullOrWhiteSpace(safeName)) safeName = "chat";
             var picker = new FileSavePicker
             {
                 SuggestedStartLocation = PickerLocationId.DocumentsLibrary,
-                SuggestedFileName = $"ZapWin_{string.Concat(Vm.SelectedChat.Name.Where(c => !Path.GetInvalidFileNameChars().Contains(c)))}"
+                SuggestedFileName = $"ZapWin_{safeName}"
             };
-            picker.FileTypeChoices.Add("Archivo de texto", [".txt"]);
+            picker.FileTypeChoices.Add("Archivo de texto (.txt)", [".txt"]);
+            picker.FileTypeChoices.Add("Archivo ZIP con multimedia (.zip)", [".zip"]);
             InitializeWithWindow.Initialize(picker, App.WindowHandle);
             var file = await picker.PickSaveFileAsync();
             if (file is not null)
             {
                 var content = Vm.BuildExportTranscript();
-                await FileIO.WriteTextAsync(file, content);
+                if (file.Path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                {
+                    var mediaList = Vm.GetExportableMediaPaths();
+                    await Task.Run(() =>
+                    {
+                        using var fs = new FileStream(file.Path, FileMode.Create, FileAccess.Write, FileShare.None);
+                        using var zip = new System.IO.Compression.ZipArchive(fs, System.IO.Compression.ZipArchiveMode.Create);
+                        var txtEntry = zip.CreateEntry("chat.txt", System.IO.Compression.CompressionLevel.Optimal);
+                        using (var writer = new StreamWriter(txtEntry.Open(), System.Text.Encoding.UTF8))
+                        {
+                            writer.Write(content);
+                        }
+                        var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        foreach (var (path, rawName) in mediaList)
+                        {
+                            if (!File.Exists(path)) continue;
+                            var cleanName = string.Concat(rawName.Where(c => !Path.GetInvalidFileNameChars().Contains(c)));
+                            if (string.IsNullOrWhiteSpace(cleanName)) cleanName = Path.GetFileName(path);
+                            var entryName = cleanName;
+                            int n = 2;
+                            while (!usedNames.Add(entryName))
+                            {
+                                entryName = $"{Path.GetFileNameWithoutExtension(cleanName)}_{n++}{Path.GetExtension(cleanName)}";
+                            }
+                            var mEntry = zip.CreateEntry($"media/{entryName}", System.IO.Compression.CompressionLevel.Fastest);
+                            using var src = File.OpenRead(path);
+                            using var dst = mEntry.Open();
+                            src.CopyTo(dst);
+                        }
+                    });
+                }
+                else
+                {
+                    await FileIO.WriteTextAsync(file, content);
+                }
             }
         }
-        catch
+        catch (Exception ex)
         {
+            Vm.ShowError($"No se pudo exportar el chat: {ex.Message}");
         }
     }
 
@@ -2405,6 +2446,130 @@ public sealed partial class MainPage : Page
         }
         catch
         {
+        }
+    }
+
+    private async void OnPickDownloadFolderClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var picker = new FolderPicker { SuggestedStartLocation = PickerLocationId.Downloads };
+            picker.FileTypeFilter.Add("*");
+            InitializeWithWindow.Initialize(picker, App.WindowHandle);
+            var folder = await picker.PickSingleFolderAsync();
+            if (folder is not null && !string.IsNullOrEmpty(folder.Path))
+            {
+                await Vm.SetCustomDownloadFolderAsync(folder.Path);
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private async void OnClearMediaCacheClick(object sender, RoutedEventArgs e)
+    {
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "Vaciar caché multimedia",
+            Content = "Se eliminarán las fotos, vídeos, audios y documentos descargados en la caché local de esta cuenta. Tus mensajes se conservan intactos y podrás volver a descargar cualquier archivo cuando lo abras.",
+            PrimaryButtonText = "Vaciar caché",
+            CloseButtonText = "Cancelar",
+            DefaultButton = ContentDialogButton.Close
+        };
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+        {
+            await Vm.ClearMediaCacheAsync();
+        }
+    }
+
+    private async void OnShowShortcutsClick(object sender, RoutedEventArgs e)
+    {
+        var text =
+            "• Enter / Ctrl+Enter — Enviar mensaje (según ajuste)\n" +
+            "• Shift+Enter — Salto de línea en el compositor\n" +
+            "• Ctrl+F — Buscar mensajes en el chat actual\n" +
+            "• Ctrl+L — Bloquear ZapWin con PIN (si está configurado)\n" +
+            "• Ctrl+V — Pegar imagen, vídeo o archivo directamente\n" +
+            "• Esc — Cerrar visor, búsqueda, respuesta o panel lateral\n" +
+            "• @nombre — Mencionar a un participante en un grupo";
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "Atajos de teclado",
+            Content = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, LineHeight = 24 },
+            CloseButtonText = "Cerrar"
+        };
+        await dialog.ShowAsync();
+    }
+
+    private void OnInfoMediaTabChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
+    {
+        var tag = sender.SelectedItem?.Tag as string;
+        Vm.InfoMediaTabIndex = tag switch
+        {
+            "docs" => 1,
+            "links" => 2,
+            _ => 0
+        };
+    }
+
+    private async void OnSharedLinkClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.DataContext is SharedLinkItem link &&
+            Uri.TryCreate(link.Url, UriKind.Absolute, out var uri))
+        {
+            try
+            {
+                await Windows.System.Launcher.LaunchUriAsync(uri);
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    private void OnCommonGroupClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.DataContext is ChatItem group)
+        {
+            Vm.OpenChatById(group.Id);
+        }
+    }
+
+    private async void OnGroupMemberClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.DataContext is GroupMemberItem member)
+        {
+            await Vm.OpenMemberDirectChatAsync(member);
+        }
+    }
+
+    private void OnCopyGroupInviteLinkClick(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrWhiteSpace(Vm.SelectedGroupInviteLink)) return;
+        var pkg = new DataPackage();
+        pkg.SetText(Vm.SelectedGroupInviteLink);
+        Clipboard.SetContent(pkg);
+    }
+
+    private async void OnLeaveGroupClick(object sender, RoutedEventArgs e)
+    {
+        if (Vm.SelectedChat is not { IsGroup: true }) return;
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = $"¿Salir de «{Vm.SelectedChat.Name}»?",
+            Content = "Dejarás de recibir mensajes de este grupo y se eliminará de tu lista local.",
+            PrimaryButtonText = "Salir del grupo",
+            CloseButtonText = "Cancelar",
+            DefaultButton = ContentDialogButton.Close
+        };
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+        {
+            await Vm.LeaveSelectedGroupAsync();
         }
     }
 

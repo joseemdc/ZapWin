@@ -349,6 +349,43 @@ public sealed class CoreBridgeService : IDisposable
     public Task FetchGroupInfoAsync(string chatId) =>
         SendCommandAsync(new { type = "fetch_group_info", chat_id = chatId });
 
+    public Task FetchChatInfoAsync(string chatId) =>
+        SendCommandAsync(new { type = "fetch_chat_info", chat_id = chatId });
+
+    public Task GetGroupInviteLinkAsync(string chatId, bool reset = false) =>
+        SendCommandAsync(new { type = "get_group_invite_link", chat_id = chatId, reset });
+
+    public Task LeaveGroupAsync(string chatId) =>
+        SendCommandAsync(new { type = "leave_group", chat_id = chatId });
+
+    public Task UpdatePreferencesAsync(
+        string? downloadFolder,
+        bool autoDownload,
+        bool sendReadReceipts,
+        bool sendTyping,
+        bool keepChatsArchived) =>
+        SendCommandAsync(new
+        {
+            type = "update_preferences",
+            download_folder = string.IsNullOrWhiteSpace(downloadFolder) ? null : downloadFolder,
+            auto_download = autoDownload,
+            send_read_receipts = sendReadReceipts,
+            send_typing = sendTyping,
+            keep_chats_archived = keepChatsArchived
+        });
+
+    public Task GetStorageStatsAsync() =>
+        SendCommandAsync(new { type = "get_storage_stats" });
+
+    public Task ClearMediaCacheAsync() =>
+        SendCommandAsync(new { type = "clear_media_cache" });
+
+    public Task FetchAccountPrivacyAsync() =>
+        SendCommandAsync(new { type = "fetch_account_privacy" });
+
+    public Task SetAccountPrivacyAsync(string category, string value) =>
+        SendCommandAsync(new { type = "set_account_privacy", category, value });
+
     public Task GetMessageReceiptsAsync(string chatId, string messageId) =>
         SendCommandAsync(new { type = "get_message_receipts", chat_id = chatId, message_id = messageId });
 
@@ -402,6 +439,24 @@ public sealed class CoreBridgeService : IDisposable
                             ? mProp.GetString() ?? "Error desconocido"
                             : "Error desconocido";
                         CoreError?.Invoke(errMsg);
+                        continue;
+                    }
+
+                    if (line.Contains("\"type\":\"account_privacy\"", StringComparison.Ordinal))
+                    {
+                        using var doc = JsonDocument.Parse(line);
+                        var root = doc.RootElement;
+                        EventReceived?.Invoke(new CoreEventEnvelope
+                        {
+                            Type = "account_privacy",
+                            PrivacyLast = root.TryGetProperty("last", out var p1) ? p1.GetString() : null,
+                            PrivacyOnline = root.TryGetProperty("online", out var p2) ? p2.GetString() : null,
+                            PrivacyProfile = root.TryGetProperty("profile", out var p3) ? p3.GetString() : null,
+                            Status = root.TryGetProperty("status", out var p4) ? p4.GetString() : null,
+                            PrivacyGroupAdd = root.TryGetProperty("group_add", out var p5) ? p5.GetString() : null,
+                            PrivacyReadReceipts = root.TryGetProperty("read_receipts", out var p6) ? p6.GetString() : null,
+                            MeAbout = root.TryGetProperty("me_about", out var p7) ? p7.GetString() : null
+                        });
                         continue;
                     }
 

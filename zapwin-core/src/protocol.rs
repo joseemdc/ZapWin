@@ -272,6 +272,36 @@ pub enum IncomingCommand {
     FetchGroupInfo {
         chat_id: String,
     },
+    FetchChatInfo {
+        chat_id: String,
+    },
+    GetGroupInviteLink {
+        chat_id: String,
+        #[serde(default)]
+        reset: bool,
+    },
+    LeaveGroup {
+        chat_id: String,
+    },
+    UpdatePreferences {
+        #[serde(default)]
+        download_folder: Option<String>,
+        #[serde(default = "default_true")]
+        auto_download: bool,
+        #[serde(default = "default_true")]
+        send_read_receipts: bool,
+        #[serde(default = "default_true")]
+        send_typing: bool,
+        #[serde(default = "default_true")]
+        keep_chats_archived: bool,
+    },
+    GetStorageStats,
+    ClearMediaCache,
+    FetchAccountPrivacy,
+    SetAccountPrivacy {
+        category: String,
+        value: String,
+    },
     GetMessageReceipts {
         chat_id: String,
         message_id: String,
@@ -388,6 +418,33 @@ pub enum OutgoingEvent {
         chat_id: String,
         description: String,
         participants: Vec<GroupMemberDto>,
+    },
+    ChatInfo {
+        info: ChatInfoDto,
+    },
+    GroupInviteLink {
+        chat_id: String,
+        link: String,
+    },
+    GroupLeft {
+        chat_id: String,
+    },
+    StorageStats {
+        stats: StorageStatsDto,
+    },
+    MediaCacheCleared {
+        freed_bytes: u64,
+        stats: StorageStatsDto,
+    },
+    AccountPrivacy {
+        last: String,
+        online: String,
+        profile: String,
+        status: String,
+        group_add: String,
+        read_receipts: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        me_about: Option<String>,
     },
     MessageReceipts {
         chat_id: String,
@@ -618,4 +675,49 @@ pub struct StatusUpdateDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub background_argb: Option<u32>,
     pub is_viewed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct StorageStatsDto {
+    pub data_dir: String,
+    pub archive_db_path: String,
+    pub downloads_dir: String,
+    pub archive_bytes: u64,
+    pub session_bytes: u64,
+    pub image_count: u64,
+    pub image_bytes: u64,
+    pub video_count: u64,
+    pub video_bytes: u64,
+    pub sticker_count: u64,
+    pub sticker_bytes: u64,
+    pub audio_count: u64,
+    pub audio_bytes: u64,
+    pub document_count: u64,
+    pub document_bytes: u64,
+    pub other_count: u64,
+    pub other_bytes: u64,
+    pub total_media_bytes: u64,
+    pub total_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ChatInfoDto {
+    pub chat_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
+    pub is_business: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verified_name: Option<String>,
+    pub message_count: u64,
+    pub media_count: u64,
+    pub media_bytes: u64,
+    pub shared_media: Vec<MessageDto>,
+    pub shared_docs: Vec<MessageDto>,
+    pub shared_links: Vec<MessageDto>,
+    pub common_groups: Vec<ChatDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub creation_time: Option<i64>,
+    pub is_locked: bool,
+    pub is_announcement: bool,
+    pub is_me_admin: bool,
 }

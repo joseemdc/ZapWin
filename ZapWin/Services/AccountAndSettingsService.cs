@@ -67,6 +67,13 @@ public sealed class AppSettingsData
     [JsonPropertyName("window_width")] public int? WindowWidth { get; set; }
     [JsonPropertyName("window_height")] public int? WindowHeight { get; set; }
     [JsonPropertyName("chat_list_width")] public double? ChatListWidth { get; set; }
+    [JsonPropertyName("download_folder")] public string? DownloadFolder { get; set; }
+    [JsonPropertyName("enter_sends")] public bool EnterSends { get; set; } = true;
+    [JsonPropertyName("auto_download_media")] public bool AutoDownloadMedia { get; set; } = true;
+    [JsonPropertyName("keep_chats_archived")] public bool KeepChatsArchived { get; set; } = true;
+    [JsonPropertyName("send_read_receipts")] public bool SendReadReceipts { get; set; } = true;
+    [JsonPropertyName("send_typing_indicator")] public bool SendTypingIndicator { get; set; } = true;
+    [JsonPropertyName("show_notification_preview")] public bool ShowNotificationPreview { get; set; } = true;
 }
 
 public sealed class AccountAndSettingsService
@@ -77,6 +84,8 @@ public sealed class AccountAndSettingsService
     public AppSettingsData Data { get; private set; } = new();
 
     public bool HasPinConfigured => !string.IsNullOrEmpty(Data.PinSalt) && !string.IsNullOrEmpty(Data.PinHash);
+    public string RootDir => _rootDir;
+    public string CrashLogPath => Path.Combine(_rootDir, "crash.log");
 
     public AccountAndSettingsService()
     {

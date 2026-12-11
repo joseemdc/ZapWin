@@ -1328,6 +1328,63 @@ public sealed class MessageReceiptDto
     [JsonPropertyName("played_ts")] public long? PlayedTs { get; set; }
 }
 
+public sealed class StorageStatsDto
+{
+    [JsonPropertyName("data_dir")] public string DataDir { get; set; } = string.Empty;
+    [JsonPropertyName("archive_db_path")] public string ArchiveDbPath { get; set; } = string.Empty;
+    [JsonPropertyName("downloads_dir")] public string DownloadsDir { get; set; } = string.Empty;
+    [JsonPropertyName("archive_bytes")] public ulong ArchiveBytes { get; set; }
+    [JsonPropertyName("session_bytes")] public ulong SessionBytes { get; set; }
+    [JsonPropertyName("image_count")] public ulong ImageCount { get; set; }
+    [JsonPropertyName("image_bytes")] public ulong ImageBytes { get; set; }
+    [JsonPropertyName("video_count")] public ulong VideoCount { get; set; }
+    [JsonPropertyName("video_bytes")] public ulong VideoBytes { get; set; }
+    [JsonPropertyName("sticker_count")] public ulong StickerCount { get; set; }
+    [JsonPropertyName("sticker_bytes")] public ulong StickerBytes { get; set; }
+    [JsonPropertyName("audio_count")] public ulong AudioCount { get; set; }
+    [JsonPropertyName("audio_bytes")] public ulong AudioBytes { get; set; }
+    [JsonPropertyName("document_count")] public ulong DocumentCount { get; set; }
+    [JsonPropertyName("document_bytes")] public ulong DocumentBytes { get; set; }
+    [JsonPropertyName("other_count")] public ulong OtherCount { get; set; }
+    [JsonPropertyName("other_bytes")] public ulong OtherBytes { get; set; }
+    [JsonPropertyName("total_media_bytes")] public ulong TotalMediaBytes { get; set; }
+    [JsonPropertyName("total_bytes")] public ulong TotalBytes { get; set; }
+}
+
+public sealed class StorageCategoryItem : ObservableObject
+{
+    public required string Label { get; init; }
+    public required string Detail { get; init; }
+    public double RatioPercent { get; init; }
+    public required string IconGlyph { get; init; }
+}
+
+public sealed class ChatInfoDto
+{
+    [JsonPropertyName("chat_id")] public string ChatId { get; set; } = string.Empty;
+    [JsonPropertyName("about")] public string? About { get; set; }
+    [JsonPropertyName("is_business")] public bool IsBusiness { get; set; }
+    [JsonPropertyName("verified_name")] public string? VerifiedName { get; set; }
+    [JsonPropertyName("message_count")] public ulong MessageCount { get; set; }
+    [JsonPropertyName("media_count")] public ulong MediaCount { get; set; }
+    [JsonPropertyName("media_bytes")] public ulong MediaBytes { get; set; }
+    [JsonPropertyName("shared_media")] public List<MessageDto> SharedMedia { get; set; } = [];
+    [JsonPropertyName("shared_docs")] public List<MessageDto> SharedDocs { get; set; } = [];
+    [JsonPropertyName("shared_links")] public List<MessageDto> SharedLinks { get; set; } = [];
+    [JsonPropertyName("common_groups")] public List<ChatDto> CommonGroups { get; set; } = [];
+    [JsonPropertyName("creation_time")] public long? CreationTime { get; set; }
+    [JsonPropertyName("is_locked")] public bool IsLocked { get; set; }
+    [JsonPropertyName("is_announcement")] public bool IsAnnouncement { get; set; }
+    [JsonPropertyName("is_me_admin")] public bool IsMeAdmin { get; set; }
+}
+
+public sealed class SharedLinkItem : ObservableObject
+{
+    public required string Title { get; init; }
+    public required string Url { get; init; }
+    public required string Subtitle { get; init; }
+}
+
 public sealed class CoreEventEnvelope
 {
     [JsonPropertyName("type")] public string Type { get; set; } = string.Empty;
@@ -1367,4 +1424,14 @@ public sealed class CoreEventEnvelope
     [JsonPropertyName("statuses")] public List<StatusUpdateDto>? Statuses { get; set; }
     [JsonIgnore] public StatusUpdateDto? StatusItem { get; set; }
     [JsonPropertyName("progress")] public int Progress { get; set; }
+    [JsonPropertyName("stats")] public StorageStatsDto? Stats { get; set; }
+    [JsonPropertyName("freed_bytes")] public ulong FreedBytes { get; set; }
+    [JsonPropertyName("info")] public ChatInfoDto? ChatInfo { get; set; }
+    [JsonPropertyName("link")] public string? Link { get; set; }
+    [JsonPropertyName("last")] public string? PrivacyLast { get; set; }
+    [JsonPropertyName("profile")] public string? PrivacyProfile { get; set; }
+    [JsonPropertyName("group_add")] public string? PrivacyGroupAdd { get; set; }
+    [JsonPropertyName("read_receipts")] public string? PrivacyReadReceipts { get; set; }
+    [JsonPropertyName("me_about")] public string? MeAbout { get; set; }
+    [JsonIgnore] public string? PrivacyOnline { get; set; }
 }

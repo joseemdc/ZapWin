@@ -99,6 +99,11 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     public ObservableCollection<ChannelItem> Channels { get; } = [];
     public ObservableCollection<MessageItem> ChannelMessages { get; } = [];
     public ObservableCollection<MessageItem> SharedMediaItems { get; } = [];
+    public ObservableCollection<MessageItem> InfoMediaPhotos { get; } = [];
+    public ObservableCollection<MessageItem> InfoMediaDocs { get; } = [];
+    public ObservableCollection<SharedLinkItem> InfoMediaLinks { get; } = [];
+    public ObservableCollection<ChatItem> CommonGroups { get; } = [];
+    public ObservableCollection<StorageCategoryItem> StorageCategories { get; } = [];
     public ObservableCollection<StickerPackItem> StickerPack { get; } = [];
     public ObservableCollection<StickerPackItem> SyncedStickers { get; } = [];
     public ObservableCollection<EmojiEntry> EmojiEntries { get; } = [];
@@ -140,7 +145,14 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     [ObservableProperty]
     public partial ImageSource? MeAvatarImage { get; set; }
 
+    [ObservableProperty]
+    public partial string MeAbout { get; set; } = string.Empty;
+
+    public bool HasMeAbout => !string.IsNullOrWhiteSpace(MeAbout);
+    partial void OnMeAboutChanged(string value) => OnPropertyChanged(nameof(HasMeAbout));
+
     private string _meRawJid = string.Empty;
+    private bool _isSyncingAccountPrivacy;
 
     public double SavedChatListWidth
     {
@@ -318,6 +330,143 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
 
     [ObservableProperty]
     public partial string SelectedGroupDescription { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial string SelectedChatAbout { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial string SelectedChatBusinessBadge { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial string SelectedChatStatsText { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial string SelectedGroupMetaText { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial string SelectedGroupInviteLink { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial bool IsSelectedChatMeAdmin { get; set; }
+
+    [ObservableProperty]
+    public partial int InfoMediaTabIndex { get; set; }
+
+    public bool HasSelectedChatAbout => !string.IsNullOrWhiteSpace(SelectedChatAbout);
+    public bool HasSelectedChatBusinessBadge => !string.IsNullOrWhiteSpace(SelectedChatBusinessBadge);
+    public bool HasSelectedChatStats => !string.IsNullOrWhiteSpace(SelectedChatStatsText);
+    public bool HasSelectedGroupMeta => !string.IsNullOrWhiteSpace(SelectedGroupMetaText);
+    public bool HasSelectedGroupInviteLink => !string.IsNullOrWhiteSpace(SelectedGroupInviteLink);
+    public string SelectedGroupMembersHeader => SelectedGroupMembers.Count > 0
+        ? $"Participantes ({SelectedGroupMembers.Count})"
+        : "Participantes";
+    public bool ShowInfoMediaTab => InfoMediaTabIndex == 0;
+    public bool ShowInfoDocsTab => InfoMediaTabIndex == 1;
+    public bool ShowInfoLinksTab => InfoMediaTabIndex == 2;
+    public bool HasInfoMediaPhotos => InfoMediaPhotos.Count > 0;
+    public bool HasInfoMediaDocs => InfoMediaDocs.Count > 0;
+    public bool HasInfoMediaLinks => InfoMediaLinks.Count > 0;
+    public bool HasCommonGroups => CommonGroups.Count > 0;
+    public bool ShowCommonGroupsSection => SelectedChat is { IsGroup: false } && CommonGroups.Count > 0;
+
+    [ObservableProperty]
+    public partial string SettingsSearchQuery { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial bool EnterSends { get; set; } = true;
+
+    [ObservableProperty]
+    public partial bool AutoDownloadMedia { get; set; } = true;
+
+    [ObservableProperty]
+    public partial bool KeepChatsArchived { get; set; } = true;
+
+    [ObservableProperty]
+    public partial bool SendReadReceipts { get; set; } = true;
+
+    [ObservableProperty]
+    public partial bool SendTypingIndicator { get; set; } = true;
+
+    [ObservableProperty]
+    public partial bool ShowNotificationPreview { get; set; } = true;
+
+    [ObservableProperty]
+    public partial string DownloadFolderPath { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial bool HasCustomDownloadFolder { get; set; }
+
+    [ObservableProperty]
+    public partial string ArchiveDbPathDisplay { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial string CrashLogPathDisplay { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial string StorageTotalSummary { get; set; } = "Pulsa «Analizar» para calcular el espacio ocupado.";
+
+    [ObservableProperty]
+    public partial string StorageMediaSummary { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial bool IsMeasuringStorage { get; set; }
+
+    [ObservableProperty]
+    public partial bool IsClearingStorage { get; set; }
+
+    [ObservableProperty]
+    public partial bool CanClearMediaCache { get; set; }
+
+    [ObservableProperty]
+    public partial bool HasStorageCategories { get; set; }
+
+    [ObservableProperty]
+    public partial bool IsAccountPrivacyLoaded { get; set; }
+
+    [ObservableProperty]
+    public partial string AccountPrivacyNote { get; set; } = "Conéctate a WhatsApp para ver y modificar la privacidad de tu cuenta.";
+
+    [ObservableProperty]
+    public partial int PrivacyLastIndex { get; set; }
+
+    [ObservableProperty]
+    public partial int PrivacyOnlineIndex { get; set; }
+
+    [ObservableProperty]
+    public partial int PrivacyProfileIndex { get; set; }
+
+    [ObservableProperty]
+    public partial int PrivacyStatusIndex { get; set; }
+
+    [ObservableProperty]
+    public partial int PrivacyGroupAddIndex { get; set; }
+
+    [ObservableProperty]
+    public partial bool PrivacyReadReceiptsOn { get; set; } = true;
+
+    public bool CanEditAccountPrivacy => IsLiveConnected && IsAccountPrivacyLoaded;
+    public int BlockedContactsCount => _allChats.Count(c => c.IsBlocked);
+    public string BlockedContactsSummary => BlockedContactsCount switch
+    {
+        0 => "No tienes contactos bloqueados en este dispositivo.",
+        1 => "1 contacto bloqueado.",
+        _ => $"{BlockedContactsCount} contactos bloqueados."
+    };
+
+    private bool MatchesSettingsFilter(string keywords)
+    {
+        var q = SettingsSearchQuery?.Trim();
+        if (string.IsNullOrEmpty(q)) return true;
+        return keywords.Contains(q, StringComparison.OrdinalIgnoreCase);
+    }
+
+    public bool ShowSettingsConnectionCard => MatchesSettingsFilter("cuenta conexion motor whatsapp perfil nombre telefono bio cerrar sesion reconectar");
+    public bool ShowSettingsAppearanceCard => MatchesSettingsFilter("apariencia tema claro oscuro sistema fondo pantalla chat wallpaper");
+    public bool ShowSettingsChatsCard => MatchesSettingsFilter("chats enter envia descarga automatica archivos mantener archivados");
+    public bool ShowSettingsNotificationsCard => MatchesSettingsFilter("notificaciones windows sonido tono volumen bandeja iniciar sistema contenido vista previa");
+    public bool ShowSettingsPrivacyCard => MatchesSettingsFilter("privacidad pin bloqueo lectura confirmaciones tick escribiendo ultima vez linea foto info grupos bloqueados");
+    public bool ShowSettingsFilesCard => MatchesSettingsFilter("archivos almacenamiento espacio descargas carpeta cache multimedia imagenes videos stickers documentos base de datos registro log");
+    public bool ShowSettingsAboutCard => MatchesSettingsFilter("acerca zapwin zapfast atajos teclado version");
 
     [ObservableProperty]
     public partial bool HasPinConfigured { get; set; }
@@ -530,6 +679,13 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
             HasCustomSoundFile = false;
         }
         MinimizeToTrayOnClose = _settings.Data.MinimizeToTray;
+        EnterSends = _settings.Data.EnterSends;
+        AutoDownloadMedia = _settings.Data.AutoDownloadMedia;
+        KeepChatsArchived = _settings.Data.KeepChatsArchived;
+        SendReadReceipts = _settings.Data.SendReadReceipts;
+        SendTypingIndicator = _settings.Data.SendTypingIndicator;
+        ShowNotificationPreview = _settings.Data.ShowNotificationPreview;
+        RefreshFilePathDisplays();
         ShowWallpaperDoodles = _settings.Data.ShowWallpaperDoodles;
         CustomWallpaperPath = !string.IsNullOrWhiteSpace(_settings.Data.CustomWallpaperPath) && File.Exists(_settings.Data.CustomWallpaperPath)
             ? _settings.Data.CustomWallpaperPath
@@ -572,6 +728,10 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         {
             EnterDemoMode();
             ShowError("Motor Rust (zapwin-core.exe) no disponible; se ha iniciado en Modo Demo.");
+        }
+        else
+        {
+            await PushCorePreferencesAsync();
         }
     }
 
@@ -901,6 +1061,10 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
             StatusSummary = "No se encontró zapwin-core.exe";
             TitleBarSubtitle = "Error de motor";
             NotifyViewVisibility();
+        }
+        else
+        {
+            await PushCorePreferencesAsync();
         }
     }
 
@@ -1988,7 +2152,98 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         if (IsInfoPaneOpen)
         {
             RefreshSharedMedia();
-            LoadSelectedGroupInfoIfNeeded();
+            LoadSelectedChatInfoIfNeeded();
+        }
+    }
+
+    private void LoadSelectedChatInfoIfNeeded()
+    {
+        LoadSelectedGroupInfoIfNeeded();
+        SelectedChatAbout = string.Empty;
+        SelectedChatBusinessBadge = string.Empty;
+        SelectedChatStatsText = string.Empty;
+        SelectedGroupMetaText = string.Empty;
+        SelectedGroupInviteLink = string.Empty;
+        IsSelectedChatMeAdmin = false;
+        InfoMediaPhotos.Clear();
+        InfoMediaDocs.Clear();
+        InfoMediaLinks.Clear();
+        CommonGroups.Clear();
+        NotifyInfoPaneProperties();
+
+        var chat = SelectedChat;
+        if (chat is null || IsDemoMode) return;
+        _ = _core.FetchChatInfoAsync(chat.Id);
+    }
+
+    private void NotifyInfoPaneProperties()
+    {
+        OnPropertyChanged(nameof(HasSelectedChatAbout));
+        OnPropertyChanged(nameof(HasSelectedChatBusinessBadge));
+        OnPropertyChanged(nameof(HasSelectedChatStats));
+        OnPropertyChanged(nameof(HasSelectedGroupMeta));
+        OnPropertyChanged(nameof(HasSelectedGroupInviteLink));
+        OnPropertyChanged(nameof(SelectedGroupMembersHeader));
+        OnPropertyChanged(nameof(HasInfoMediaPhotos));
+        OnPropertyChanged(nameof(HasInfoMediaDocs));
+        OnPropertyChanged(nameof(HasInfoMediaLinks));
+        OnPropertyChanged(nameof(HasCommonGroups));
+        OnPropertyChanged(nameof(ShowCommonGroupsSection));
+        OnPropertyChanged(nameof(ShowInfoMediaTab));
+        OnPropertyChanged(nameof(ShowInfoDocsTab));
+        OnPropertyChanged(nameof(ShowInfoLinksTab));
+    }
+
+    partial void OnInfoMediaTabIndexChanged(int value)
+    {
+        OnPropertyChanged(nameof(ShowInfoMediaTab));
+        OnPropertyChanged(nameof(ShowInfoDocsTab));
+        OnPropertyChanged(nameof(ShowInfoLinksTab));
+    }
+
+    [RelayCommand]
+    public async Task FetchGroupInviteLinkAsync()
+    {
+        if (SelectedChat is not { IsGroup: true } || IsDemoMode) return;
+        await _core.GetGroupInviteLinkAsync(SelectedChat.Id, reset: false);
+    }
+
+    [RelayCommand]
+    public async Task ResetGroupInviteLinkAsync()
+    {
+        if (SelectedChat is not { IsGroup: true } || IsDemoMode) return;
+        await _core.GetGroupInviteLinkAsync(SelectedChat.Id, reset: true);
+    }
+
+    public async Task LeaveSelectedGroupAsync()
+    {
+        if (SelectedChat is not { IsGroup: true } || IsDemoMode) return;
+        await _core.LeaveGroupAsync(SelectedChat.Id);
+    }
+
+    public void OpenChatById(string chatId)
+    {
+        var match = _allChats.FirstOrDefault(c => string.Equals(c.Id, chatId, StringComparison.OrdinalIgnoreCase));
+        if (match is not null)
+        {
+            ActiveSection = NavSection.Chats;
+            SelectedChat = match;
+            NotifyViewVisibility();
+        }
+    }
+
+    public async Task OpenMemberDirectChatAsync(GroupMemberItem member)
+    {
+        if (string.IsNullOrWhiteSpace(member.Jid) || IsMeJidMatch(member.Jid)) return;
+        var existing = _allChats.FirstOrDefault(c => string.Equals(c.Id, member.Jid, StringComparison.OrdinalIgnoreCase));
+        if (existing is not null)
+        {
+            OpenChatById(existing.Id);
+            return;
+        }
+        if (!IsDemoMode)
+        {
+            await _core.StartDirectChatAsync(member.Jid);
         }
     }
 
@@ -2345,6 +2600,24 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         Channels.Clear();
         ChannelMessages.Clear();
         SharedMediaItems.Clear();
+        InfoMediaPhotos.Clear();
+        InfoMediaDocs.Clear();
+        InfoMediaLinks.Clear();
+        CommonGroups.Clear();
+        StorageCategories.Clear();
+        HasStorageCategories = false;
+        CanClearMediaCache = false;
+        StorageTotalSummary = "Pulsa «Analizar» para calcular el espacio ocupado.";
+        StorageMediaSummary = string.Empty;
+        MeAbout = string.Empty;
+        IsAccountPrivacyLoaded = false;
+        AccountPrivacyNote = "Conéctate a WhatsApp para ver y modificar la privacidad de tu cuenta.";
+        SelectedChatAbout = string.Empty;
+        SelectedChatBusinessBadge = string.Empty;
+        SelectedChatStatsText = string.Empty;
+        SelectedGroupMetaText = string.Empty;
+        SelectedGroupInviteLink = string.Empty;
+        IsSelectedChatMeAdmin = false;
         SyncedStickers.Clear();
         _rawSyncedStickers.Clear();
         StatusStories.Clear();
@@ -3153,6 +3426,248 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         }
     }
 
+    partial void OnSettingsSearchQueryChanged(string value)
+    {
+        OnPropertyChanged(nameof(ShowSettingsConnectionCard));
+        OnPropertyChanged(nameof(ShowSettingsAppearanceCard));
+        OnPropertyChanged(nameof(ShowSettingsChatsCard));
+        OnPropertyChanged(nameof(ShowSettingsNotificationsCard));
+        OnPropertyChanged(nameof(ShowSettingsPrivacyCard));
+        OnPropertyChanged(nameof(ShowSettingsFilesCard));
+        OnPropertyChanged(nameof(ShowSettingsAboutCard));
+    }
+
+    partial void OnEnterSendsChanged(bool value)
+    {
+        if (!_settingsLoaded) return;
+        _settings.Data.EnterSends = value;
+        _settings.Save();
+    }
+
+    partial void OnAutoDownloadMediaChanged(bool value)
+    {
+        if (!_settingsLoaded) return;
+        _settings.Data.AutoDownloadMedia = value;
+        _settings.Save();
+        _ = PushCorePreferencesAsync();
+    }
+
+    partial void OnKeepChatsArchivedChanged(bool value)
+    {
+        if (!_settingsLoaded) return;
+        _settings.Data.KeepChatsArchived = value;
+        _settings.Save();
+        _ = PushCorePreferencesAsync();
+    }
+
+    partial void OnSendReadReceiptsChanged(bool value)
+    {
+        if (!_settingsLoaded) return;
+        _settings.Data.SendReadReceipts = value;
+        _settings.Save();
+        _ = PushCorePreferencesAsync();
+    }
+
+    partial void OnSendTypingIndicatorChanged(bool value)
+    {
+        if (!_settingsLoaded) return;
+        _settings.Data.SendTypingIndicator = value;
+        _settings.Save();
+        _ = PushCorePreferencesAsync();
+    }
+
+    partial void OnShowNotificationPreviewChanged(bool value)
+    {
+        if (!_settingsLoaded) return;
+        _settings.Data.ShowNotificationPreview = value;
+        _settings.Save();
+    }
+
+    partial void OnPrivacyLastIndexChanged(int value)
+    {
+        if (_isSyncingAccountPrivacy || !CanEditAccountPrivacy) return;
+        _ = _core.SetAccountPrivacyAsync("last", IndexToStandardPrivacy(value));
+    }
+
+    partial void OnPrivacyOnlineIndexChanged(int value)
+    {
+        if (_isSyncingAccountPrivacy || !CanEditAccountPrivacy) return;
+        _ = _core.SetAccountPrivacyAsync("online", value == 1 ? "match_last_seen" : "all");
+    }
+
+    partial void OnPrivacyProfileIndexChanged(int value)
+    {
+        if (_isSyncingAccountPrivacy || !CanEditAccountPrivacy) return;
+        _ = _core.SetAccountPrivacyAsync("profile", IndexToStandardPrivacy(value));
+    }
+
+    partial void OnPrivacyStatusIndexChanged(int value)
+    {
+        if (_isSyncingAccountPrivacy || !CanEditAccountPrivacy) return;
+        _ = _core.SetAccountPrivacyAsync("status", IndexToStandardPrivacy(value));
+    }
+
+    partial void OnPrivacyGroupAddIndexChanged(int value)
+    {
+        if (_isSyncingAccountPrivacy || !CanEditAccountPrivacy) return;
+        _ = _core.SetAccountPrivacyAsync("groupadd", IndexToStandardPrivacy(value));
+    }
+
+    partial void OnPrivacyReadReceiptsOnChanged(bool value)
+    {
+        if (_isSyncingAccountPrivacy || !CanEditAccountPrivacy) return;
+        _ = _core.SetAccountPrivacyAsync("readreceipts", value ? "all" : "none");
+    }
+
+    private static int StandardPrivacyToIndex(string? val) =>
+        (val ?? string.Empty).Trim().ToLowerInvariant() switch
+        {
+            "all" => 0,
+            "contacts" or "contact_blacklist" => 1,
+            "none" => 2,
+            _ => 1
+        };
+
+    private static string IndexToStandardPrivacy(int index) => index switch
+    {
+        0 => "all",
+        1 => "contacts",
+        _ => "none"
+    };
+
+    private Task PushCorePreferencesAsync()
+    {
+        if (IsDemoMode || !_core.IsRunning) return Task.CompletedTask;
+        return _core.UpdatePreferencesAsync(
+            _settings.Data.DownloadFolder,
+            AutoDownloadMedia,
+            SendReadReceipts,
+            SendTypingIndicator,
+            KeepChatsArchived);
+    }
+
+    private void RefreshFilePathDisplays()
+    {
+        var accDir = _settings.GetActiveAccountDataDir();
+        ArchiveDbPathDisplay = Path.Combine(accDir, "archive.db");
+        CrashLogPathDisplay = _settings.CrashLogPath;
+        var custom = _settings.Data.DownloadFolder;
+        if (!string.IsNullOrWhiteSpace(custom))
+        {
+            DownloadFolderPath = custom;
+            HasCustomDownloadFolder = true;
+        }
+        else
+        {
+            DownloadFolderPath = Path.Combine(accDir, "media");
+            HasCustomDownloadFolder = false;
+        }
+    }
+
+    public async Task SetCustomDownloadFolderAsync(string? folderPath)
+    {
+        var clean = string.IsNullOrWhiteSpace(folderPath) ? null : folderPath.Trim();
+        _settings.Data.DownloadFolder = clean;
+        _settings.Save();
+        RefreshFilePathDisplays();
+        await PushCorePreferencesAsync();
+        await RefreshStorageStatsAsync();
+    }
+
+    [RelayCommand]
+    public Task ResetDownloadFolderAsync() => SetCustomDownloadFolderAsync(null);
+
+    [RelayCommand]
+    public async Task RefreshStorageStatsAsync()
+    {
+        RefreshFilePathDisplays();
+        if (IsDemoMode || !_core.IsRunning) return;
+        IsMeasuringStorage = true;
+        StorageTotalSummary = "Analizando almacenamiento local…";
+        await _core.GetStorageStatsAsync();
+    }
+
+    public async Task ClearMediaCacheAsync()
+    {
+        if (IsDemoMode || !_core.IsRunning || IsClearingStorage) return;
+        IsClearingStorage = true;
+        CanClearMediaCache = false;
+        await _core.ClearMediaCacheAsync();
+    }
+
+    [RelayCommand]
+    public void OpenArchiveFolder()
+    {
+        var dir = _settings.GetActiveAccountDataDir();
+        Directory.CreateDirectory(dir);
+        LaunchShellPath(dir);
+    }
+
+    [RelayCommand]
+    public void OpenDownloadsFolder()
+    {
+        var dir = string.IsNullOrWhiteSpace(DownloadFolderPath)
+            ? Path.Combine(_settings.GetActiveAccountDataDir(), "media")
+            : DownloadFolderPath;
+        Directory.CreateDirectory(dir);
+        LaunchShellPath(dir);
+    }
+
+    [RelayCommand]
+    public void OpenCrashLog()
+    {
+        var path = _settings.CrashLogPath;
+        if (File.Exists(path))
+        {
+            LaunchShellPath(path);
+        }
+        else
+        {
+            Directory.CreateDirectory(_settings.RootDir);
+            LaunchShellPath(_settings.RootDir);
+        }
+    }
+
+    private static void LaunchShellPath(string path)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo { FileName = path, UseShellExecute = true });
+        }
+        catch
+        {
+        }
+    }
+
+    public static string FormatBytesDetailed(ulong bytes)
+    {
+        if (bytes == 0) return "0 B";
+        if (bytes < 1024) return $"{bytes} B";
+        if (bytes < 1024UL * 1024UL) return $"{bytes / 1024.0:0.#} KB";
+        if (bytes < 1024UL * 1024UL * 1024UL) return $"{bytes / (1024.0 * 1024.0):0.#} MB";
+        return $"{bytes / (1024.0 * 1024.0 * 1024.0):0.##} GB";
+    }
+
+    partial void OnActiveSectionChanged(NavSection value)
+    {
+        if (value == NavSection.Settings)
+        {
+            RefreshFilePathDisplays();
+            OnPropertyChanged(nameof(BlockedContactsCount));
+            OnPropertyChanged(nameof(BlockedContactsSummary));
+            OnPropertyChanged(nameof(CanEditAccountPrivacy));
+            if (!IsDemoMode && _core.IsRunning)
+            {
+                _ = RefreshStorageStatsAsync();
+                if (IsLiveConnected && !IsAccountPrivacyLoaded)
+                {
+                    AccountPrivacyNote = "Cargando privacidad de tu cuenta…";
+                    _ = _core.FetchAccountPrivacyAsync();
+                }
+            }
+        }
+    }
+
     partial void OnLaunchOnStartupChanged(bool value)
     {
         if (_isSyncingStartup || !_settingsLoaded) return;
@@ -3480,6 +3995,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(CanRecordVoice));
         OnPropertyChanged(nameof(CanStartVoiceCall));
         OnPropertyChanged(nameof(IsLiveConnected));
+        OnPropertyChanged(nameof(CanEditAccountPrivacy));
         OnPropertyChanged(nameof(SelectedChatSubtitle));
         NotifyViewVisibility();
     }
@@ -3717,9 +4233,13 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
             {
                 _ = _core.SubscribePresenceAsync(value.Id);
             }
-            if (IsInfoPaneOpen && value.IsGroup)
+            if (IsInfoPaneOpen)
             {
-                _ = _core.FetchGroupInfoAsync(value.Id);
+                _ = _core.FetchChatInfoAsync(value.Id);
+                if (value.IsGroup)
+                {
+                    _ = _core.FetchGroupInfoAsync(value.Id);
+                }
             }
             if (string.IsNullOrEmpty(value.AvatarPath))
             {
@@ -4223,27 +4743,28 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                                     ? ev.Message.MediaPath
                                     : ev.PreviewPath;
 
-                                var notifBody = ev.Message.IsViewOnce
-                                    ? $"① {ev.Message.Text}"
-                                    : ev.Message.Text;
+                                var notifBody = ShowNotificationPreview
+                                    ? (ev.Message.IsViewOnce ? $"① {ev.Message.Text}" : ev.Message.Text)
+                                    : "Nuevo mensaje";
                                 var payload = new IncomingNotificationPayload(
                                     ChatId: ev.Message.ChatId,
                                     MessageId: ev.Message.Id,
                                     Title: chatName,
                                     Body: notifBody,
                                     IsGroup: isGroupChat,
-                                    GroupSenderName: isGroupChat ? ev.Message.SenderName : null,
-                                    Kind: ev.Message.Kind,
+                                    GroupSenderName: ShowNotificationPreview && isGroupChat ? ev.Message.SenderName : null,
+                                    Kind: ShowNotificationPreview ? ev.Message.Kind : "text",
                                     AvatarPath: avatarPath,
-                                    PreviewImagePath: previewPath,
-                                    DurationSecs: ev.Message.MediaDurationSecs,
+                                    PreviewImagePath: ShowNotificationPreview ? previewPath : null,
+                                    DurationSecs: ShowNotificationPreview ? ev.Message.MediaDurationSecs : null,
                                     SilentUpdate: false);
 
                                 _notifications.ShowIncomingMessage(payload);
 
                                 // Track media messages that auto-download shortly after arrival so we can
                                 // silently upgrade the live toast in-place with the crisp photo or sticker!
-                                if (ev.Message.Kind is "image" or "sticker" or "gif" &&
+                                if (ShowNotificationPreview &&
+                                    ev.Message.Kind is "image" or "sticker" or "gif" &&
                                     string.IsNullOrWhiteSpace(ev.Message.MediaPath))
                                 {
                                     PrunePendingNotificationToasts();
@@ -4485,7 +5006,52 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                         }
                         OnPropertyChanged(nameof(HasGroupMembers));
                         OnPropertyChanged(nameof(HasGroupDescription));
+                        OnPropertyChanged(nameof(SelectedGroupMembersHeader));
                     }
+                    break;
+
+                case "chat_info":
+                    if (SelectedChat is not null && ev.ChatInfo is not null && ev.ChatInfo.ChatId == SelectedChat.Id)
+                    {
+                        ApplyChatInfo(ev.ChatInfo, SelectedChat.IsGroup);
+                    }
+                    break;
+
+                case "group_invite_link":
+                    if (SelectedChat is not null && ev.ChatId == SelectedChat.Id && !string.IsNullOrWhiteSpace(ev.Link))
+                    {
+                        SelectedGroupInviteLink = ev.Link.StartsWith("http", StringComparison.OrdinalIgnoreCase)
+                            ? ev.Link
+                            : $"https://chat.whatsapp.com/{ev.Link}";
+                        OnPropertyChanged(nameof(HasSelectedGroupInviteLink));
+                    }
+                    break;
+
+                case "group_left":
+                    if (SelectedChat is not null && ev.ChatId == SelectedChat.Id)
+                    {
+                        IsInfoPaneOpen = false;
+                        SelectedChat = null;
+                    }
+                    break;
+
+                case "storage_stats":
+                    if (ev.Stats is not null)
+                    {
+                        ApplyStorageStats(ev.Stats);
+                    }
+                    break;
+
+                case "media_cache_cleared":
+                    IsClearingStorage = false;
+                    if (ev.Stats is not null)
+                    {
+                        ApplyStorageStats(ev.Stats);
+                    }
+                    break;
+
+                case "account_privacy":
+                    ApplyAccountPrivacy(ev);
                     break;
 
                 case "message_receipts":
@@ -4648,6 +5214,8 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
             if (ActiveSection == NavSection.Link) ActiveSection = NavSection.Chats;
             _ = _core.ListCallsAsync();
             _ = _core.ListStarredAsync();
+            _ = PushCorePreferencesAsync();
+            _ = _core.FetchAccountPrivacyAsync();
         }
         else if (ConnectionState == ConnectionPhase.Failed)
         {
@@ -5242,6 +5810,206 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                 }, ct);
             }
         }
+    }
+
+    private void ApplyChatInfo(ChatInfoDto info, bool isGroup)
+    {
+        if (!string.IsNullOrWhiteSpace(info.About))
+        {
+            SelectedChatAbout = info.About;
+        }
+        if (info.IsBusiness)
+        {
+            SelectedChatBusinessBadge = !string.IsNullOrWhiteSpace(info.VerifiedName)
+                ? $"Cuenta de empresa verificada · {info.VerifiedName}"
+                : "Cuenta de empresa";
+        }
+
+        SelectedChatStatsText = info.MediaCount > 0
+            ? $"{info.MessageCount:N0} mensajes guardados · {info.MediaCount:N0} archivos ({FormatBytesDetailed(info.MediaBytes)})"
+            : $"{info.MessageCount:N0} mensajes guardados";
+
+        if (isGroup)
+        {
+            IsSelectedChatMeAdmin = info.IsMeAdmin;
+            var metaParts = new List<string>();
+            if (info.CreationTime is > 0)
+            {
+                var created = DateTimeOffset.FromUnixTimeSeconds(info.CreationTime.Value).ToLocalTime();
+                metaParts.Add($"Creado el {created:dd/MM/yyyy}");
+            }
+            if (info.IsAnnouncement) metaParts.Add("Solo admins envían mensajes");
+            if (info.IsLocked) metaParts.Add("Solo admins editan info");
+            if (metaParts.Count > 0)
+            {
+                SelectedGroupMetaText = string.Join(" · ", metaParts);
+            }
+        }
+
+        InfoMediaPhotos.Clear();
+        foreach (var dto in info.SharedMedia)
+        {
+            InfoMediaPhotos.Add(MapMessage(dto, isGroup));
+        }
+
+        InfoMediaDocs.Clear();
+        foreach (var dto in info.SharedDocs)
+        {
+            InfoMediaDocs.Add(MapMessage(dto, isGroup));
+        }
+
+        InfoMediaLinks.Clear();
+        foreach (var dto in info.SharedLinks)
+        {
+            var url = !string.IsNullOrWhiteSpace(dto.LinkUrl) ? dto.LinkUrl : ExtractFirstUrl(dto.Text);
+            if (string.IsNullOrWhiteSpace(url)) continue;
+            var dt = dto.Timestamp > 0
+                ? DateTimeOffset.FromUnixTimeSeconds(dto.Timestamp).ToLocalTime().ToString("dd/MM/yy HH:mm")
+                : string.Empty;
+            InfoMediaLinks.Add(new SharedLinkItem
+            {
+                Title = !string.IsNullOrWhiteSpace(dto.LinkTitle) ? dto.LinkTitle : url,
+                Url = url,
+                Subtitle = string.IsNullOrEmpty(dt) ? dto.SenderName : $"{dto.SenderName} · {dt}"
+            });
+        }
+
+        CommonGroups.Clear();
+        foreach (var g in info.CommonGroups)
+        {
+            CommonGroups.Add(MapChat(g));
+        }
+
+        NotifyInfoPaneProperties();
+    }
+
+    private static string? ExtractFirstUrl(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        foreach (var token in text.Split([' ', '\r', '\n', '\t'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            var clean = token.Trim('(', ')', '[', ']', '<', '>', ',', '.', ';', '"', '\'');
+            if (clean.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+                clean.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+            {
+                return clean;
+            }
+            if (clean.StartsWith("www.", StringComparison.OrdinalIgnoreCase) && clean.Length > 6)
+            {
+                return "https://" + clean;
+            }
+        }
+        return null;
+    }
+
+    private void ApplyStorageStats(StorageStatsDto stats)
+    {
+        IsMeasuringStorage = false;
+        IsClearingStorage = false;
+        if (!string.IsNullOrWhiteSpace(stats.ArchiveDbPath)) ArchiveDbPathDisplay = stats.ArchiveDbPath;
+        if (!string.IsNullOrWhiteSpace(stats.DownloadsDir)) DownloadFolderPath = stats.DownloadsDir;
+
+        StorageTotalSummary = $"Espacio total ocupado: {FormatBytesDetailed(stats.TotalBytes)}";
+        StorageMediaSummary = $"Caché multimedia: {FormatBytesDetailed(stats.TotalMediaBytes)} · Archivo y sesión: {FormatBytesDetailed(stats.ArchiveBytes + stats.SessionBytes)}";
+        CanClearMediaCache = stats.TotalMediaBytes > 0 && !IsClearingStorage;
+
+        double denom = Math.Max(1.0, stats.TotalBytes);
+        StorageCategories.Clear();
+        StorageCategories.Add(new StorageCategoryItem
+        {
+            Label = "Imágenes",
+            Detail = $"{stats.ImageCount:N0} archivos · {FormatBytesDetailed(stats.ImageBytes)}",
+            RatioPercent = Math.Round(stats.ImageBytes * 100.0 / denom, 1),
+            IconGlyph = "\uEB9F"
+        });
+        StorageCategories.Add(new StorageCategoryItem
+        {
+            Label = "Vídeos y GIFs",
+            Detail = $"{stats.VideoCount:N0} archivos · {FormatBytesDetailed(stats.VideoBytes)}",
+            RatioPercent = Math.Round(stats.VideoBytes * 100.0 / denom, 1),
+            IconGlyph = "\uE714"
+        });
+        StorageCategories.Add(new StorageCategoryItem
+        {
+            Label = "Stickers",
+            Detail = $"{stats.StickerCount:N0} archivos · {FormatBytesDetailed(stats.StickerBytes)}",
+            RatioPercent = Math.Round(stats.StickerBytes * 100.0 / denom, 1),
+            IconGlyph = "\uF4AA"
+        });
+        StorageCategories.Add(new StorageCategoryItem
+        {
+            Label = "Audios y notas de voz",
+            Detail = $"{stats.AudioCount:N0} archivos · {FormatBytesDetailed(stats.AudioBytes)}",
+            RatioPercent = Math.Round(stats.AudioBytes * 100.0 / denom, 1),
+            IconGlyph = "\uE720"
+        });
+        StorageCategories.Add(new StorageCategoryItem
+        {
+            Label = "Documentos",
+            Detail = $"{stats.DocumentCount:N0} archivos · {FormatBytesDetailed(stats.DocumentBytes)}",
+            RatioPercent = Math.Round(stats.DocumentBytes * 100.0 / denom, 1),
+            IconGlyph = "\uE8A5"
+        });
+        if (stats.OtherCount > 0 || stats.OtherBytes > 0)
+        {
+            StorageCategories.Add(new StorageCategoryItem
+            {
+                Label = "Otros y avatares",
+                Detail = $"{stats.OtherCount:N0} archivos · {FormatBytesDetailed(stats.OtherBytes)}",
+                RatioPercent = Math.Round(stats.OtherBytes * 100.0 / denom, 1),
+                IconGlyph = "\uE8B7"
+            });
+        }
+        var dbBytes = stats.ArchiveBytes + stats.SessionBytes;
+        StorageCategories.Add(new StorageCategoryItem
+        {
+            Label = "Base de datos de mensajes y sesión",
+            Detail = FormatBytesDetailed(dbBytes),
+            RatioPercent = Math.Round(dbBytes * 100.0 / denom, 1),
+            IconGlyph = "\uE74E"
+        });
+        HasStorageCategories = StorageCategories.Count > 0;
+    }
+
+    private void ApplyAccountPrivacy(CoreEventEnvelope ev)
+    {
+        _isSyncingAccountPrivacy = true;
+        try
+        {
+            PrivacyLastIndex = StandardPrivacyToIndex(ev.PrivacyLast);
+            PrivacyOnlineIndex = string.Equals(ev.PrivacyOnline, "match_last_seen", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+            PrivacyProfileIndex = StandardPrivacyToIndex(ev.PrivacyProfile);
+            PrivacyStatusIndex = StandardPrivacyToIndex(ev.Status);
+            PrivacyGroupAddIndex = StandardPrivacyToIndex(ev.PrivacyGroupAdd);
+            PrivacyReadReceiptsOn = !string.Equals(ev.PrivacyReadReceipts, "none", StringComparison.OrdinalIgnoreCase);
+            if (!string.IsNullOrWhiteSpace(ev.MeAbout))
+            {
+                MeAbout = ev.MeAbout;
+            }
+            IsAccountPrivacyLoaded = true;
+            AccountPrivacyNote = "Sincronizado en tiempo real con tu cuenta de WhatsApp.";
+            OnPropertyChanged(nameof(CanEditAccountPrivacy));
+        }
+        finally
+        {
+            _isSyncingAccountPrivacy = false;
+        }
+    }
+
+    public List<(string FilePath, string EntryName)> GetExportableMediaPaths()
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var list = new List<(string, string)>();
+        foreach (var msg in Messages)
+        {
+            if (string.IsNullOrWhiteSpace(msg.MediaPath) || !File.Exists(msg.MediaPath)) continue;
+            if (!seen.Add(msg.MediaPath)) continue;
+            var fileName = !string.IsNullOrWhiteSpace(msg.MediaFilename)
+                ? msg.MediaFilename
+                : Path.GetFileName(msg.MediaPath);
+            list.Add((msg.MediaPath, fileName));
+        }
+        return list;
     }
 
     private void RunOnUi(Action action)
