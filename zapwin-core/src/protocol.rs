@@ -242,6 +242,12 @@ pub enum IncomingCommand {
     MarkUnread {
         chat_id: String,
     },
+    SetActiveChat {
+        #[serde(default)]
+        chat_id: Option<String>,
+        #[serde(default)]
+        foreground: bool,
+    },
     SetPinned {
         chat_id: String,
         pinned: bool,

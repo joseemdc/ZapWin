@@ -360,6 +360,15 @@ public sealed partial class MainPage : Page
         OnScrollToBottomRequested(animate: true);
     }
 
+    private void OnChatsContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
+    {
+        if (args.InRecycleQueue || args.Item is not ChatItem chat) return;
+        if (string.IsNullOrEmpty(chat.AvatarPath))
+        {
+            Vm.RequestChatAvatarIfNeeded(chat.Id);
+        }
+    }
+
     private void OnMessagesContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
     {
         if (args.InRecycleQueue || args.Item is not MessageItem msg || !msg.AnimateEntrance)

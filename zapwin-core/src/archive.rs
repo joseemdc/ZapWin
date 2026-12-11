@@ -51,6 +51,26 @@ impl StoredPoll {
     }
 }
 
+fn clamp_read_through_ts(ts: i64) -> i64 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let normalized = if ts > 10_000_000_000 { ts / 1000 } else { ts };
+    if now > 0 {
+        normalized.min(now + 60).max(0)
+    } else {
+        normalized.max(0)
+    }
+}
+
+fn current_unix_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
 pub struct Archive {
     conn: Connection,
 }
@@ -268,6 +288,21 @@ impl Archive {
         }
 
         let _ = archive.merge_all_lid_chats();
+
+        // Repair any read_through poisoned by future-dated messages (e.g. phone clock skew)
+        let max_sane_ts = clamp_read_through_ts(i64::MAX);
+        if max_sane_ts > 0 {
+            let _ = archive.conn.execute(
+                "UPDATE chats
+                 SET read_through = COALESCE(
+                     (SELECT MAX(timestamp) FROM messages WHERE chat_id = chats.id AND timestamp <= ?1),
+                     0
+                 )
+                 WHERE read_through > ?1",
+                params![max_sane_ts],
+            );
+        }
+
         Ok(archive)
     }
 
@@ -1302,28 +1337,36 @@ impl Archive {
         )?;
 
         if msg.from_me {
+            let clamped_rt = clamp_read_through_ts(msg.timestamp);
             self.conn.execute(
                 "UPDATE chats
                  SET last_message = CASE WHEN ?2 >= last_timestamp THEN ?3 ELSE last_message END,
                      last_from_me = CASE WHEN ?2 >= last_timestamp THEN 1 ELSE last_from_me END,
                      last_status = CASE WHEN ?2 >= last_timestamp THEN ?4 ELSE last_status END,
                      last_timestamp = MAX(last_timestamp, ?2),
-                     read_through = MAX(read_through, ?2),
+                     read_through = MAX(read_through, ?5),
                      unread_count = CASE WHEN ?2 >= last_timestamp THEN 0 ELSE unread_count END
                  WHERE id = ?1",
-                params![canon_chat_id, msg.timestamp, msg.text, msg.status],
+                params![canon_chat_id, msg.timestamp, msg.text, msg.status, clamped_rt],
             )?;
         } else {
-            let should_inc = if increment_unread && !existed { 1i32 } else { 0i32 };
+            let now_ts = current_unix_secs();
+            let is_fresh_live = now_ts > 0 && now_ts.saturating_sub(msg.timestamp) <= 300;
+            let force_inc = if increment_unread && !existed && is_fresh_live { 1i32 } else { 0i32 };
+            let cond_inc = if increment_unread && !existed && !is_fresh_live { 1i32 } else { 0i32 };
             self.conn.execute(
                 "UPDATE chats
                  SET last_message = CASE WHEN ?2 >= last_timestamp THEN ?3 ELSE last_message END,
                      last_from_me = CASE WHEN ?2 >= last_timestamp THEN 0 ELSE last_from_me END,
                      last_status = CASE WHEN ?2 >= last_timestamp THEN ?5 ELSE last_status END,
                      last_timestamp = MAX(last_timestamp, ?2),
-                     unread_count = CASE WHEN ?4 = 1 AND ?2 > read_through THEN unread_count + 1 ELSE unread_count END
+                     unread_count = CASE
+                         WHEN ?4 = 1 THEN unread_count + 1
+                         WHEN ?6 = 1 AND ?2 > read_through THEN unread_count + 1
+                         ELSE unread_count
+                     END
                  WHERE id = ?1",
-                params![canon_chat_id, msg.timestamp, msg.text, should_inc, msg.status],
+                params![canon_chat_id, msg.timestamp, msg.text, force_inc, msg.status, cond_inc],
             )?;
         }
         Ok(())
@@ -2077,16 +2120,23 @@ impl Archive {
 
     pub fn mark_read(&self, chat_id: &str) -> Result<Option<ChatDto>> {
         let resolved = self.resolve_existing_chat_id(chat_id);
+        let max_sane = clamp_read_through_ts(i64::MAX);
         for cid in self.related_chat_ids(&resolved) {
             let _ = self.conn.execute(
                 "UPDATE chats
                  SET unread_count = 0,
-                     read_through = MAX(
-                         read_through,
-                         MAX(last_timestamp, COALESCE((SELECT MAX(timestamp) FROM messages WHERE chat_id = ?1), 0))
+                     read_through = MIN(
+                         ?2,
+                         MAX(
+                             read_through,
+                             MAX(
+                                 MIN(last_timestamp, ?2),
+                                 COALESCE((SELECT MAX(timestamp) FROM messages WHERE chat_id = ?1 AND timestamp <= ?2), 0)
+                             )
+                         )
                      )
                  WHERE id = ?1",
-                params![cid],
+                params![cid, max_sane],
             );
         }
         self.get_chat(&resolved)
@@ -2094,6 +2144,7 @@ impl Archive {
 
     pub fn mark_read_through(&self, chat_id: &str, through_ts: i64) -> Result<Option<ChatDto>> {
         let resolved = self.resolve_existing_chat_id(chat_id);
+        let safe_ts = clamp_read_through_ts(through_ts);
         for cid in self.related_chat_ids(&resolved) {
             let _ = self.conn.execute(
                 "UPDATE chats
@@ -2105,7 +2156,7 @@ impl Archive {
                             AND timestamp > MAX(chats.read_through, ?2))
                      )
                  WHERE id = ?1",
-                params![cid, through_ts],
+                params![cid, safe_ts],
             );
         }
         self.get_chat(&resolved)
@@ -2137,13 +2188,14 @@ impl Archive {
                 |row| row.get(0),
             )
             .unwrap_or(0);
+        let safe_ts = clamp_read_through_ts(msg_ts);
         for alias_cid in self.related_chat_ids(&resolved) {
             let _ = self.conn.execute(
                 "UPDATE chats
                  SET read_through = MAX(read_through, ?2),
                      unread_count = MIN(unread_count, ?3)
                  WHERE id = ?1",
-                params![alias_cid, msg_ts, remaining.max(0)],
+                params![alias_cid, safe_ts, remaining.max(0)],
             );
         }
         self.get_chat(&resolved)

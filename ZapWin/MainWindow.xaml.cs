@@ -88,8 +88,18 @@ public sealed partial class MainWindow : Window
         }
 
         AppWindow.Closing += OnAppWindowClosing;
+        Activated += OnWindowActivated;
         Closed += OnWindowClosed;
         RootFrame.Navigate(typeof(MainPage), this);
+    }
+
+    private void OnWindowActivated(object sender, WindowActivatedEventArgs args)
+    {
+        if (RootFrame.Content is MainPage page)
+        {
+            bool isForeground = args.WindowActivationState != WindowActivationState.Deactivated;
+            page.Vm.OnWindowFocusChanged(isForeground);
+        }
     }
 
     private void SaveWindowBounds()

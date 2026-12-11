@@ -167,6 +167,7 @@ enum InternalEvent {
     AvatarFetched {
         chat_id: String,
         path: Option<String>,
+        retryable: bool,
     },
     PairCodeResult(Result<String, String>),
     CallStarted {
@@ -1529,6 +1530,7 @@ struct Worker {
     pending_offer: Option<IncomingCall>,
     active_call: Option<ActiveCall>,
     open_chat_id: Option<String>,
+    active_foreground_chat_id: Option<String>,
     avatar_fetch_requested: std::collections::HashSet<String>,
     media_dl_in_flight: std::collections::HashSet<(String, String)>,
     pending_read_self: std::collections::HashSet<(String, String)>,
@@ -1565,6 +1567,7 @@ impl Worker {
             pending_offer: None,
             active_call: None,
             open_chat_id: None,
+            active_foreground_chat_id: None,
             avatar_fetch_requested: std::collections::HashSet::new(),
             media_dl_in_flight: std::collections::HashSet::new(),
             pending_read_self: std::collections::HashSet::new(),
@@ -1574,7 +1577,7 @@ impl Worker {
             send_typing: true,
             keep_chats_archived: true,
             media_dl_sem: Arc::new(tokio::sync::Semaphore::new(4)),
-            avatar_sem: Arc::new(tokio::sync::Semaphore::new(4)),
+            avatar_sem: Arc::new(tokio::sync::Semaphore::new(3)),
         })
     }
 
@@ -1832,6 +1835,7 @@ impl Worker {
         self.me_lid = None;
         self.me_name = None;
         self.open_chat_id = None;
+        self.active_foreground_chat_id = None;
         self.avatar_fetch_requested.clear();
         self.media_dl_in_flight.clear();
         self.pending_read_self.clear();
@@ -2132,13 +2136,16 @@ impl Worker {
             return;
         }
 
-        if !self.avatar_fetch_requested.insert(chat_id.clone()) {
+        if !self.is_connected {
             return;
         }
-
         let Some(client) = self.client.clone() else {
             return;
         };
+
+        if !self.avatar_fetch_requested.insert(chat_id.clone()) {
+            return;
+        }
         let avatar_dir = self.data_dir.join("avatars");
         let target_path = avatar_dir.join(format!("{}.jpg", short_hash(&chat_id)));
 
@@ -2157,6 +2164,7 @@ impl Worker {
             lookup_candidates.push(j);
         }
         if lookup_candidates.is_empty() {
+            self.avatar_fetch_requested.remove(&chat_id);
             return;
         }
         let internal_tx = self.internal_tx.clone();
@@ -2165,28 +2173,60 @@ impl Worker {
         tokio::spawn(async move {
             let _permit = sem.acquire_owned().await.ok();
             let mut url = None;
+            let mut had_transient_err = false;
             for jid in lookup_candidates {
-                let target = if jid.is_group() {
-                    whatsapp_rust::ProfilePictureTarget::Group(&jid)
-                } else {
-                    whatsapp_rust::ProfilePictureTarget::Contact(&jid)
-                };
-                let request = whatsapp_rust::ProfilePictureRequest::new(
-                    target,
-                    whatsapp_rust::ProfilePictureType::Preview,
-                );
-                if let Ok(lookup) = client.pictures().lookup(request).await {
-                    if let Some(found) = lookup.into_found() {
-                        url = Some(found.url);
-                        break;
+                if jid.is_group() {
+                    let routes = [
+                        (whatsapp_rust::ProfilePictureTarget::Group(&jid), whatsapp_rust::ProfilePictureType::Preview),
+                        (whatsapp_rust::ProfilePictureTarget::Community(&jid), whatsapp_rust::ProfilePictureType::Preview),
+                        (whatsapp_rust::ProfilePictureTarget::Group(&jid), whatsapp_rust::ProfilePictureType::Full),
+                    ];
+                    for (target, pic_type) in routes {
+                        let req = whatsapp_rust::ProfilePictureRequest::new(target, pic_type);
+                        match client.pictures().lookup(req).await {
+                            Ok(lookup) => {
+                                if let Some(found) = lookup.into_found() {
+                                    url = Some(found.url);
+                                    break;
+                                }
+                            }
+                            Err(_) => {
+                                had_transient_err = true;
+                            }
+                        }
                     }
+                } else {
+                    for pic_type in [
+                        whatsapp_rust::ProfilePictureType::Preview,
+                        whatsapp_rust::ProfilePictureType::Full,
+                    ] {
+                        let req = whatsapp_rust::ProfilePictureRequest::new(
+                            whatsapp_rust::ProfilePictureTarget::Contact(&jid),
+                            pic_type,
+                        );
+                        match client.pictures().lookup(req).await {
+                            Ok(lookup) => {
+                                if let Some(found) = lookup.into_found() {
+                                    url = Some(found.url);
+                                    break;
+                                }
+                            }
+                            Err(_) => {
+                                had_transient_err = true;
+                            }
+                        }
+                    }
+                }
+                if url.is_some() {
+                    break;
                 }
             }
 
+            let mut download_failed = false;
             let saved = if let Some(url) = url {
                 let path_clone = target_path.clone();
                 let dir_clone = avatar_dir.clone();
-                tokio::task::spawn_blocking(move || -> Option<String> {
+                let res = tokio::task::spawn_blocking(move || -> Option<String> {
                     let _ = std::fs::create_dir_all(&dir_clone);
                     let mut resp = ureq::get(&url).call().ok()?;
                     let bytes = resp.body_mut().read_to_vec().ok()?;
@@ -2198,7 +2238,11 @@ impl Worker {
                 })
                 .await
                 .ok()
-                .flatten()
+                .flatten();
+                if res.is_none() {
+                    download_failed = true;
+                }
+                res
             } else {
                 None
             };
@@ -2206,6 +2250,7 @@ impl Worker {
             let _ = internal_tx.send(InternalEvent::AvatarFetched {
                 chat_id,
                 path: saved,
+                retryable: had_transient_err || download_failed,
             });
         });
     }
@@ -4317,6 +4362,9 @@ impl Worker {
             }
             IncomingCommand::MarkUnread { chat_id } => {
                 let resolved = self.archive.resolve_existing_chat_id(&chat_id);
+                if self.active_foreground_chat_id.as_deref() == Some(resolved.as_str()) {
+                    self.active_foreground_chat_id = None;
+                }
                 if let Ok(Some(chat)) = self.archive.mark_unread(&resolved) {
                     emit(&OutgoingEvent::ChatUpdated { chat });
                 }
@@ -4325,6 +4373,15 @@ impl Worker {
                         let _ = client.chat_actions().mark_chat_as_read(&jid, false, None).await;
                     });
                 }
+            }
+            IncomingCommand::SetActiveChat { chat_id, foreground } => {
+                let resolved = chat_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| self.archive.resolve_existing_chat_id(s));
+                self.open_chat_id = resolved.clone();
+                self.active_foreground_chat_id = if foreground { resolved } else { None };
             }
             IncomingCommand::SetPinned { chat_id, pinned } => {
                 let resolved = self.archive.resolve_existing_chat_id(&chat_id);
@@ -5069,7 +5126,7 @@ impl Worker {
                 self.emit_chats();
                 self.emit_stickers();
             }
-            InternalEvent::AvatarFetched { chat_id, path } => {
+            InternalEvent::AvatarFetched { chat_id, path, retryable } => {
                 if let Some(p) = path {
                     let _ = self.archive.set_chat_avatar(&chat_id, &p);
                     let aliases = self.archive.related_jids(&chat_id);
@@ -5084,6 +5141,8 @@ impl Worker {
                             avatar_path: p.clone(),
                         });
                     }
+                } else if retryable {
+                    self.avatar_fetch_requested.remove(&chat_id);
                 }
             }
             InternalEvent::PairCodeResult(res) => match res {
@@ -5540,11 +5599,12 @@ impl Worker {
                 });
                 self.emit_calls();
 
+                self.avatar_fetch_requested.clear();
                 if let Some(me) = self.me_jid.clone() {
                     self.start_avatar_fetch(me);
                 }
                 self.spawn_fetch_account_privacy();
-                for chat in existing_chats.iter().take(16) {
+                for chat in existing_chats.iter().take(40) {
                     if chat.avatar_path.is_none() {
                         self.start_avatar_fetch(chat.id.clone());
                     }
@@ -5818,6 +5878,9 @@ impl Worker {
                     if let Some(open_cid) = self.open_chat_id.clone() {
                         self.open_chat_id = Some(self.archive.canonical_chat_id(&open_cid));
                     }
+                    if let Some(fg_cid) = self.active_foreground_chat_id.clone() {
+                        self.active_foreground_chat_id = Some(self.archive.canonical_chat_id(&fg_cid));
+                    }
                     self.emit_chats();
                 } else if any_changed && !update.from_full_sync {
                     for jid in touched_jids {
@@ -5914,7 +5977,7 @@ impl Worker {
                 let mut open_chat_read_ids: Vec<(String, String, String)> = Vec::new();
                 let mut need_fetch_channels = false;
                 let mut merged_any_chat = false;
-                let open_chat_id = self.open_chat_id.clone();
+                let active_foreground_chat_id = self.active_foreground_chat_id.clone();
                 let auto_download_enabled = self.auto_download;
                 let keep_chats_archived = self.keep_chats_archived;
                 let pending_read_self = &mut self.pending_read_self;
@@ -6162,11 +6225,11 @@ impl Worker {
                         };
 
                         let poll_ref = if mask_view_once { None } else { ext.poll.as_ref().map(|(p, s)| (p, s.as_deref())) };
-                        let is_open_chat = open_chat_id
+                        let is_viewing_foreground = active_foreground_chat_id
                             .as_deref()
                             .is_some_and(|open| open == chat_id || archive.related_chat_ids(open).iter().any(|a| a == &chat_id));
-                        let _ = archive.upsert_message(&dto, raw.as_deref(), poll_ref, !from_me && !is_open_chat);
-                        if !from_me && is_open_chat {
+                        let _ = archive.upsert_message(&dto, raw.as_deref(), poll_ref, !from_me && !is_viewing_foreground);
+                        if !from_me && is_viewing_foreground {
                             let _ = archive.mark_read_through(&chat_id, msg_ts);
                             open_chat_read_ids.push((chat_id.clone(), dto.sender.clone(), msg_id.clone()));
                         } else if !from_me && pending_read_self.remove(&(chat_id.clone(), msg_id.clone())) {
@@ -6185,7 +6248,7 @@ impl Worker {
                                 activity: "paused".to_owned(),
                             });
                         }
-                        let should_notify = !from_me && !is_muted && is_fresh && !is_open_chat;
+                        let should_notify = !from_me && !is_muted && is_fresh && !is_viewing_foreground;
                         let preview_path = if should_notify && !mask_view_once {
                             save_inline_jpeg_thumbnail(&inbound.message, &data_dir, &chat_id, &msg_id)
                         } else {
@@ -6209,6 +6272,9 @@ impl Worker {
                 if merged_any_chat {
                     if let Some(open_cid) = self.open_chat_id.clone() {
                         self.open_chat_id = Some(self.archive.canonical_chat_id(&open_cid));
+                    }
+                    if let Some(fg_cid) = self.active_foreground_chat_id.clone() {
+                        self.active_foreground_chat_id = Some(self.archive.canonical_chat_id(&fg_cid));
                     }
                 }
 
@@ -6590,6 +6656,9 @@ impl Worker {
                         if self.open_chat_id.as_deref() == Some(chat_id.as_str()) {
                             self.open_chat_id = None;
                         }
+                        if self.active_foreground_chat_id.as_deref() == Some(chat_id.as_str()) {
+                            self.active_foreground_chat_id = None;
+                        }
                         if !u.from_full_sync {
                             emit(&OutgoingEvent::ChatDeleted { chat_id });
                         }
@@ -6677,6 +6746,7 @@ impl Worker {
                         for (jid, name) in contacts {
                             let _ = archive.upsert_contact_with_priority(&jid, &name, 1);
                         }
+                        let mut history_unread_states: Vec<(String, Option<u32>, bool, i64)> = Vec::new();
                         for (raw_id, name, is_group, ts, archived, pinned, muted, unread_count, marked_unread) in chats {
                             let id = archive.canonical_chat_id(&raw_id);
                             if let Some(ref n) = name {
@@ -6692,12 +6762,8 @@ impl Worker {
                             if muted {
                                 let _ = archive.set_muted(&id, true);
                             }
-                            if marked_unread {
-                                let _ = archive.mark_unread(&id);
-                            } else if let Some(u) = unread_count {
-                                let _ = archive.set_unread_count(&id, u, ts);
-                            } else if ts > 0 {
-                                let _ = archive.mark_read_through(&id, ts);
+                            if marked_unread || unread_count.is_some() {
+                                history_unread_states.push((id, unread_count, marked_unread, ts));
                             }
                         }
 
@@ -6736,6 +6802,17 @@ impl Worker {
                             }
                         }
 
+                        // Apply explicit unread_count / marked_as_unread AFTER inserting chunk messages
+                        // so historical from_me messages never overwrite unread badges from the phone,
+                        // and secondary chunks omitting unread_count (None) never wipe existing unreads.
+                        for (id, unread_count, marked_unread, ts) in history_unread_states {
+                            if marked_unread {
+                                let _ = archive.mark_unread(&id);
+                            } else if let Some(u) = unread_count {
+                                let _ = archive.set_unread_count(&id, u, ts);
+                            }
+                        }
+
                         for (cid, mid, ujid, d_ts, r_ts, p_ts) in history_receipts {
                             let _ = archive.upsert_message_receipt(&cid, &mid, &ujid, d_ts, r_ts, p_ts);
                         }
@@ -6756,6 +6833,15 @@ impl Worker {
                     });
 
                     self.emit_chats();
+                    if self.is_connected {
+                        if let Ok(all_chats) = self.archive.list_chats() {
+                            for chat in all_chats.iter().take(40) {
+                                if chat.avatar_path.is_none() {
+                                    self.start_avatar_fetch(chat.id.clone());
+                                }
+                            }
+                        }
+                    }
                     if any_status {
                         self.emit_statuses();
                     }

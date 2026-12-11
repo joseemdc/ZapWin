@@ -1,4 +1,7 @@
+using System.Runtime.InteropServices.WindowsRuntime;
 using Microsoft.UI.Xaml.Media.Imaging;
+using Windows.Storage;
+using Windows.Storage.Streams;
 
 namespace ZapWin.Helpers;
 
@@ -6,9 +9,12 @@ namespace ZapWin.Helpers;
 /// Weak-reference shared BitmapImage cache keyed by (filePath, decodePixelWidth)
 /// so the same avatar or sticker file is decoded once and shared across chats,
 /// group message bubbles, and the navigation rail while remaining GC-collectible.
+/// Loads image bytes in-process so MSIX-virtualized AppData paths, '#'/'%' characters,
+/// and concurrent file updates work reliably without locking files on disk.
 /// </summary>
 public static class ImageCache
 {
+    private const long MaxInMemoryBytes = 2 * 1024 * 1024;
     private static readonly Dictionary<(string Path, int DecodeWidth), WeakReference<BitmapImage>> Cache = [];
 
     public static BitmapImage? GetOrLoad(string? filePath, int decodePixelWidth, bool autoPlay = false)
@@ -19,6 +25,7 @@ public static class ImageCache
         }
 
         bool isGif = filePath.EndsWith(".gif", StringComparison.OrdinalIgnoreCase);
+        bool keepStreamForAnimation = autoPlay || isGif || filePath.EndsWith(".webp", StringComparison.OrdinalIgnoreCase);
         int effectiveWidth = isGif ? 0 : decodePixelWidth;
         var key = (filePath.ToLowerInvariant(), effectiveWidth);
 
@@ -39,18 +46,90 @@ public static class ImageCache
             {
                 bmp.DecodePixelWidth = effectiveWidth;
             }
-            bmp.UriSource = new Uri(filePath);
-            Cache[key] = new WeakReference<BitmapImage>(bmp);
 
+            Cache[key] = new WeakReference<BitmapImage>(bmp);
             if (Cache.Count > 256)
             {
                 PruneDeadEntries();
             }
+
+            _ = LoadImageAsync(bmp, filePath, key, keepStreamForAnimation);
             return bmp;
         }
         catch
         {
             return null;
+        }
+    }
+
+    private static async Task LoadImageAsync(
+        BitmapImage bmp,
+        string filePath,
+        (string Path, int DecodeWidth) cacheKey,
+        bool keepStreamForAnimation)
+    {
+        try
+        {
+            long length = 0;
+            try { length = new FileInfo(filePath).Length; } catch { }
+            if (length <= 0)
+            {
+                Cache.Remove(cacheKey);
+                return;
+            }
+
+            if (length <= MaxInMemoryBytes)
+            {
+                var bytes = await Task.Run(() =>
+                {
+                    using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                    var buf = new byte[fs.Length];
+                    int offset = 0;
+                    while (offset < buf.Length)
+                    {
+                        int read = fs.Read(buf, offset, buf.Length - offset);
+                        if (read <= 0) break;
+                        offset += read;
+                    }
+                    if (offset == buf.Length) return buf;
+                    Array.Resize(ref buf, offset);
+                    return buf;
+                });
+
+                if (bytes.Length == 0)
+                {
+                    Cache.Remove(cacheKey);
+                    return;
+                }
+
+                var ms = new InMemoryRandomAccessStream();
+                try
+                {
+                    await ms.WriteAsync(bytes.AsBuffer());
+                    ms.Seek(0);
+                    await bmp.SetSourceAsync(ms);
+                }
+                finally
+                {
+                    if (!keepStreamForAnimation)
+                    {
+                        ms.Dispose();
+                    }
+                }
+            }
+            else
+            {
+                using var ras = await FileRandomAccessStream.OpenAsync(
+                    filePath,
+                    FileAccessMode.Read,
+                    StorageOpenOptions.AllowReadersAndWriters,
+                    FileOpenDisposition.OpenExisting);
+                await bmp.SetSourceAsync(ras);
+            }
+        }
+        catch
+        {
+            Cache.Remove(cacheKey);
         }
     }
 

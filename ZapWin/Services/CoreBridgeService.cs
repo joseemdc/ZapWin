@@ -322,6 +322,9 @@ public sealed class CoreBridgeService : IDisposable
     public Task MarkUnreadAsync(string chatId) =>
         SendCommandAsync(new { type = "mark_unread", chat_id = chatId });
 
+    public Task SetActiveChatAsync(string? chatId, bool foreground) =>
+        SendCommandAsync(new { type = "set_active_chat", chat_id = chatId, foreground });
+
     public Task SetPinnedAsync(string chatId, bool pinned) =>
         SendCommandAsync(new { type = "set_pinned", chat_id = chatId, pinned });
 

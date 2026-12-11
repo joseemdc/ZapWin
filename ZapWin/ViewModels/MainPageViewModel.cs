@@ -50,6 +50,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     private readonly Dictionary<string, DateTimeOffset> _typingExpiry = [];
     private readonly Dictionary<string, string> _chatDrafts = [];
     private readonly Dictionary<string, string> _avatarCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _requestedAvatarIds = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (IncomingNotificationPayload Payload, DateTimeOffset CreatedAt)> _pendingNotificationToasts = new(StringComparer.Ordinal);
     private readonly RichPreviewService _richPreview = new();
     private string? _pendingAutoPlayMessageId;
@@ -2646,6 +2647,8 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         IsSyncing = false;
         SyncProgress = 0;
         EndLocalCallState();
+        _avatarCache.Clear();
+        _requestedAvatarIds.Clear();
         MeDisplayName = "Sin vincular";
         MeJid = string.Empty;
         _meRawJid = string.Empty;
@@ -3225,9 +3228,41 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
 
     public async Task MarkChatUnreadAsync(ChatItem chat)
     {
+        if (SelectedChat?.Id == chat.Id)
+        {
+            SelectedChat = null;
+        }
         if (chat.UnreadCount == 0) chat.UnreadCount = 1;
         UpdateTotalUnread();
         if (!IsDemoMode) await _core.MarkUnreadAsync(chat.Id);
+    }
+
+    public void RequestChatAvatarIfNeeded(string? chatId)
+    {
+        if (IsDemoMode || ConnectionState != ConnectionPhase.Connected || string.IsNullOrWhiteSpace(chatId))
+        {
+            return;
+        }
+        if (_requestedAvatarIds.Add(chatId))
+        {
+            _ = _core.FetchAvatarAsync(chatId);
+        }
+    }
+
+    public void OnWindowFocusChanged(bool isForeground)
+    {
+        if (IsDemoMode) return;
+
+        var openId = SelectedChat?.Id;
+        _ = _core.SetActiveChatAsync(openId, isForeground && openId is not null);
+
+        if (isForeground && SelectedChat is { UnreadCount: > 0 } activeChat)
+        {
+            activeChat.UnreadCount = 0;
+            UpdateTotalUnread();
+            _notifications.ClearChatNotifications(activeChat.Id);
+            _ = _core.MarkReadAsync(activeChat.Id);
+        }
     }
 
     [RelayCommand]
@@ -4207,11 +4242,17 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
 
         if (value is null)
         {
+            if (!IsDemoMode) _ = _core.SetActiveChatAsync(null, false);
             ReleaseMessages();
             SharedMediaItems.Clear();
             OnPropertyChanged(nameof(HasSharedMedia));
             IsInfoPaneOpen = false;
             return;
+        }
+
+        if (!IsDemoMode)
+        {
+            _ = _core.SetActiveChatAsync(value.Id, MainWindow.IsAppWindowForeground());
         }
 
         if (value.UnreadCount > 0)
@@ -5212,11 +5253,20 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
             IsWaitingForQr = false;
             QrImage = null;
             PairCode = string.Empty;
+            _requestedAvatarIds.Clear();
             if (ActiveSection == NavSection.Link) ActiveSection = NavSection.Chats;
             _ = _core.ListCallsAsync();
             _ = _core.ListStarredAsync();
             _ = PushCorePreferencesAsync();
             _ = _core.FetchAccountPrivacyAsync();
+            _ = _core.SetActiveChatAsync(SelectedChat?.Id, SelectedChat is not null && MainWindow.IsAppWindowForeground());
+            foreach (var c in FilteredChats.Take(32))
+            {
+                if (string.IsNullOrEmpty(c.AvatarPath))
+                {
+                    RequestChatAvatarIfNeeded(c.Id);
+                }
+            }
         }
         else if (ConnectionState == ConnectionPhase.Failed)
         {
