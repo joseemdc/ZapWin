@@ -32,6 +32,9 @@ public sealed class VideoTrimmerControl : StackPanel, IDisposable
 
     private readonly MediaPlayerElement _playerElement;
     private readonly Border _previewHost;
+    private readonly Border _statusOverlay;
+    private readonly ProgressRing _statusRing;
+    private readonly TextBlock _statusText;
     private readonly Grid _squareCropOverlay;
     private readonly Border _squareCropHole;
     private readonly Rectangle _cropLeftMask;
@@ -51,7 +54,7 @@ public sealed class VideoTrimmerControl : StackPanel, IDisposable
     private readonly Border _playheadNeedle;
 
     private MediaPlayer? _player;
-    private MediaSource? _source;
+    private OpenedMediaSource? _openedSource;
     private DispatcherQueueTimer? _playheadTimer;
     private CancellationTokenSource? _loadCts;
     private DragMode _dragMode = DragMode.None;
@@ -59,6 +62,12 @@ public sealed class VideoTrimmerControl : StackPanel, IDisposable
     private double _dragOriginStart;
     private double _dragOriginEnd;
     private bool _wasPlayingBeforeDrag;
+    private bool _isPlayerElementLoaded;
+    private string? _pendingFilePath;
+    private string? _sourceFilePath;
+    private bool _usedFfmpegFallback;
+    private bool _hasVideoFrames;
+    private bool _hasProbedDuration;
     private bool _disposed;
 
     private double _totalDuration = 5.0;
@@ -124,7 +133,45 @@ public sealed class VideoTrimmerControl : StackPanel, IDisposable
             AreTransportControlsEnabled = false,
             AutoPlay = false,
             Stretch = Stretch.Uniform,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Stretch,
             IsHitTestVisible = false
+        };
+        _playerElement.Loaded += OnPlayerElementLoaded;
+
+        _statusRing = new ProgressRing
+        {
+            Width = 16,
+            Height = 16,
+            IsActive = false,
+            Visibility = Visibility.Collapsed
+        };
+        _statusText = new TextBlock
+        {
+            FontSize = 12,
+            Foreground = new SolidColorBrush(Colors.White),
+            TextWrapping = TextWrapping.Wrap,
+            MaxWidth = 360,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var statusRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        statusRow.Children.Add(_statusRing);
+        statusRow.Children.Add(_statusText);
+        _statusOverlay = new Border
+        {
+            Background = new SolidColorBrush(Color.FromArgb(200, 0x0B, 0x10, 0x14)),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(12, 8, 12, 8),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            IsHitTestVisible = false,
+            Visibility = Visibility.Collapsed,
+            Child = statusRow
         };
 
         _cropLeftMask = new Rectangle { Fill = new SolidColorBrush(Color.FromArgb(150, 0, 0, 0)) };
@@ -161,6 +208,7 @@ public sealed class VideoTrimmerControl : StackPanel, IDisposable
         };
         previewGrid.Children.Add(_playerElement);
         previewGrid.Children.Add(_squareCropOverlay);
+        previewGrid.Children.Add(_statusOverlay);
         previewGrid.Tapped += (_, _) => TogglePlayPause();
         previewGrid.SizeChanged += (_, _) => UpdateSquareCropOverlay();
 
@@ -328,46 +376,83 @@ public sealed class VideoTrimmerControl : StackPanel, IDisposable
         return handle;
     }
 
-    public async Task LoadVideoAsync(string filePath)
+    private void SetStatusOverlay(string? message, bool showSpinner)
+    {
+        if (string.IsNullOrWhiteSpace(message))
+        {
+            _statusRing.IsActive = false;
+            _statusRing.Visibility = Visibility.Collapsed;
+            _statusOverlay.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        _statusText.Text = message;
+        _statusRing.IsActive = showSpinner;
+        _statusRing.Visibility = showSpinner ? Visibility.Visible : Visibility.Collapsed;
+        _statusOverlay.Visibility = Visibility.Visible;
+    }
+
+    private void OnPlayerElementLoaded(object sender, RoutedEventArgs e)
+    {
+        _isPlayerElementLoaded = true;
+        if (!_disposed && !string.IsNullOrEmpty(_pendingFilePath))
+        {
+            var path = _pendingFilePath;
+            _pendingFilePath = null;
+            _ = BeginLoadAsync(path);
+        }
+    }
+
+    public Task LoadVideoAsync(string filePath)
+    {
+        if (_disposed || string.IsNullOrWhiteSpace(filePath)) return Task.CompletedTask;
+
+        if (!_isPlayerElementLoaded && !_playerElement.IsLoaded)
+        {
+            _pendingFilePath = filePath;
+            return Task.CompletedTask;
+        }
+
+        _isPlayerElementLoaded = true;
+        return BeginLoadAsync(filePath);
+    }
+
+    private async Task BeginLoadAsync(string filePath)
     {
         _loadCts?.Cancel();
         _loadCts?.Dispose();
         _loadCts = new CancellationTokenSource();
         var ct = _loadCts.Token;
 
+        _sourceFilePath = filePath;
+        _usedFfmpegFallback = false;
+        _hasVideoFrames = false;
+        _hasProbedDuration = false;
         DisposePlayer();
+        SetStatusOverlay("Cargando vista previa…", showSpinner: true);
 
-        // Setup live MediaPlayer immediately
-        try
+        // Start filmstrip + duration probe in parallel
+        var probeTask = Task.Run(() => VideoTrimService.ProbeVideoAsync(filePath, 10, ct), ct);
+
+        // Animated GIFs cannot be played directly by MediaPlayer: transcode straight to H.264 preview
+        if (filePath.EndsWith(".gif", StringComparison.OrdinalIgnoreCase))
         {
-            _player = new MediaPlayer
-            {
-                IsMuted = _isMuted,
-                IsLoopingEnabled = false,
-                AutoPlay = false
-            };
-            _source = MediaSource.CreateFromUri(new Uri(filePath));
-            _player.Source = _source;
-            _player.MediaOpened += OnMediaOpened;
-            _playerElement.SetMediaPlayer(_player);
-
-            _playheadTimer = DispatcherQueue.CreateTimer();
-            _playheadTimer.Interval = TimeSpan.FromMilliseconds(50);
-            _playheadTimer.Tick += OnPlayheadTick;
-            _playheadTimer.Start();
+            _ = TriggerFfmpegPreviewFallbackAsync("GIF animado", ct);
         }
-        catch
+        else
         {
+            await AttachAndOpenPlayerAsync(filePath, ct);
         }
 
-        // Probe real duration and filmstrip thumbnails asynchronously
+        // Apply probed duration and filmstrip thumbnails when ready
         try
         {
-            var probe = await Task.Run(() => VideoTrimService.ProbeVideoAsync(filePath, 10, ct), ct);
+            var probe = await probeTask;
             if (_disposed || ct.IsCancellationRequested) return;
 
             if (probe.DurationSeconds > 0.2)
             {
+                _hasProbedDuration = true;
                 _totalDuration = probe.DurationSeconds;
                 _startSeconds = 0.0;
                 _endSeconds = _maxSelectionSeconds.HasValue
@@ -379,45 +464,163 @@ public sealed class VideoTrimmerControl : StackPanel, IDisposable
             }
 
             await PopulateFilmstripAsync(probe.FilmstripFrames, ct);
-
-            if (_player is not null && !_disposed)
-            {
-                try
-                {
-                    _player.PlaybackSession.Position = TimeSpan.FromSeconds(_startSeconds);
-                    _player.Play();
-                    _playPauseIcon.Glyph = "\uE769";
-                }
-                catch
-                {
-                }
-            }
         }
         catch (OperationCanceledException)
         {
         }
-        catch
+        catch (Exception ex)
         {
+            App.LogCrash("VideoTrimmer.Probe", ex, filePath);
+        }
+    }
+
+    private async Task AttachAndOpenPlayerAsync(string playPath, CancellationToken ct)
+    {
+        try
+        {
+            var opened = await VideoTrimService.OpenMediaSourceAsync(playPath, ct);
+            if (_disposed || ct.IsCancellationRequested)
+            {
+                opened.Dispose();
+                return;
+            }
+
+            DisposePlayer();
+
+            var player = new MediaPlayer
+            {
+                IsMuted = _isMuted,
+                IsLoopingEnabled = false,
+                AutoPlay = false
+            };
+
+            _player = player;
+            _openedSource = opened;
+
+            // Attach MediaPlayer to the loaded MediaPlayerElement BEFORE assigning Source
+            // so the underlying MediaPlayerPresenter binds its Composition surface first.
+            _playerElement.SetMediaPlayer(player);
+            player.MediaOpened += OnMediaOpened;
+            player.MediaFailed += OnMediaFailed;
+            player.Source = opened.Source;
+
+            _playheadTimer = DispatcherQueue.CreateTimer();
+            _playheadTimer.Interval = TimeSpan.FromMilliseconds(50);
+            _playheadTimer.Tick += OnPlayheadTick;
+            _playheadTimer.Start();
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            App.LogCrash("VideoTrimmer.Attach", ex, playPath);
+            await TriggerFfmpegPreviewFallbackAsync(ex.Message, ct);
         }
     }
 
     private void OnMediaOpened(MediaPlayer sender, object args)
     {
-        DispatcherQueue?.TryEnqueue(() =>
+        DispatcherQueue?.TryEnqueue(async () =>
         {
-            if (_disposed || _player is null) return;
-            var dur = _player.PlaybackSession.NaturalDuration.TotalSeconds;
-            if (double.IsFinite(dur) && dur > 0.2 && Math.Abs(dur - _totalDuration) > 0.25)
+            if (_disposed || !ReferenceEquals(_player, sender)) return;
+            var ct = _loadCts?.Token ?? CancellationToken.None;
+            try
             {
-                _totalDuration = dur;
-                _endSeconds = _maxSelectionSeconds.HasValue
-                    ? Math.Min(_totalDuration, _startSeconds + _maxSelectionSeconds.Value)
-                    : _totalDuration;
-                ClampSelectionToConstraints();
-                UpdateTimelineVisuals();
-                SelectionChanged?.Invoke();
+                var session = sender.PlaybackSession;
+
+                // Some codecs (e.g. HEVC/H.265 or AV1 without Store extensions) fire MediaOpened
+                // for the audio track while leaving video dimensions at 0x0 (black screen).
+                if (session.NaturalVideoWidth == 0 && session.NaturalVideoHeight == 0)
+                {
+                    try { await Task.Delay(350, ct); } catch (OperationCanceledException) { return; }
+                    if (_disposed || !ReferenceEquals(_player, sender)) return;
+
+                    if (session.NaturalVideoWidth == 0 && session.NaturalVideoHeight == 0)
+                    {
+                        App.LogCrash("VideoTrimmer.NoVideoTrack", null, $"Video sin pista decodificable (0x0): {_sourceFilePath}");
+                        await TriggerFfmpegPreviewFallbackAsync("Códec de vídeo sin soporte nativo", ct);
+                        return;
+                    }
+                }
+
+                _hasVideoFrames = true;
+                SetStatusOverlay(null, showSpinner: false);
+
+                var dur = session.NaturalDuration.TotalSeconds;
+                if (double.IsFinite(dur) && dur > 0.2 && (!_hasProbedDuration || Math.Abs(dur - _totalDuration) > 0.25))
+                {
+                    _totalDuration = dur;
+                    _endSeconds = _maxSelectionSeconds.HasValue
+                        ? Math.Min(_totalDuration, _startSeconds + _maxSelectionSeconds.Value)
+                        : _totalDuration;
+                    ClampSelectionToConstraints();
+                    UpdateTimelineVisuals();
+                    SelectionChanged?.Invoke();
+                }
+
+                session.Position = TimeSpan.FromSeconds(Math.Clamp(_startSeconds, 0.0, _totalDuration));
+                sender.Play();
+                _playPauseIcon.Glyph = "\uE769";
+            }
+            catch (Exception ex)
+            {
+                App.LogCrash("VideoTrimmer.OnMediaOpened", ex, _sourceFilePath);
             }
         });
+    }
+
+    private void OnMediaFailed(MediaPlayer sender, MediaPlayerFailedEventArgs args)
+    {
+        DispatcherQueue?.TryEnqueue(async () =>
+        {
+            if (_disposed || !ReferenceEquals(_player, sender)) return;
+            var ct = _loadCts?.Token ?? CancellationToken.None;
+            var detail = $"{args.Error}: {args.ErrorMessage} ({args.ExtendedErrorCode?.Message})";
+            App.LogCrash("VideoTrimmer.MediaFailed", args.ExtendedErrorCode, $"{detail} | {_sourceFilePath}");
+            await TriggerFfmpegPreviewFallbackAsync(detail, ct);
+        });
+    }
+
+    private async Task TriggerFfmpegPreviewFallbackAsync(string reason, CancellationToken ct)
+    {
+        if (_disposed || ct.IsCancellationRequested) return;
+
+        if (!_usedFfmpegFallback && !string.IsNullOrEmpty(_sourceFilePath))
+        {
+            _usedFfmpegFallback = true;
+            DisposePlayer();
+            SetStatusOverlay("Preparando vista previa compatible…", showSpinner: true);
+
+            try
+            {
+                var compatPath = await Task.Run(
+                    () => VideoTrimService.CreateCompatiblePreviewMp4Async(_sourceFilePath, ct),
+                    ct);
+                if (_disposed || ct.IsCancellationRequested) return;
+
+                if (!string.IsNullOrEmpty(compatPath) && File.Exists(compatPath))
+                {
+                    await AttachAndOpenPlayerAsync(compatPath, ct);
+                    return;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                App.LogCrash("VideoTrimmer.FallbackFailed", ex, $"{reason} | {_sourceFilePath}");
+            }
+        }
+
+        if (!_disposed)
+        {
+            SetStatusOverlay(
+                "No se pudo previsualizar este formato en Windows (puedes recortarlo igualmente usando la línea de tiempo).",
+                showSpinner: false);
+        }
     }
 
     private async Task PopulateFilmstripAsync(List<byte[]> frames, CancellationToken ct)
@@ -457,7 +660,7 @@ public sealed class VideoTrimmerControl : StackPanel, IDisposable
 
     private void TogglePlayPause()
     {
-        if (_player is null) return;
+        if (_player is null || !_hasVideoFrames) return;
         try
         {
             if (_player.PlaybackSession.PlaybackState == MediaPlaybackState.Playing)
@@ -658,7 +861,7 @@ public sealed class VideoTrimmerControl : StackPanel, IDisposable
 
     private void SeekPreview(double seconds)
     {
-        if (_player is null) return;
+        if (_player is null || !_hasVideoFrames) return;
         try
         {
             _player.PlaybackSession.Position = TimeSpan.FromSeconds(Math.Clamp(seconds, 0.0, _totalDuration));
@@ -764,22 +967,26 @@ public sealed class VideoTrimmerControl : StackPanel, IDisposable
         {
             _playheadTimer?.Stop();
             _playheadTimer = null;
-            _playerElement.SetMediaPlayer(null);
             if (_player is not null)
             {
                 _player.MediaOpened -= OnMediaOpened;
-                _player.Pause();
-                _player.Source = null;
-                _player.Dispose();
+                _player.MediaFailed -= OnMediaFailed;
+                try { _player.Pause(); } catch { }
+                try { _player.Source = null; } catch { }
+            }
+            try { _playerElement.SetMediaPlayer(null); } catch { }
+            if (_player is not null)
+            {
+                try { _player.Dispose(); } catch { }
                 _player = null;
             }
-            _source?.Dispose();
-            _source = null;
+            _openedSource?.Dispose();
+            _openedSource = null;
         }
         catch
         {
             _player = null;
-            _source = null;
+            _openedSource = null;
         }
     }
 
@@ -787,6 +994,7 @@ public sealed class VideoTrimmerControl : StackPanel, IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _playerElement.Loaded -= OnPlayerElementLoaded;
         try { _loadCts?.Cancel(); _loadCts?.Dispose(); } catch { }
         _loadCts = null;
         DisposePlayer();

@@ -3167,6 +3167,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                 _audio.Stop();
                 LightboxImage = null;
                 IsLightboxVideo = true;
+                IsLightboxOpen = true;
                 LightboxVideoSourceChanged?.Invoke(msg.MediaPath);
             }
             else
@@ -3174,8 +3175,8 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                 IsLightboxVideo = false;
                 LightboxVideoSourceChanged?.Invoke(null);
                 LightboxImage = new BitmapImage { AutoPlay = true, UriSource = new Uri(msg.MediaPath) };
+                IsLightboxOpen = true;
             }
-            IsLightboxOpen = true;
         }
         catch (Exception ex)
         {

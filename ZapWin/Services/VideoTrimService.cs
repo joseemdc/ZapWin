@@ -1,10 +1,15 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices.WindowsRuntime;
+using System.Security.Cryptography;
+using System.Text;
+using Windows.Media.Core;
 using Windows.Media.Editing;
 using Windows.Media.MediaProperties;
 using Windows.Media.Transcoding;
 using Windows.Storage;
+using Windows.Storage.Streams;
 
 namespace ZapWin.Services;
 
@@ -13,6 +18,35 @@ public sealed record VideoProbeResult(
     int Width,
     int Height,
     List<byte[]> FilmstripFrames);
+
+/// <summary>
+/// Owns a MediaSource together with its backing file/random-access stream so
+/// streams are kept alive for the entire playback session and released cleanly
+/// in the proper order after MediaPlayer detaches the source.
+/// </summary>
+public sealed class OpenedMediaSource : IDisposable
+{
+    public MediaSource Source { get; }
+    private readonly IDisposable? _randomAccessStream;
+    private readonly IDisposable? _fileStream;
+    private bool _disposed;
+
+    public OpenedMediaSource(MediaSource source, IDisposable? randomAccessStream, IDisposable? fileStream = null)
+    {
+        Source = source;
+        _randomAccessStream = randomAccessStream;
+        _fileStream = fileStream;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        try { Source.Dispose(); } catch { }
+        try { _randomAccessStream?.Dispose(); } catch { }
+        try { _fileStream?.Dispose(); } catch { }
+    }
+}
 
 public static class VideoTrimService
 {
@@ -53,6 +87,191 @@ public static class VideoTrimService
             : Path.Combine(Path.GetTempPath(), "ZapWinTmp");
         Directory.CreateDirectory(dir);
         return dir;
+    }
+
+    private static readonly ConcurrentDictionary<string, SemaphoreSlim> PreviewLocks = new(StringComparer.OrdinalIgnoreCase);
+
+    public static string GetMediaMimeType(string filePath)
+    {
+        var ext = Path.GetExtension(filePath);
+        return ext.ToLowerInvariant() switch
+        {
+            ".mp4" or ".m4v" => "video/mp4",
+            ".mov" => "video/quicktime",
+            ".webm" => "video/webm",
+            ".mkv" => "video/x-matroska",
+            ".avi" => "video/x-msvideo",
+            ".wmv" => "video/x-ms-wmv",
+            ".3gp" => "video/3gpp",
+            ".ogg" or ".oga" or ".opus" => "audio/ogg",
+            ".mp3" => "audio/mpeg",
+            ".m4a" or ".aac" => "audio/mp4",
+            ".wav" => "audio/wav",
+            _ => "video/mp4"
+        };
+    }
+
+    /// <summary>
+    /// Opens a local media file in-process as an IRandomAccessStream-backed MediaSource.
+    /// Unlike MediaSource.CreateFromUri(file://...), this resolves MSIX-virtualized AppData
+    /// paths transparently, handles '#', '%', and Unicode paths safely, and shares read access
+    /// so FFmpeg / MediaComposition can inspect or trim the same file concurrently.
+    /// </summary>
+    public static async Task<OpenedMediaSource> OpenMediaSourceAsync(string filePath, CancellationToken ct = default)
+    {
+        var mimeType = GetMediaMimeType(filePath);
+        try
+        {
+            var ras = await FileRandomAccessStream.OpenAsync(
+                filePath,
+                FileAccessMode.Read,
+                StorageOpenOptions.AllowReadersAndWriters,
+                FileOpenDisposition.OpenExisting).AsTask(ct);
+            try
+            {
+                var source = MediaSource.CreateFromStream(ras, mimeType);
+                return new OpenedMediaSource(source, ras);
+            }
+            catch
+            {
+                ras.Dispose();
+                throw;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch
+        {
+            var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            try
+            {
+                var ras = fs.AsRandomAccessStream();
+                try
+                {
+                    var source = MediaSource.CreateFromStream(ras, mimeType);
+                    return new OpenedMediaSource(source, ras, fs);
+                }
+                catch
+                {
+                    ras.Dispose();
+                    throw;
+                }
+            }
+            catch
+            {
+                fs.Dispose();
+                throw;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Transcodes an unsupported video/GIF (HEVC/H.265 without Store extension, AV1, VP9, MKV,
+    /// WebM, 10-bit H.264, MOV, animated GIF) into a cached H.264/AAC 8-bit MP4 preview that
+    /// Windows Media Foundation decodes natively on every Windows 10/11 system.
+    /// </summary>
+    public static async Task<string?> CreateCompatiblePreviewMp4Async(string inputPath, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(inputPath) || !File.Exists(inputPath)) return null;
+        var ffmpeg = FindFfmpegPath();
+        if (string.IsNullOrEmpty(ffmpeg)) return null;
+
+        var info = new FileInfo(inputPath);
+        var keyRaw = $"{info.FullName}|{info.Length}|{info.LastWriteTimeUtc.Ticks}";
+        var hashBytes = SHA256.HashData(Encoding.UTF8.GetBytes(keyRaw));
+        var hash = Convert.ToHexString(hashBytes)[..16].ToLowerInvariant();
+
+        var previewDir = Path.Combine(GetTempWorkDirectory(), "previews");
+        Directory.CreateDirectory(previewDir);
+        var outPath = Path.Combine(previewDir, $"prev_{hash}.mp4");
+
+        var gate = PreviewLocks.GetOrAdd(outPath, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct);
+        try
+        {
+            if (File.Exists(outPath) && new FileInfo(outPath).Length > 0)
+            {
+                return outPath;
+            }
+
+            var tmpPath = Path.Combine(previewDir, $"prev_{hash}_{Environment.TickCount64}.tmp.mp4");
+            try
+            {
+                var args =
+                    $"-y -i \"{inputPath}\" -map 0:v:0 -map 0:a:0? " +
+                    "-c:v libx264 -preset ultrafast -crf 24 -pix_fmt yuv420p " +
+                    "-vf \"scale='min(960,iw)':-2:force_original_aspect_ratio=decrease,pad=ceil(iw/2)*2:ceil(ih/2)*2\" " +
+                    "-c:a aac -b:a 128k -max_muxing_queue_size 1024 -movflags +faststart " +
+                    $"\"{tmpPath}\"";
+
+                var psi = new ProcessStartInfo
+                {
+                    FileName = ffmpeg,
+                    Arguments = args,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardError = true
+                };
+
+                using var proc = Process.Start(psi);
+                if (proc is null) return null;
+
+                var errTask = proc.StandardError.ReadToEndAsync(ct);
+                try
+                {
+                    await proc.WaitForExitAsync(ct);
+                }
+                catch (OperationCanceledException)
+                {
+                    try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
+                    throw;
+                }
+
+                if (proc.ExitCode == 0 && File.Exists(tmpPath) && new FileInfo(tmpPath).Length > 0)
+                {
+                    File.Move(tmpPath, outPath, overwrite: true);
+                    PruneOldPreviews(previewDir, outPath);
+                    return outPath;
+                }
+
+                var err = await errTask;
+                var tail = string.Join(" | ", err.Split('\n').TakeLast(3).Select(l => l.Trim()));
+                App.LogCrash("VideoTrimService.PreviewFallback", null, $"ffmpeg exit={proc.ExitCode} file={inputPath} err={tail}");
+                return null;
+            }
+            finally
+            {
+                try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+            }
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private static void PruneOldPreviews(string previewDir, string keepPath)
+    {
+        try
+        {
+            var files = Directory.EnumerateFiles(previewDir, "prev_*.mp4")
+                .Select(p => new FileInfo(p))
+                .OrderByDescending(f => f.LastWriteTimeUtc)
+                .Skip(16)
+                .ToList();
+            foreach (var f in files)
+            {
+                if (!string.Equals(f.FullName, keepPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    try { f.Delete(); } catch { }
+                }
+            }
+        }
+        catch
+        {
+        }
     }
 
     public static string? FindFfmpegPath()
@@ -164,6 +383,19 @@ public static class VideoTrimService
             catch
             {
                 // Filmstrip is optional; keep valid duration
+            }
+
+            if ((frames.Count == 0 || width == 0 || height == 0) && FindFfmpegPath() is not null)
+            {
+                var ffResult = await ProbeWithFfmpegAsync(filePath, thumbnailCount, ct);
+                if (ffResult.FilmstripFrames.Count > 0 || ffResult.DurationSeconds > 0.2)
+                {
+                    return new VideoProbeResult(
+                        duration > 0.5 ? duration : ffResult.DurationSeconds,
+                        width,
+                        height,
+                        ffResult.FilmstripFrames.Count > 0 ? ffResult.FilmstripFrames : frames);
+                }
             }
 
             return new VideoProbeResult(duration, width, height, frames);
@@ -354,7 +586,7 @@ public static class VideoTrimService
         var startStr = safeStart.ToString("0.###", CultureInfo.InvariantCulture);
         var durStr = dur.ToString("0.###", CultureInfo.InvariantCulture);
         var audioArg = muteAudio ? "-an" : "-c:a aac -b:a 128k";
-        var args = $"-y -ss {startStr} -t {durStr} -i \"{sourcePath}\" -c:v libx264 -preset veryfast -crf 24 -pix_fmt yuv420p -movflags +faststart {audioArg} \"{outPath}\"";
+        var args = $"-y -ss {startStr} -t {durStr} -i \"{sourcePath}\" -map 0:v:0 -map 0:a:0? -c:v libx264 -preset veryfast -crf 24 -pix_fmt yuv420p -vf \"pad=ceil(iw/2)*2:ceil(ih/2)*2\" -max_muxing_queue_size 1024 -movflags +faststart {audioArg} \"{outPath}\"";
 
         var psi = new ProcessStartInfo
         {

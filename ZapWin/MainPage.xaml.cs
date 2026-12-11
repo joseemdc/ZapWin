@@ -8,7 +8,7 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.UI.Xaml.Navigation;
 using Windows.ApplicationModel.DataTransfer;
-using Windows.Media.Core;
+using Windows.Media.Playback;
 using Windows.Storage;
 using Windows.Storage.Pickers;
 using Windows.System;
@@ -126,26 +126,199 @@ public sealed partial class MainPage : Page
     private void OnBringWindowToFrontRequested() => _hostWindow?.BringToFront();
     private void OnExitApplicationRequested() => _hostWindow?.RequestExit();
 
-    private MediaSource? _lightboxMediaSource;
+    private MediaPlayer? _lightboxPlayer;
+    private OpenedMediaSource? _lightboxOpenedSource;
+    private CancellationTokenSource? _lightboxCts;
+    private string? _lightboxSourcePath;
+    private bool _lightboxFallbackTried;
 
-    private void OnLightboxVideoSourceChanged(string? filePath)
+    private void SetLightboxVideoStatus(string? message, bool showSpinner)
+    {
+        if (string.IsNullOrWhiteSpace(message))
+        {
+            LightboxVideoStatusRing.IsActive = false;
+            LightboxVideoStatusRing.Visibility = Visibility.Collapsed;
+            LightboxVideoStatusPill.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        LightboxVideoStatusText.Text = message;
+        LightboxVideoStatusRing.IsActive = showSpinner;
+        LightboxVideoStatusRing.Visibility = showSpinner ? Visibility.Visible : Visibility.Collapsed;
+        LightboxVideoStatusPill.Visibility = Visibility.Visible;
+    }
+
+    private void DisposeLightboxPlayer()
     {
         try
         {
-            LightboxVideoPlayer.MediaPlayer?.Pause();
-            CloseYouTubeMiniPlayer();
-        LightboxVideoPlayer.Source = null;
-            _lightboxMediaSource?.Dispose();
-            _lightboxMediaSource = null;
-
-            if (!string.IsNullOrEmpty(filePath) && File.Exists(filePath))
+            if (_lightboxPlayer is not null)
             {
-                _lightboxMediaSource = MediaSource.CreateFromUri(new Uri(filePath));
-                LightboxVideoPlayer.Source = _lightboxMediaSource;
+                _lightboxPlayer.MediaOpened -= OnLightboxMediaOpened;
+                _lightboxPlayer.MediaFailed -= OnLightboxMediaFailed;
+                try { _lightboxPlayer.Pause(); } catch { }
+                try { _lightboxPlayer.Source = null; } catch { }
             }
+            try { LightboxVideoPlayer.SetMediaPlayer(null); } catch { }
+            if (_lightboxPlayer is not null)
+            {
+                try { _lightboxPlayer.Dispose(); } catch { }
+                _lightboxPlayer = null;
+            }
+            _lightboxOpenedSource?.Dispose();
+            _lightboxOpenedSource = null;
         }
         catch
         {
+            _lightboxPlayer = null;
+            _lightboxOpenedSource = null;
+        }
+    }
+
+    private void OnLightboxVideoSourceChanged(string? filePath)
+    {
+        CloseYouTubeMiniPlayer();
+        try { _lightboxCts?.Cancel(); _lightboxCts?.Dispose(); } catch { }
+        _lightboxCts = null;
+        DisposeLightboxPlayer();
+        SetLightboxVideoStatus(null, showSpinner: false);
+
+        if (string.IsNullOrEmpty(filePath) || !File.Exists(filePath))
+        {
+            _lightboxSourcePath = null;
+            return;
+        }
+
+        _lightboxSourcePath = filePath;
+        _lightboxFallbackTried = false;
+        _lightboxCts = new CancellationTokenSource();
+        var ct = _lightboxCts.Token;
+        SetLightboxVideoStatus("Cargando vídeo…", showSpinner: true);
+
+        // Defer one UI frame so LightboxVideoPlayer becomes Visible and creates its MediaPlayerPresenter
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Normal, () =>
+        {
+            if (ct.IsCancellationRequested || !Vm.IsLightboxOpen || !Vm.IsLightboxVideo) return;
+            _ = OpenLightboxVideoAsync(filePath, ct);
+        });
+    }
+
+    private async Task OpenLightboxVideoAsync(string playPath, CancellationToken ct)
+    {
+        try
+        {
+            var opened = await VideoTrimService.OpenMediaSourceAsync(playPath, ct);
+            if (ct.IsCancellationRequested || !Vm.IsLightboxOpen || !Vm.IsLightboxVideo)
+            {
+                opened.Dispose();
+                return;
+            }
+
+            DisposeLightboxPlayer();
+
+            var player = new MediaPlayer
+            {
+                AutoPlay = false
+            };
+            _lightboxPlayer = player;
+            _lightboxOpenedSource = opened;
+
+            // Attach MediaPlayer to the visible MediaPlayerElement BEFORE setting Source
+            LightboxVideoPlayer.SetMediaPlayer(player);
+            player.MediaOpened += OnLightboxMediaOpened;
+            player.MediaFailed += OnLightboxMediaFailed;
+            player.Source = opened.Source;
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            App.LogCrash("LightboxVideo.Open", ex, playPath);
+            await TryLightboxVideoFallbackAsync(ex.Message, ct);
+        }
+    }
+
+    private void OnLightboxMediaOpened(MediaPlayer sender, object args)
+    {
+        DispatcherQueue.TryEnqueue(async () =>
+        {
+            if (!ReferenceEquals(_lightboxPlayer, sender)) return;
+            var ct = _lightboxCts?.Token ?? CancellationToken.None;
+            try
+            {
+                var session = sender.PlaybackSession;
+                if (session.NaturalVideoWidth == 0 && session.NaturalVideoHeight == 0)
+                {
+                    try { await Task.Delay(350, ct); } catch (OperationCanceledException) { return; }
+                    if (!ReferenceEquals(_lightboxPlayer, sender)) return;
+
+                    if (session.NaturalVideoWidth == 0 && session.NaturalVideoHeight == 0)
+                    {
+                        App.LogCrash("LightboxVideo.NoVideoTrack", null, $"Video sin pista decodificable (0x0): {_lightboxSourcePath}");
+                        await TryLightboxVideoFallbackAsync("Códec sin soporte nativo", ct);
+                        return;
+                    }
+                }
+
+                SetLightboxVideoStatus(null, showSpinner: false);
+                sender.Play();
+            }
+            catch (Exception ex)
+            {
+                App.LogCrash("LightboxVideo.OnMediaOpened", ex, _lightboxSourcePath);
+            }
+        });
+    }
+
+    private void OnLightboxMediaFailed(MediaPlayer sender, MediaPlayerFailedEventArgs args)
+    {
+        DispatcherQueue.TryEnqueue(async () =>
+        {
+            if (!ReferenceEquals(_lightboxPlayer, sender)) return;
+            var ct = _lightboxCts?.Token ?? CancellationToken.None;
+            var detail = $"{args.Error}: {args.ErrorMessage} ({args.ExtendedErrorCode?.Message})";
+            App.LogCrash("LightboxVideo.MediaFailed", args.ExtendedErrorCode, $"{detail} | {_lightboxSourcePath}");
+            await TryLightboxVideoFallbackAsync(detail, ct);
+        });
+    }
+
+    private async Task TryLightboxVideoFallbackAsync(string reason, CancellationToken ct)
+    {
+        if (ct.IsCancellationRequested || !Vm.IsLightboxOpen || !Vm.IsLightboxVideo) return;
+
+        if (!_lightboxFallbackTried && !string.IsNullOrEmpty(_lightboxSourcePath))
+        {
+            _lightboxFallbackTried = true;
+            DisposeLightboxPlayer();
+            SetLightboxVideoStatus("Preparando vídeo compatible…", showSpinner: true);
+
+            try
+            {
+                var compatPath = await Task.Run(
+                    () => VideoTrimService.CreateCompatiblePreviewMp4Async(_lightboxSourcePath, ct),
+                    ct);
+                if (ct.IsCancellationRequested || !Vm.IsLightboxOpen || !Vm.IsLightboxVideo) return;
+
+                if (!string.IsNullOrEmpty(compatPath) && File.Exists(compatPath))
+                {
+                    await OpenLightboxVideoAsync(compatPath, ct);
+                    return;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                App.LogCrash("LightboxVideo.FallbackFailed", ex, $"{reason} | {_lightboxSourcePath}");
+            }
+        }
+
+        if (Vm.IsLightboxOpen && Vm.IsLightboxVideo)
+        {
+            SetLightboxVideoStatus("No se pudo reproducir este vídeo aquí. Usa «Abrir externamente» arriba.", showSpinner: false);
         }
     }
 
@@ -756,7 +929,7 @@ public sealed partial class MainPage : Page
             try { trimCts?.Cancel(); } catch { }
         };
 
-        _ = trimmer.LoadVideoAsync(filePath);
+        dialog.Opened += (_, _) => _ = trimmer.LoadVideoAsync(filePath);
         SyncGifEligibility();
 
         var result = await dialog.ShowAsync();
@@ -1233,7 +1406,7 @@ public sealed partial class MainPage : Page
             XamlRoot = XamlRoot
         };
 
-        _ = trimmer.LoadVideoAsync(filePath);
+        dialog.Opened += (_, _) => _ = trimmer.LoadVideoAsync(filePath);
 
         if (await dialog.ShowAsync() == ContentDialogResult.Primary)
         {
@@ -2601,9 +2774,9 @@ public sealed partial class MainPage : Page
         Vm.RemoteVideoFrameReady -= OnRemoteVideoFrameReady;
         Vm.PropertyChanged -= OnVmPropertyChanged;
         CloseYouTubeMiniPlayer();
-        LightboxVideoPlayer.Source = null;
-        _lightboxMediaSource?.Dispose();
-        _lightboxMediaSource = null;
+        try { _lightboxCts?.Cancel(); _lightboxCts?.Dispose(); } catch { }
+        _lightboxCts = null;
+        DisposeLightboxPlayer();
         Vm.Dispose();
     }
 }

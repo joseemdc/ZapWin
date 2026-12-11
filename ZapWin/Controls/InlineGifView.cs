@@ -1,15 +1,15 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
-using Windows.Media.Core;
 using Windows.Media.Playback;
+using ZapWin.Services;
 
 namespace ZapWin.Controls;
 
 /// <summary>
 /// Lightweight, self-disposing inline looping GIF/MP4 player for WhatsApp GIF bubbles.
 /// Automatically starts muted looping playback when loaded and disposes its MediaPlayer
-/// and MediaSource on Unloaded so virtualized ListViews never leak memory or handles.
+/// and backing stream on Unloaded so virtualized ListViews never leak memory or handles.
 /// </summary>
 public sealed class InlineGifView : Grid
 {
@@ -31,7 +31,8 @@ public sealed class InlineGifView : Grid
 
     private MediaPlayerElement? _playerElement;
     private MediaPlayer? _player;
-    private MediaSource? _source;
+    private OpenedMediaSource? _openedSource;
+    private CancellationTokenSource? _loadCts;
     private string? _loadedPath;
     private bool _isLoaded;
     private bool _ownsSlot;
@@ -96,29 +97,69 @@ public sealed class InlineGifView : Grid
         }
         _ownsSlot = true;
 
+        _loadCts = new CancellationTokenSource();
+        var ct = _loadCts.Token;
+
+        var element = new MediaPlayerElement
+        {
+            AreTransportControlsEnabled = false,
+            AutoPlay = false,
+            Stretch = Stretch.Uniform,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Stretch,
+            IsHitTestVisible = false
+        };
+        _playerElement = element;
+        _loadedPath = path;
+
+        void StartWhenLoaded()
+        {
+            _ = OpenAndPlayAsync(element, path, ct);
+        }
+
+        element.Loaded += (_, _) => StartWhenLoaded();
+        Children.Add(element);
+    }
+
+    private async Task OpenAndPlayAsync(MediaPlayerElement element, string path, CancellationToken ct)
+    {
+        if (!_isLoaded || ct.IsCancellationRequested || !ReferenceEquals(_playerElement, element)) return;
+
         try
         {
-            _playerElement = new MediaPlayerElement
+            var playPath = path;
+            if (path.EndsWith(".gif", StringComparison.OrdinalIgnoreCase))
             {
-                AreTransportControlsEnabled = false,
-                AutoPlay = true,
-                Stretch = Stretch.Uniform,
-                IsHitTestVisible = false
-            };
-            Children.Add(_playerElement);
+                var compat = await Task.Run(() => VideoTrimService.CreateCompatiblePreviewMp4Async(path, ct), ct);
+                if (string.IsNullOrEmpty(compat) || !File.Exists(compat)) return;
+                playPath = compat;
+            }
 
-            _player = new MediaPlayer
+            var opened = await VideoTrimService.OpenMediaSourceAsync(playPath, ct);
+            if (!_isLoaded || ct.IsCancellationRequested || !ReferenceEquals(_playerElement, element))
+            {
+                opened.Dispose();
+                return;
+            }
+
+            var player = new MediaPlayer
             {
                 IsMuted = true,
                 IsLoopingEnabled = true,
-                AutoPlay = true,
+                AutoPlay = false,
                 Volume = 0
             };
-            _source = MediaSource.CreateFromUri(new Uri(path));
-            _player.Source = _source;
-            _playerElement.SetMediaPlayer(_player);
-            _loadedPath = path;
-            _player.Play();
+
+            _player = player;
+            _openedSource = opened;
+
+            // Attach MediaPlayer to the loaded MediaPlayerElement BEFORE setting Source
+            element.SetMediaPlayer(player);
+            player.MediaOpened += OnMediaOpened;
+            player.Source = opened.Source;
+        }
+        catch (OperationCanceledException)
+        {
         }
         catch
         {
@@ -126,9 +167,21 @@ public sealed class InlineGifView : Grid
         }
     }
 
+    private void OnMediaOpened(MediaPlayer sender, object args)
+    {
+        DispatcherQueue?.TryEnqueue(() =>
+        {
+            if (!_isLoaded || !ReferenceEquals(_player, sender)) return;
+            try { sender.Play(); } catch { }
+        });
+    }
+
     private void DisposePlayer()
     {
         _loadedPath = null;
+        try { _loadCts?.Cancel(); _loadCts?.Dispose(); } catch { }
+        _loadCts = null;
+
         if (_ownsSlot)
         {
             _ownsSlot = false;
@@ -136,27 +189,31 @@ public sealed class InlineGifView : Grid
         }
         try
         {
+            if (_player is not null)
+            {
+                _player.MediaOpened -= OnMediaOpened;
+                try { _player.Pause(); } catch { }
+                try { _player.Source = null; } catch { }
+            }
             if (_playerElement is not null)
             {
-                _playerElement.SetMediaPlayer(null);
+                try { _playerElement.SetMediaPlayer(null); } catch { }
                 Children.Remove(_playerElement);
                 _playerElement = null;
             }
             if (_player is not null)
             {
-                _player.Pause();
-                _player.Source = null;
-                _player.Dispose();
+                try { _player.Dispose(); } catch { }
                 _player = null;
             }
-            _source?.Dispose();
-            _source = null;
+            _openedSource?.Dispose();
+            _openedSource = null;
         }
         catch
         {
             _playerElement = null;
             _player = null;
-            _source = null;
+            _openedSource = null;
         }
     }
 }
