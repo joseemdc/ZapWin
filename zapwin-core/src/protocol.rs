@@ -606,6 +606,8 @@ pub struct QuotedDto {
 pub struct ReactionDto {
     pub emoji: String,
     pub sender: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sender_name: Option<String>,
     pub from_me: bool,
 }
 

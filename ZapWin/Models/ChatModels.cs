@@ -64,12 +64,70 @@ public sealed class SearchResultItem : ObservableObject
             : string.Empty;
 }
 
+public sealed class ReactionDetailItem : ObservableObject
+{
+    public required string Emoji { get; init; }
+    public required string SenderJid { get; init; }
+    public required string SenderName { get; init; }
+    public bool FromMe { get; init; }
+    public string? AvatarPath { get; init; }
+
+    private ImageSource? _avatarImage;
+    private bool _avatarResolved;
+
+    public ImageSource? AvatarImage
+    {
+        get
+        {
+            if (!_avatarResolved)
+            {
+                _avatarResolved = true;
+                _avatarImage = Helpers.ImageCache.GetOrLoad(AvatarPath, decodePixelWidth: 64);
+            }
+            return _avatarImage;
+        }
+    }
+
+    public string Subtitle => FromMe ? "Pulsa para quitar" : string.Empty;
+    public bool HasSubtitle => FromMe;
+
+    public string Initials
+    {
+        get
+        {
+            var trimmed = SenderName.Trim();
+            if (string.IsNullOrEmpty(trimmed)) return "?";
+            var parts = trimmed.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                .Select(p => new string(p.Where(char.IsLetterOrDigit).ToArray()))
+                .Where(p => p.Length > 0)
+                .ToArray();
+            if (parts.Length >= 2) return $"{char.ToUpperInvariant(parts[0][0])}{char.ToUpperInvariant(parts[1][0])}";
+            if (parts.Length == 1) return parts[0].Length >= 2 ? parts[0][..2].ToUpperInvariant() : parts[0].ToUpperInvariant();
+            return "?";
+        }
+    }
+}
+
+public sealed class ReactionFilterTabItem : ObservableObject
+{
+    public required string Key { get; init; }
+    public required string Label { get; init; }
+    public bool IsSelected { get; set; }
+    public double TabOpacity => IsSelected ? 1.0 : 0.72;
+    public Thickness ActiveBorderThickness => IsSelected ? new Thickness(1.2) : new Thickness(0);
+}
+
 public sealed class ReactionChip : ObservableObject
 {
     public required string Emoji { get; init; }
     public int Count { get; init; } = 1;
     public bool FromMe { get; init; }
+    public string ChatId { get; init; } = string.Empty;
+    public string MessageId { get; init; } = string.Empty;
+    public List<ReactionDetailItem> Senders { get; init; } = [];
     public string Display => Count > 1 ? $"{Emoji} {Count}" : Emoji;
+    public string HoverTooltip { get; init; } = string.Empty;
+    public bool IsGrouped => Count > 1;
 }
 
 public sealed class StickerPackItem : ObservableObject
@@ -1083,6 +1141,14 @@ public sealed partial class MessageItem : ObservableObject
     public bool HasTranslation => !string.IsNullOrWhiteSpace(TranslatedText);
     public bool ShowTranslationBox => HasTranslation || IsTranslating;
     public bool CanTranslate => !IsDeleted && !string.IsNullOrWhiteSpace(Text) && Kind is "text" or "image" or "video" or "document";
+    public bool UseInlineTimestamp =>
+        ShowBodyText &&
+        !ShowTranslationBox &&
+        !IsEdited &&
+        !Text.Contains('\n') &&
+        !Text.Contains('\r') &&
+        Text.Length <= 34;
+    public bool UseStackedTimestamp => !UseInlineTimestamp;
     public string TranslationHeaderLabel => IsTranslating
         ? (string.IsNullOrWhiteSpace(TranslationStatusText) ? "Traduciendo localmente…" : TranslationStatusText)
         : $"Traducido del {Services.LocalLanguageDetector.GetDisplayNameEs(TranslatedFromLang)} (local)";
@@ -1092,6 +1158,8 @@ public sealed partial class MessageItem : ObservableObject
     {
         OnPropertyChanged(nameof(HasTranslation));
         OnPropertyChanged(nameof(ShowTranslationBox));
+        OnPropertyChanged(nameof(UseInlineTimestamp));
+        OnPropertyChanged(nameof(UseStackedTimestamp));
         OnPropertyChanged(nameof(TranslationHeaderLabel));
         OnPropertyChanged(nameof(TranslateMenuText));
     }
@@ -1099,6 +1167,8 @@ public sealed partial class MessageItem : ObservableObject
     partial void OnIsTranslatingChanged(bool value)
     {
         OnPropertyChanged(nameof(ShowTranslationBox));
+        OnPropertyChanged(nameof(UseInlineTimestamp));
+        OnPropertyChanged(nameof(UseStackedTimestamp));
         OnPropertyChanged(nameof(TranslationHeaderLabel));
     }
     partial void OnTranslationStatusTextChanged(string value) => OnPropertyChanged(nameof(TranslationHeaderLabel));
@@ -1373,17 +1443,84 @@ public sealed partial class MessageItem : ObservableObject
         MapImage = null;
     }
 
-    public void SetReactions(IEnumerable<ReactionDto> rawReactions)
+    public List<ReactionDetailItem> ReactionDetails { get; } = [];
+
+    public void SetReactions(
+        IEnumerable<ReactionDto> rawReactions,
+        Func<string, bool, string?, (string DisplayName, string? AvatarPath)>? senderResolver = null)
     {
         Reactions.Clear();
-        var grouped = rawReactions
-            .Where(r => !string.IsNullOrEmpty(r.Emoji))
-            .GroupBy(r => r.Emoji)
-            .Select(g => new ReactionChip
+        ReactionDetails.Clear();
+
+        var valid = rawReactions.Where(r => !string.IsNullOrEmpty(r.Emoji)).ToList();
+        foreach (var r in valid)
+        {
+            string displayName;
+            string? avatarPath = null;
+            if (senderResolver is not null)
             {
-                Emoji = g.Key,
-                Count = g.Count(),
-                FromMe = g.Any(x => x.FromMe)
+                (displayName, avatarPath) = senderResolver(r.Sender, r.FromMe, r.SenderName);
+            }
+            else if (r.FromMe || string.Equals(r.Sender, "me", StringComparison.OrdinalIgnoreCase))
+            {
+                displayName = "Tú";
+            }
+            else if (!string.IsNullOrWhiteSpace(r.SenderName))
+            {
+                displayName = r.SenderName.Trim();
+            }
+            else
+            {
+                displayName = FormatFallbackSender(r.Sender);
+            }
+
+            ReactionDetails.Add(new ReactionDetailItem
+            {
+                Emoji = r.Emoji,
+                SenderJid = r.Sender,
+                SenderName = displayName,
+                FromMe = r.FromMe,
+                AvatarPath = avatarPath
+            });
+        }
+
+        // Put user's own reaction first for quick access
+        ReactionDetails.Sort((a, b) => b.FromMe.CompareTo(a.FromMe));
+
+        var grouped = ReactionDetails
+            .GroupBy(r => r.Emoji)
+            .Select(g =>
+            {
+                var senders = g.ToList();
+                var isChannelAggregate = senders.All(s => s.SenderJid.StartsWith("ch_", StringComparison.Ordinal));
+                string tooltip;
+                if (isChannelAggregate)
+                {
+                    tooltip = senders.Count == 1 ? "1 reacción" : $"{senders.Count} reacciones";
+                }
+                else
+                {
+                    var names = senders.Select(s => s.SenderName).Where(n => !string.IsNullOrWhiteSpace(n)).ToList();
+                    tooltip = names.Count switch
+                    {
+                        0 => g.Key,
+                        1 => names[0],
+                        2 => $"{names[0]} y {names[1]}",
+                        3 => $"{names[0]}, {names[1]} y {names[2]}",
+                        _ => $"{names[0]}, {names[1]}, {names[2]} y {names.Count - 3} más · Pulsa para ver lista"
+                    };
+                }
+
+                return new ReactionChip
+                {
+                    Emoji = g.Key,
+                    Count = senders.Count,
+                    FromMe = senders.Any(x => x.FromMe),
+                    ChatId = ChatId,
+                    MessageId = Id,
+                    Senders = senders,
+                    HoverTooltip = tooltip
+                };
             });
 
         foreach (var chip in grouped)
@@ -1391,6 +1528,17 @@ public sealed partial class MessageItem : ObservableObject
             Reactions.Add(chip);
         }
         OnPropertyChanged(nameof(HasReactions));
+    }
+
+    private static string FormatFallbackSender(string sender)
+    {
+        if (string.IsNullOrWhiteSpace(sender)) return "Contacto";
+        var bare = sender.Split('@')[0].Split(':')[0];
+        if (bare.Length >= 7 && bare.All(char.IsDigit))
+        {
+            return ChatItem.FormatPhoneFromJidOrNumber(bare, sender) ?? $"+{bare}";
+        }
+        return string.IsNullOrWhiteSpace(bare) ? "Contacto" : bare;
     }
 
     public void SetPoll(PollDto? poll)
@@ -1446,6 +1594,8 @@ public sealed partial class MessageItem : ObservableObject
         OnPropertyChanged(nameof(NeedsMediaDownload));
         OnPropertyChanged(nameof(ViewOnceBadgeText));
         OnPropertyChanged(nameof(ShowBodyText));
+        OnPropertyChanged(nameof(UseInlineTimestamp));
+        OnPropertyChanged(nameof(UseStackedTimestamp));
         OnPropertyChanged(nameof(DocumentSubtitle));
     }
 
@@ -1473,6 +1623,8 @@ public sealed partial class MessageItem : ObservableObject
     {
         _youtubeVideoIdResolved = false;
         OnPropertyChanged(nameof(ShowBodyText));
+        OnPropertyChanged(nameof(UseInlineTimestamp));
+        OnPropertyChanged(nameof(UseStackedTimestamp));
         OnPropertyChanged(nameof(YouTubeVideoId));
         OnPropertyChanged(nameof(IsYouTubeLink));
     }
@@ -1513,7 +1665,12 @@ public sealed partial class MessageItem : ObservableObject
         OnPropertyChanged(nameof(BubbleMaxWidth));
     }
     partial void OnMapImageChanged(ImageSource? value) => OnPropertyChanged(nameof(HasMapImage));
-    partial void OnIsEditedChanged(bool value) => OnPropertyChanged(nameof(TimestampLabel));
+    partial void OnIsEditedChanged(bool value)
+    {
+        OnPropertyChanged(nameof(TimestampLabel));
+        OnPropertyChanged(nameof(UseInlineTimestamp));
+        OnPropertyChanged(nameof(UseStackedTimestamp));
+    }
     partial void OnIsStarredChanged(bool value) => OnPropertyChanged(nameof(StarMenuText));
     partial void OnIsPlayingAudioChanged(bool value)
     {
@@ -1635,6 +1792,7 @@ public sealed class ReactionDto
 {
     [JsonPropertyName("emoji")] public string Emoji { get; set; } = string.Empty;
     [JsonPropertyName("sender")] public string Sender { get; set; } = string.Empty;
+    [JsonPropertyName("sender_name")] public string? SenderName { get; set; }
     [JsonPropertyName("from_me")] public bool FromMe { get; set; }
 }
 

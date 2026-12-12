@@ -4256,6 +4256,7 @@ impl Worker {
                                     (0..capped).map(move |idx| ReactionDto {
                                         emoji: r.code.clone(),
                                         sender: format!("ch_{idx}"),
+                                        sender_name: None,
                                         from_me: false,
                                     })
                                 })

@@ -952,6 +952,12 @@ public sealed partial class MainPage : Page
 
     private void OnEscapeShortcutInvoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
+        if (ReactionsDetailPopup.IsOpen)
+        {
+            args.Handled = true;
+            ReactionsDetailPopup.IsOpen = false;
+            return;
+        }
         if (MessageContextPopup.IsOpen)
         {
             args.Handled = true;
@@ -3218,6 +3224,65 @@ public sealed partial class MainPage : Page
         {
             await Vm.DeleteMessageInternalAsync(msg, forEveryone: true);
         }
+    }
+
+    private void OnReactionChipClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement fe) return;
+        var chip = (fe.Tag as ReactionChip) ?? (fe.DataContext as ReactionChip);
+        if (chip is null) return;
+
+        if (!Vm.PrepareReactionPopup(chip)) return;
+
+        Windows.Foundation.Point anchor;
+        try
+        {
+            anchor = fe.TransformToVisual(this).TransformPoint(new Windows.Foundation.Point(0, fe.ActualHeight + 6));
+        }
+        catch
+        {
+            anchor = new Windows.Foundation.Point(ActualWidth * 0.5, ActualHeight * 0.45);
+        }
+
+        double pageW = ActualWidth > 0 ? ActualWidth : 1100;
+        double pageH = ActualHeight > 0 ? ActualHeight : 760;
+        const double popupW = 296.0;
+        const double popupH = 340.0;
+
+        double left = Math.Clamp(anchor.X, 12, Math.Max(12, pageW - popupW - 12));
+        double top = (anchor.Y + popupH <= pageH - 12)
+            ? Math.Max(12, anchor.Y)
+            : Math.Clamp(anchor.Y - fe.ActualHeight - 240, 12, Math.Max(12, pageH - popupH - 12));
+
+        MessageContextPopup.IsOpen = false;
+        ReactionsDetailPopup.IsOpen = false;
+        ReactionsDetailPopup.HorizontalOffset = Math.Round(left);
+        ReactionsDetailPopup.VerticalOffset = Math.Round(top);
+        ReactionsDetailPopup.IsOpen = true;
+        FluentMotion.AnimatePopIn(ReactionsDetailCard, startScale: 0.92f, durationMs: 185, offsetY: 6f);
+    }
+
+    private void OnCloseReactionsPopupClick(object sender, RoutedEventArgs e)
+    {
+        ReactionsDetailPopup.IsOpen = false;
+    }
+
+    private void OnReactionPopupTabClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.Tag is string key)
+        {
+            Vm.FilterReactionPopup(key);
+        }
+    }
+
+    private async void OnReactionDetailItemClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement fe) return;
+        var detail = (fe.Tag as ReactionDetailItem) ?? (fe.DataContext as ReactionDetailItem);
+        if (detail is null || !detail.FromMe) return;
+
+        ReactionsDetailPopup.IsOpen = false;
+        await Vm.RemoveOwnReactionFromPopupAsync(detail);
     }
 
     private async void OnQuickReactClick(object sender, RoutedEventArgs e)

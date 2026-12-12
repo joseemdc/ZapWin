@@ -2910,6 +2910,7 @@ impl Archive {
             by_chat.entry(orig_cid.clone()).or_default().push(idx);
         }
         let mut reactions_map: HashMap<(String, String), Vec<ReactionDto>> = HashMap::new();
+        let mut rx_name_cache: HashMap<String, String> = HashMap::new();
         for (orig_cid, indices) in &by_chat {
             if indices.is_empty() {
                 continue;
@@ -2924,19 +2925,25 @@ impl Archive {
             for &i in indices {
                 bind_vals.push(&all_rows[i].1.id);
             }
-            let iter = stmt.query_map(rusqlite::params_from_iter(bind_vals), |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    ReactionDto {
-                        emoji: row.get(1)?,
-                        sender: row.get(2)?,
-                        from_me: row.get::<_, i32>(3)? != 0,
-                    },
-                ))
-            })?;
-            for item in iter {
-                let (mid, rx) = item?;
-                reactions_map.entry((orig_cid.clone(), mid)).or_default().push(rx);
+            let raw_rows: Vec<(String, String, String, bool)> = stmt
+                .query_map(rusqlite::params_from_iter(bind_vals), |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, i32>(3)? != 0,
+                    ))
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            drop(stmt);
+            for (mid, emoji, sender, from_me) in raw_rows {
+                let sname = self.resolve_reaction_sender_name(&sender, from_me, &mut rx_name_cache);
+                reactions_map.entry((orig_cid.clone(), mid)).or_default().push(ReactionDto {
+                    emoji,
+                    sender,
+                    sender_name: Some(sname),
+                    from_me,
+                });
             }
         }
 
@@ -3288,20 +3295,61 @@ impl Archive {
         out
     }
 
+    fn resolve_reaction_sender_name(
+        &self,
+        sender: &str,
+        from_me: bool,
+        cache: &mut HashMap<String, String>,
+    ) -> String {
+        if from_me || sender.eq_ignore_ascii_case("me") {
+            return "Tú".to_owned();
+        }
+        if let Some(cached) = cache.get(sender) {
+            return cached.clone();
+        }
+        let resolved = self
+            .contact_name(sender)
+            .or_else(|| self.sender_name_from_messages(sender))
+            .or_else(|| self.resolve_phone_for_jid(sender))
+            .unwrap_or_else(|| {
+                let bare = sender.split('@').next().unwrap_or(sender);
+                let bare = bare.split(':').next().unwrap_or(bare);
+                if !bare.is_empty() && bare.chars().all(|c| c.is_ascii_digit()) {
+                    format!("+{bare}")
+                } else if !bare.is_empty() {
+                    bare.to_owned()
+                } else {
+                    "Contacto".to_owned()
+                }
+            });
+        cache.insert(sender.to_owned(), resolved.clone());
+        resolved
+    }
+
     fn reactions_for(&self, chat_id: &str, message_id: &str) -> Result<Vec<ReactionDto>> {
         let mut stmt = self.conn.prepare(
             "SELECT emoji, sender, from_me FROM reactions WHERE chat_id = ?1 AND message_id = ?2",
         )?;
-        let iter = stmt.query_map(params![chat_id, message_id], |row| {
-            Ok(ReactionDto {
-                emoji: row.get(0)?,
-                sender: row.get(1)?,
-                from_me: row.get::<_, i32>(2)? != 0,
-            })
-        })?;
-        let mut out = Vec::new();
-        for item in iter {
-            out.push(item?);
+        let raw_rows: Vec<(String, String, bool)> = stmt
+            .query_map(params![chat_id, message_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i32>(2)? != 0,
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(stmt);
+        let mut cache: HashMap<String, String> = HashMap::new();
+        let mut out = Vec::with_capacity(raw_rows.len());
+        for (emoji, sender, from_me) in raw_rows {
+            let sname = self.resolve_reaction_sender_name(&sender, from_me, &mut cache);
+            out.push(ReactionDto {
+                emoji,
+                sender,
+                sender_name: Some(sname),
+                from_me,
+            });
         }
         Ok(out)
     }

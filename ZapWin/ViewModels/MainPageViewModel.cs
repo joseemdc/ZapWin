@@ -123,6 +123,17 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     public ObservableCollection<GroupMemberItem> SelectedGroupMembers { get; } = [];
     public ObservableCollection<GroupMemberItem> MentionSuggestions { get; } = [];
     public ObservableCollection<WallpaperSwatchItem> WallpaperSwatches { get; } = [];
+    public ObservableCollection<ReactionFilterTabItem> ReactionPopupTabs { get; } = [];
+    public ObservableCollection<ReactionDetailItem> ReactionPopupItems { get; } = [];
+
+    [ObservableProperty]
+    public partial string ReactionPopupTitle { get; set; } = "Reacciones";
+
+    [ObservableProperty]
+    public partial bool ShowReactionPopupTabs { get; set; }
+
+    private MessageItem? _reactionPopupMessage;
+    private string _reactionPopupActiveFilter = string.Empty;
 
     private readonly Dictionary<string, string> _pendingMentions = new(StringComparer.OrdinalIgnoreCase);
     private int _mentionTriggerIndex = -1;
@@ -3763,15 +3774,145 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                     else
                     {
                         if (existing is not null) dto.Reactions.Remove(existing);
-                        dto.Reactions.Add(new ReactionDto { Emoji = emoji, Sender = "me", FromMe = true });
+                        dto.Reactions.Add(new ReactionDto { Emoji = emoji, Sender = "me", SenderName = "Tú", FromMe = true });
                     }
-                    msg.SetReactions(dto.Reactions);
+                    msg.SetReactions(dto.Reactions, (s, fm, nm) => ResolveReactionSender(s, fm, nm, msg.ChatId));
                 }
             }
             return;
         }
 
         await _core.ReactAsync(msg.ChatId, msg.Id, emoji);
+    }
+
+    public (string DisplayName, string? AvatarPath) ResolveReactionSender(
+        string senderJid,
+        bool fromMe,
+        string? explicitName,
+        string chatId)
+    {
+        if (fromMe || string.Equals(senderJid, "me", StringComparison.OrdinalIgnoreCase))
+        {
+            var myAvatar = !string.IsNullOrWhiteSpace(_meRawJid) ? ResolveKnownAvatarPath(_meRawJid) : null;
+            return ("Tú", myAvatar);
+        }
+
+        var chat = _allChats.FirstOrDefault(c => c.Id == chatId);
+        string? avatar = ResolveKnownAvatarPath(senderJid);
+        if (avatar is null && chat is not null && !chat.IsGroup)
+        {
+            avatar = chat.AvatarPath;
+        }
+
+        if (!string.IsNullOrWhiteSpace(explicitName))
+        {
+            return (explicitName.Trim(), avatar);
+        }
+
+        if (!string.IsNullOrWhiteSpace(senderJid))
+        {
+            var bare = senderJid.Split('@')[0].Split(':')[0];
+            var member = SelectedGroupMembers.FirstOrDefault(m =>
+                string.Equals(m.Jid, senderJid, StringComparison.OrdinalIgnoreCase) ||
+                (!string.IsNullOrEmpty(bare) && m.Jid.StartsWith(bare + "@", StringComparison.OrdinalIgnoreCase)));
+            if (member is not null && !string.IsNullOrWhiteSpace(member.Name))
+            {
+                return (member.Name, avatar ?? ResolveKnownAvatarPath(member.Jid));
+            }
+
+            var contact = Contacts.FirstOrDefault(c =>
+                string.Equals(c.Jid, senderJid, StringComparison.OrdinalIgnoreCase) ||
+                (!string.IsNullOrEmpty(bare) && c.Jid.StartsWith(bare + "@", StringComparison.OrdinalIgnoreCase)));
+            if (contact is not null && !string.IsNullOrWhiteSpace(contact.Name))
+            {
+                return (contact.Name, avatar);
+            }
+
+            if (chat is not null && !chat.IsGroup && !string.IsNullOrWhiteSpace(chat.Name))
+            {
+                return (chat.Name, avatar);
+            }
+
+            if (bare.Length >= 7 && bare.All(char.IsDigit))
+            {
+                return (ChatItem.FormatPhoneFromJidOrNumber(bare, senderJid) ?? $"+{bare}", avatar);
+            }
+            if (!string.IsNullOrWhiteSpace(bare))
+            {
+                return (bare, avatar);
+            }
+        }
+
+        return (chat is not null && !chat.IsGroup && !string.IsNullOrWhiteSpace(chat.Name) ? chat.Name : "Contacto", avatar);
+    }
+
+    public bool PrepareReactionPopup(ReactionChip chip)
+    {
+        var msg = Messages.FirstOrDefault(m => m.Id == chip.MessageId && m.ChatId == chip.ChatId)
+            ?? Messages.FirstOrDefault(m => m.Id == chip.MessageId);
+        if (msg is null || msg.ReactionDetails.Count == 0)
+        {
+            return false;
+        }
+
+        _reactionPopupMessage = msg;
+        _reactionPopupActiveFilter = msg.Reactions.Count > 1 ? chip.Emoji : string.Empty;
+        RebuildReactionPopupView();
+        return true;
+    }
+
+    public void FilterReactionPopup(string emojiKey)
+    {
+        _reactionPopupActiveFilter = emojiKey ?? string.Empty;
+        RebuildReactionPopupView();
+    }
+
+    public async Task RemoveOwnReactionFromPopupAsync(ReactionDetailItem detail)
+    {
+        if (!detail.FromMe || _reactionPopupMessage is null) return;
+        await ReactInternalAsync(_reactionPopupMessage, string.Empty);
+    }
+
+    private void RebuildReactionPopupView()
+    {
+        ReactionPopupTabs.Clear();
+        ReactionPopupItems.Clear();
+        if (_reactionPopupMessage is null) return;
+
+        int total = _reactionPopupMessage.ReactionDetails.Count;
+        ReactionPopupTitle = total == 1 ? "1 reacción" : $"{total} reacciones";
+
+        bool hasMultipleEmojiGroups = _reactionPopupMessage.Reactions.Count > 1;
+        ShowReactionPopupTabs = hasMultipleEmojiGroups;
+        if (hasMultipleEmojiGroups)
+        {
+            ReactionPopupTabs.Add(new ReactionFilterTabItem
+            {
+                Key = string.Empty,
+                Label = $"Todas {total}",
+                IsSelected = string.IsNullOrEmpty(_reactionPopupActiveFilter)
+            });
+            foreach (var group in _reactionPopupMessage.Reactions)
+            {
+                ReactionPopupTabs.Add(new ReactionFilterTabItem
+                {
+                    Key = group.Emoji,
+                    Label = $"{group.Emoji} {group.Count}",
+                    IsSelected = string.Equals(_reactionPopupActiveFilter, group.Emoji, StringComparison.Ordinal)
+                });
+            }
+        }
+
+        var items = string.IsNullOrEmpty(_reactionPopupActiveFilter)
+            ? _reactionPopupMessage.ReactionDetails
+            : _reactionPopupMessage.ReactionDetails
+                .Where(d => string.Equals(d.Emoji, _reactionPopupActiveFilter, StringComparison.Ordinal))
+                .ToList();
+
+        foreach (var item in items)
+        {
+            ReactionPopupItems.Add(item);
+        }
     }
 
     public async Task DownloadOrOpenMediaAsync(MessageItem msg)
@@ -5826,7 +5967,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                                     if (!string.IsNullOrEmpty(ev.Message.StickerAudioPath)) existing.StickerAudioPath = ev.Message.StickerAudioPath;
                                     if (ev.Message.Poll is not null) existing.SetPoll(ev.Message.Poll);
                                 }
-                                existing.SetReactions(ev.Message.Reactions);
+                                existing.SetReactions(ev.Message.Reactions, (s, fm, nm) => ResolveReactionSender(s, fm, nm, existing.ChatId));
                             }
                         }
 
@@ -6851,7 +6992,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         item.MediaPath = dto.MediaPath;
         item.RefreshLinkThumbImage();
         item.SetPoll(dto.Poll);
-        item.SetReactions(dto.Reactions);
+        item.SetReactions(dto.Reactions, (s, fm, nm) => ResolveReactionSender(s, fm, nm, dto.ChatId));
         if (_translator is not null && item.CanTranslate)
         {
             var cachedTrans = _translator.TryGetCached(dto.ChatId, dto.Id, dto.Text, ActiveTranslationTargetLang);
