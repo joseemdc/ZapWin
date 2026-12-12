@@ -484,6 +484,8 @@ pub struct ChatDto {
     pub phone: Option<String>,
     pub is_group: bool,
     pub last_message: String,
+    #[serde(default)]
+    pub last_sender_name: String,
     pub last_timestamp: i64,
     pub last_from_me: bool,
     pub last_status: String,

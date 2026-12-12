@@ -110,12 +110,15 @@ public sealed partial class MainPage : Page
         ChatsPaneColumn.Width = new GridLength(Vm.SavedChatListWidth);
         Vm.UpdateEffectiveDarkTheme(ActualTheme == ElementTheme.Dark);
         UpdateRailSelectionIndicator(animate: false);
+        ApplySurfaceMaterialOpacity();
+        UpdateInfoPaneCompactLayout();
     }
 
     private void OnActualThemeChanged(FrameworkElement sender, object args)
     {
         Vm.UpdateEffectiveDarkTheme(ActualTheme == ElementTheme.Dark);
         UpdateRailSelectionIndicator(animate: false);
+        ApplySurfaceMaterialOpacity();
     }
 
     private void OnNavRailLoaded(object sender, RoutedEventArgs e)
@@ -241,29 +244,140 @@ public sealed partial class MainPage : Page
             EmojiStickerFlyout.Hide();
             UpdateRailSelectionIndicator(animate: true);
         }
+        else if (e.PropertyName is nameof(MainPageViewModel.IsInfoPaneOpen) or nameof(MainPageViewModel.ShowConversationView))
+        {
+            UpdateInfoPaneCompactLayout();
+            ApplySurfaceMaterialOpacity();
+        }
     }
 
     private void OnThemeChangeRequested(ElementTheme theme)
     {
         _hostWindow?.ApplyTheme(theme);
         Vm.UpdateEffectiveDarkTheme(ActualTheme == ElementTheme.Dark);
+        ApplySurfaceMaterialOpacity();
     }
 
     private void OnWindowMaterialChangeRequested(string material, double acrylicOpacity)
     {
         _hostWindow?.ApplyWindowMaterial(material, acrylicOpacity);
+        ApplySurfaceMaterialOpacity();
     }
 
     private void OnAcrylicOpacityChangeRequested(double opacity)
     {
         _hostWindow?.ApplyAcrylicOpacity(opacity);
+        ApplySurfaceMaterialOpacity();
+    }
+
+    private void ApplySurfaceMaterialOpacity()
+    {
+        if (ChatsPaneBorder is null || ChatInfoDrawer is null || NavRailBorder is null || MainWorkspaceBorder is null)
+        {
+            return;
+        }
+
+        bool isHighContrast = false;
+        try { isHighContrast = new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast; } catch { }
+
+        if (isHighContrast)
+        {
+            ChatsPaneBorder.ClearValue(Border.BackgroundProperty);
+            ChatInfoDrawer.ClearValue(Border.BackgroundProperty);
+            NavRailBorder.ClearValue(Border.BackgroundProperty);
+            MainWorkspaceBorder.ClearValue(Border.BackgroundProperty);
+            return;
+        }
+
+        bool isDark = ActualTheme == ElementTheme.Dark;
+
+        if (Vm.IsAcrylicMaterialSelected)
+        {
+            // Keep ChatsPaneBorder and ChatInfoDrawer 100% identical and live-coupled to the Acrylic Opacity slider.
+            double op = Math.Clamp(Vm.AcrylicOpacityPercent / 100.0, 0.15, 0.95);
+            byte paneAlpha = isDark
+                ? (byte)Math.Round(10.0 + op * 96.0)
+                : (byte)Math.Round(22.0 + op * 140.0);
+            var paneColor = isDark
+                ? Color.FromArgb(paneAlpha, 0x20, 0x20, 0x20)
+                : Color.FromArgb(paneAlpha, 0xFF, 0xFF, 0xFF);
+            var paneBrush = new SolidColorBrush(paneColor);
+
+            ChatsPaneBorder.Background = paneBrush;
+            ChatInfoDrawer.Background = paneBrush;
+
+            byte railAlpha = isDark
+                ? (byte)Math.Round(paneAlpha * 0.50)
+                : (byte)Math.Round(paneAlpha * 0.14);
+            NavRailBorder.Background = new SolidColorBrush(Color.FromArgb(railAlpha, 0x00, 0x00, 0x00));
+
+            if (Vm.ShowConversationView)
+            {
+                // Transparent underneath VIEW A so ChatInfoDrawer sits directly over SystemBackdrop (zero double-tinting).
+                MainWorkspaceBorder.Background = new SolidColorBrush(Color.FromArgb(0, 0, 0, 0));
+            }
+            else
+            {
+                byte workAlpha = isDark
+                    ? (byte)Math.Round(8.0 + op * 76.0)
+                    : (byte)Math.Round(18.0 + op * 112.0);
+                MainWorkspaceBorder.Background = new SolidColorBrush(isDark
+                    ? Color.FromArgb(workAlpha, 0x18, 0x1B, 0x1E)
+                    : Color.FromArgb(workAlpha, 0xF5, 0xF7, 0xF9));
+            }
+        }
+        else
+        {
+            ChatsPaneBorder.ClearValue(Border.BackgroundProperty);
+            ChatInfoDrawer.ClearValue(Border.BackgroundProperty);
+            NavRailBorder.ClearValue(Border.BackgroundProperty);
+
+            if (Vm.ShowConversationView)
+            {
+                // Keep VIEW A transparent so ChatInfoDrawer uses exact ChatListSurfaceBrush over Mica, identical to ChatsPaneBorder.
+                MainWorkspaceBorder.Background = new SolidColorBrush(Color.FromArgb(0, 0, 0, 0));
+            }
+            else
+            {
+                MainWorkspaceBorder.ClearValue(Border.BackgroundProperty);
+            }
+        }
+    }
+
+    private void OnConversationWorkspaceSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        UpdateInfoPaneCompactLayout();
+    }
+
+    private void UpdateInfoPaneCompactLayout()
+    {
+        if (ConversationWorkspaceGrid is null || ConversationChatPane is null || ChatInfoDrawer is null)
+        {
+            return;
+        }
+
+        double workspaceWidth = ConversationWorkspaceGrid.ActualWidth;
+        if (workspaceWidth <= 0 && MainWorkspaceBorder is not null)
+        {
+            workspaceWidth = MainWorkspaceBorder.ActualWidth;
+        }
+
+        // Below 680px of workspace width, a 304px side drawer makes the chat cramped -> switch Info to full-width overlay.
+        bool compact = Vm.ShowConversationView && Vm.IsInfoPaneOpen && workspaceWidth > 0 && workspaceWidth < 680.0;
+
+        Vm.IsInfoPaneCompactOverlay = compact;
+        ConversationChatPane.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+        Grid.SetColumn(ChatInfoDrawer, compact ? 0 : 1);
+        Grid.SetColumnSpan(ChatInfoDrawer, compact ? 2 : 1);
+        ChatInfoDrawer.Width = compact ? double.NaN : 304.0;
+        ChatInfoDrawer.BorderThickness = compact ? new Thickness(0) : new Thickness(1, 0, 0, 0);
     }
 
     private void OnFloatingHeaderSizeChanged(object sender, SizeChangedEventArgs e)
     {
         if (MessagesTopSpacer is not null)
         {
-            MessagesTopSpacer.Height = Math.Max(78.0, e.NewSize.Height + 20.0);
+            MessagesTopSpacer.Height = Math.Max(58.0, e.NewSize.Height + 14.0);
         }
     }
 
@@ -516,21 +630,38 @@ public sealed partial class MainPage : Page
 
     private ScrollViewer? _messagesScrollViewer;
 
-    private void OnMessagesListViewLoaded(object sender, RoutedEventArgs e)
+    private void EnsureMessagesScrollViewerAttached()
     {
-        if (_messagesScrollViewer is not null) return;
+        if (_messagesScrollViewer is not null || MessagesListView is null) return;
         _messagesScrollViewer = FindDescendant<ScrollViewer>(MessagesListView);
         if (_messagesScrollViewer is not null)
         {
             _messagesScrollViewer.ViewChanged += OnMessagesScrollViewChanged;
+            UpdateScrollToBottomVisibility();
         }
+    }
+
+    private void OnMessagesListViewLoaded(object sender, RoutedEventArgs e)
+    {
+        EnsureMessagesScrollViewerAttached();
+    }
+
+    private void OnMessagesListViewSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        EnsureMessagesScrollViewerAttached();
+        UpdateScrollToBottomVisibility();
     }
 
     private void OnMessagesScrollViewChanged(object? sender, ScrollViewerViewChangedEventArgs e)
     {
+        UpdateScrollToBottomVisibility();
+    }
+
+    private void UpdateScrollToBottomVisibility()
+    {
         if (_messagesScrollViewer is null) return;
         double distanceFromBottom = _messagesScrollViewer.ScrollableHeight - _messagesScrollViewer.VerticalOffset;
-        Vm.ShowScrollToBottomButton = distanceFromBottom > 180;
+        Vm.ShowScrollToBottomButton = _messagesScrollViewer.ScrollableHeight > 80 && distanceFromBottom > 110;
     }
 
     private static T? FindDescendant<T>(DependencyObject root) where T : DependencyObject
@@ -563,6 +694,7 @@ public sealed partial class MainPage : Page
 
     private void OnMessagesContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
     {
+        EnsureMessagesScrollViewerAttached();
         if (args.InRecycleQueue || args.Item is not MessageItem msg || !msg.AnimateEntrance)
         {
             return;
@@ -617,6 +749,7 @@ public sealed partial class MainPage : Page
             {
                 try
                 {
+                    EnsureMessagesScrollViewerAttached();
                     if (animate && _messagesScrollViewer is not null)
                     {
                         MessagesListView.UpdateLayout();
@@ -639,8 +772,81 @@ public sealed partial class MainPage : Page
     {
         DispatcherQueue.TryEnqueue(() =>
         {
-            try { MessagesListView.ScrollIntoView(target, ScrollIntoViewAlignment.Leading); } catch { }
+            try
+            {
+                EnsureMessagesScrollViewerAttached();
+                MessagesListView.ScrollIntoView(target, ScrollIntoViewAlignment.Default);
+                DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+                {
+                    try
+                    {
+                        if (MessagesListView.ContainerFromItem(target) is ListViewItem container)
+                        {
+                            if (_messagesScrollViewer is not null)
+                            {
+                                var pt = container.TransformToVisual(MessagesListView)
+                                    .TransformPoint(new Windows.Foundation.Point(0, 0));
+                                double topObstruction = (FloatingHeaderHost?.ActualHeight ?? 58.0) + 24.0;
+                                double desiredY = Math.Max(topObstruction, MessagesListView.ActualHeight * 0.36);
+                                double delta = pt.Y - desiredY;
+                                if (Math.Abs(delta) > 8.0)
+                                {
+                                    double nextOffset = Math.Clamp(
+                                        _messagesScrollViewer.VerticalOffset + delta,
+                                        0,
+                                        _messagesScrollViewer.ScrollableHeight);
+                                    _messagesScrollViewer.ChangeView(null, nextOffset, null, disableAnimation: false);
+                                }
+                            }
+                            FlashMessageContainer(container);
+                        }
+                    }
+                    catch { }
+                });
+            }
+            catch { }
         });
+    }
+
+    private async void FlashMessageContainer(ListViewItem container)
+    {
+        try
+        {
+            var prevBg = container.Background;
+            var prevRadius = container.CornerRadius;
+            container.CornerRadius = new CornerRadius(10);
+            container.Background = new SolidColorBrush(ActualTheme == ElementTheme.Dark
+                ? Color.FromArgb(0x38, 0x25, 0xD3, 0x66)
+                : Color.FromArgb(0x28, 0x00, 0xA8, 0x84));
+            await Task.Delay(700);
+            container.Background = prevBg;
+            container.CornerRadius = prevRadius;
+        }
+        catch
+        {
+        }
+    }
+
+    private void OnInChatSearchKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == VirtualKey.Enter)
+        {
+            bool shift = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(CoreVirtualKeyStates.Down);
+            if (shift)
+            {
+                Vm.NavigateSearchNext();
+            }
+            else
+            {
+                Vm.NavigateSearchPrevious();
+            }
+            e.Handled = true;
+        }
+        else if (e.Key == VirtualKey.Escape)
+        {
+            Vm.ToggleChatSearch();
+            e.Handled = true;
+        }
     }
 
     private void OnSearchShortcutInvoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
@@ -2759,11 +2965,7 @@ public sealed partial class MainPage : Page
     {
         if (e.ClickedItem is SearchResultItem result)
         {
-            var match = Vm.Messages.FirstOrDefault(m => m.Id == result.MessageId);
-            if (match is not null)
-            {
-                MessagesListView.ScrollIntoView(match, ScrollIntoViewAlignment.Leading);
-            }
+            Vm.SelectSearchResult(result);
         }
     }
 

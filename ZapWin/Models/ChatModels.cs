@@ -600,6 +600,9 @@ public sealed partial class ChatItem : ObservableObject
     [ObservableProperty]
     public partial string LastStatus { get; set; } = string.Empty;
 
+    [ObservableProperty]
+    public partial string LastSenderName { get; set; } = string.Empty;
+
     public bool HasUnread => UnreadCount > 0;
     public bool IsTyping => !string.IsNullOrEmpty(TypingText);
     public bool ShowLastStatusTick => LastFromMe && !IsTyping && !string.IsNullOrEmpty(LastStatusGlyph);
@@ -617,7 +620,23 @@ public sealed partial class ChatItem : ObservableObject
             "failed" => "!",
             _ => string.Empty
         };
-    public string SubtitlePreview => IsTyping ? TypingText : (string.IsNullOrEmpty(LastMessage) ? "Sin mensajes aún" : LastMessage);
+    public string SubtitlePreview
+    {
+        get
+        {
+            if (IsTyping) return TypingText;
+            if (string.IsNullOrEmpty(LastMessage)) return "Sin mensajes aún";
+            if (IsGroup && !LastFromMe && !string.IsNullOrWhiteSpace(LastSenderName))
+            {
+                var prefix = $"{LastSenderName.Trim()}: ";
+                if (!LastMessage.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    return $"{prefix}{LastMessage}";
+                }
+            }
+            return LastMessage;
+        }
+    }
     public string PinMenuText => IsPinned ? "Desfijar chat" : "Fijar chat";
     public string ArchiveMenuText => IsArchived ? "Desarchivar chat" : "Archivar chat";
     public string MuteMenuText => IsMuted ? "Activar notificaciones" : "Silenciar chat";
@@ -714,6 +733,8 @@ public sealed partial class ChatItem : ObservableObject
     }
 
     partial void OnLastMessageChanged(string value) => OnPropertyChanged(nameof(SubtitlePreview));
+    partial void OnLastSenderNameChanged(string value) => OnPropertyChanged(nameof(SubtitlePreview));
+    partial void OnIsGroupChanged(bool value) => OnPropertyChanged(nameof(SubtitlePreview));
     partial void OnTypingTextChanged(string value)
     {
         OnPropertyChanged(nameof(IsTyping));
@@ -724,6 +745,7 @@ public sealed partial class ChatItem : ObservableObject
     }
     partial void OnLastFromMeChanged(bool value)
     {
+        OnPropertyChanged(nameof(SubtitlePreview));
         OnPropertyChanged(nameof(LastStatusGlyph));
         OnPropertyChanged(nameof(ShowLastStatusTick));
         OnPropertyChanged(nameof(ShowLastUnreadTick));
@@ -1365,6 +1387,7 @@ public sealed class ChatDto
     [JsonPropertyName("last_timestamp")] public long LastTimestamp { get; set; }
     [JsonPropertyName("last_from_me")] public bool LastFromMe { get; set; }
     [JsonPropertyName("last_status")] public string LastStatus { get; set; } = string.Empty;
+    [JsonPropertyName("last_sender_name")] public string LastSenderName { get; set; } = string.Empty;
     [JsonPropertyName("unread_count")] public int UnreadCount { get; set; }
     [JsonPropertyName("is_pinned")] public bool IsPinned { get; set; }
     [JsonPropertyName("is_archived")] public bool IsArchived { get; set; }

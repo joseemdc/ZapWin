@@ -290,6 +290,15 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     public partial bool IsInfoPaneOpen { get; set; }
 
     [ObservableProperty]
+    public partial bool IsInfoPaneCompactOverlay { get; set; }
+
+    [ObservableProperty]
+    public partial int ActiveSearchResultIndex { get; set; } = -1;
+
+    private string? _pendingJumpMessageId;
+    private int _pendingJumpAttempts;
+
+    [ObservableProperty]
     public partial bool HasMoreOlderMessages { get; set; }
 
     [ObservableProperty]
@@ -581,6 +590,11 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     public ImageSource? SelectedChatAvatarImage => SelectedChat?.AvatarImage;
     public ImageSource? PendingAttachmentThumbnail => PendingAttachment?.Thumbnail;
     public bool HasSearchResults => MessageSearchResults.Count > 0;
+    public bool ShowSearchMatchCounter => ChatSearchQuery.Trim().Length >= 2;
+    public string SearchMatchCounterText => MessageSearchResults.Count == 0
+        ? "0 / 0"
+        : $"{Math.Clamp(ActiveSearchResultIndex, 0, MessageSearchResults.Count - 1) + 1} / {MessageSearchResults.Count}";
+    public bool CanNavigateSearchResults => MessageSearchResults.Count > 0;
     public bool HasCallHistory => CallHistory.Count > 0;
     public bool HasStarredMessages => StarredMessages.Count > 0;
     public bool HasCommunities => Communities.Count > 0;
@@ -1116,7 +1130,18 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     {
         if (IsDemoMode)
         {
-            if (_demoMessages.TryGetValue(option.ChatId, out var list))
+            List<MessageDto>? list = null;
+            bool isChannel = false;
+            if (_demoMessages.TryGetValue(option.ChatId, out var chatList))
+            {
+                list = chatList;
+            }
+            else if (_demoChannelMessages.TryGetValue(option.ChatId, out var chList))
+            {
+                list = chList;
+                isChannel = true;
+            }
+            if (list is not null)
             {
                 var dto = list.FirstOrDefault(m => m.Id == option.MessageId);
                 if (dto?.Poll is not null)
@@ -1140,7 +1165,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                         else if (targetOpt.Votes > 0) targetOpt.Votes--;
                         dto.Poll.TotalVotes = (uint)dto.Poll.Options.Sum(o => (int)o.Votes);
 
-                        var uiMsg = Messages.FirstOrDefault(m => m.Id == option.MessageId);
+                        var uiMsg = (isChannel ? ChannelMessages : Messages).FirstOrDefault(m => m.Id == option.MessageId);
                         uiMsg?.SetPoll(dto.Poll);
                     }
                 }
@@ -3469,20 +3494,59 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         }
     }
 
+    partial void OnIsInfoPaneCompactOverlayChanged(bool value)
+    {
+        if (IsDemoMode) return;
+
+        if (value)
+        {
+            // Compact window: Chat Info fully covers the chat pane — pause read receipts so messages aren't marked read while hidden.
+            _ = _core.SetActiveChatAsync(null, false);
+            return;
+        }
+
+        if (SelectedChat is { } activeChat)
+        {
+            bool isForeground = MainWindow.IsAppWindowForeground();
+            _ = _core.SetActiveChatAsync(activeChat.Id, isForeground);
+            if (isForeground && activeChat.UnreadCount > 0)
+            {
+                activeChat.UnreadCount = 0;
+                UpdateTotalUnread();
+                _notifications.ClearChatNotifications(activeChat.Id);
+                _ = _core.MarkReadAsync(activeChat.Id);
+            }
+        }
+    }
+
     public void OnWindowFocusChanged(bool isForeground)
     {
         if (IsDemoMode) return;
 
-        var openId = SelectedChat?.Id;
-        _ = _core.SetActiveChatAsync(openId, isForeground && openId is not null);
+        bool chatVisible = SelectedChat is not null && !IsInfoPaneCompactOverlay;
+        var openId = chatVisible ? SelectedChat!.Id : null;
+        _ = _core.SetActiveChatAsync(openId, isForeground && chatVisible);
 
-        if (isForeground && SelectedChat is { UnreadCount: > 0 } activeChat)
+        if (isForeground && chatVisible && SelectedChat is { UnreadCount: > 0 } activeChat)
         {
             activeChat.UnreadCount = 0;
             UpdateTotalUnread();
             _notifications.ClearChatNotifications(activeChat.Id);
             _ = _core.MarkReadAsync(activeChat.Id);
         }
+    }
+
+    private void NotifySearchStateChanged()
+    {
+        OnPropertyChanged(nameof(HasSearchResults));
+        OnPropertyChanged(nameof(ShowSearchMatchCounter));
+        OnPropertyChanged(nameof(SearchMatchCounterText));
+        OnPropertyChanged(nameof(CanNavigateSearchResults));
+    }
+
+    partial void OnActiveSearchResultIndexChanged(int value)
+    {
+        OnPropertyChanged(nameof(SearchMatchCounterText));
     }
 
     [RelayCommand]
@@ -3493,17 +3557,63 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         {
             ChatSearchQuery = string.Empty;
             MessageSearchResults.Clear();
-            OnPropertyChanged(nameof(HasSearchResults));
+            ActiveSearchResultIndex = -1;
+            _pendingJumpMessageId = null;
+            _pendingJumpAttempts = 0;
+            NotifySearchStateChanged();
         }
+    }
+
+    [RelayCommand]
+    public void NavigateSearchPrevious()
+    {
+        // Search results are ordered newest -> oldest (index 0 = bottom-most match).
+        // Up arrow (↑) moves to an older match higher up in the conversation.
+        if (MessageSearchResults.Count == 0) return;
+        int next = ActiveSearchResultIndex < 0
+            ? 0
+            : (ActiveSearchResultIndex + 1) % MessageSearchResults.Count;
+        JumpToSearchResultAt(next);
+    }
+
+    [RelayCommand]
+    public void NavigateSearchNext()
+    {
+        // Down arrow (↓) moves to a newer match further down in the conversation.
+        if (MessageSearchResults.Count == 0) return;
+        int next = ActiveSearchResultIndex < 0
+            ? 0
+            : (ActiveSearchResultIndex - 1 + MessageSearchResults.Count) % MessageSearchResults.Count;
+        JumpToSearchResultAt(next);
+    }
+
+    public void SelectSearchResult(SearchResultItem result)
+    {
+        int idx = MessageSearchResults.IndexOf(result);
+        if (idx >= 0)
+        {
+            ActiveSearchResultIndex = idx;
+        }
+        JumpToMessageById(result.MessageId);
+    }
+
+    private void JumpToSearchResultAt(int index)
+    {
+        if (index < 0 || index >= MessageSearchResults.Count) return;
+        ActiveSearchResultIndex = index;
+        JumpToMessageById(MessageSearchResults[index].MessageId);
     }
 
     public async Task RunMessageSearchAsync()
     {
         var q = ChatSearchQuery.Trim();
         MessageSearchResults.Clear();
+        ActiveSearchResultIndex = -1;
+        _pendingJumpMessageId = null;
+        _pendingJumpAttempts = 0;
         if (q.Length < 2)
         {
-            OnPropertyChanged(nameof(HasSearchResults));
+            NotifySearchStateChanged();
             return;
         }
 
@@ -3526,10 +3636,13 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                     });
                 }
             }
-            OnPropertyChanged(nameof(HasSearchResults));
+            ActiveSearchResultIndex = MessageSearchResults.Count > 0 ? 0 : -1;
+            NotifySearchStateChanged();
+            if (ActiveSearchResultIndex >= 0) JumpToSearchResultAt(0);
             return;
         }
 
+        NotifySearchStateChanged();
         await _core.SearchMessagesAsync(q, SelectedChat?.Id);
     }
 
@@ -4362,7 +4475,18 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         var match = Messages.FirstOrDefault(m => m.Id == messageId);
         if (match is not null)
         {
+            _pendingJumpMessageId = null;
+            _pendingJumpAttempts = 0;
             ScrollToMessageRequested?.Invoke(match);
+            return;
+        }
+
+        // If the matched message is older than the currently loaded slice, auto-page older messages up to 6 pages.
+        if (!IsDemoMode && SelectedChat is not null && HasMoreOlderMessages && !IsLoadingOlderMessages)
+        {
+            _pendingJumpMessageId = messageId;
+            _pendingJumpAttempts = 1;
+            _ = LoadOlderMessagesAsync();
         }
     }
 
@@ -4461,7 +4585,10 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         IsChatSearchOpen = false;
         ChatSearchQuery = string.Empty;
         MessageSearchResults.Clear();
-        OnPropertyChanged(nameof(HasSearchResults));
+        ActiveSearchResultIndex = -1;
+        _pendingJumpMessageId = null;
+        _pendingJumpAttempts = 0;
+        NotifySearchStateChanged();
 
         _isRestoringDraft = true;
         ComposerText = value is not null && _chatDrafts.TryGetValue(value.Id, out var savedDraft)
@@ -4513,12 +4640,13 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
             return;
         }
 
+        bool chatVisible = !IsInfoPaneCompactOverlay;
         if (!IsDemoMode)
         {
-            _ = _core.SetActiveChatAsync(value.Id, MainWindow.IsAppWindowForeground());
+            _ = _core.SetActiveChatAsync(chatVisible ? value.Id : null, chatVisible && MainWindow.IsAppWindowForeground());
         }
 
-        if (value.UnreadCount > 0)
+        if (chatVisible && value.UnreadCount > 0)
         {
             value.UnreadCount = 0;
             UpdateTotalUnread();
@@ -5011,10 +5139,31 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                             if (added > 0)
                             {
                                 RefreshMessageDateSeparators();
-                                if (anchor is not null)
+                            }
+                            if (!string.IsNullOrEmpty(_pendingJumpMessageId))
+                            {
+                                var jumpMatch = Messages.FirstOrDefault(m => m.Id == _pendingJumpMessageId);
+                                if (jumpMatch is not null)
                                 {
-                                    ScrollToMessageRequested?.Invoke(anchor);
+                                    _pendingJumpMessageId = null;
+                                    _pendingJumpAttempts = 0;
+                                    ScrollToMessageRequested?.Invoke(jumpMatch);
                                 }
+                                else if (added > 0 && HasMoreOlderMessages && _pendingJumpAttempts < 6)
+                                {
+                                    _pendingJumpAttempts++;
+                                    _ = LoadOlderMessagesAsync();
+                                }
+                                else
+                                {
+                                    _pendingJumpMessageId = null;
+                                    _pendingJumpAttempts = 0;
+                                    if (added > 0 && anchor is not null) ScrollToMessageRequested?.Invoke(anchor);
+                                }
+                            }
+                            else if (added > 0 && anchor is not null)
+                            {
+                                ScrollToMessageRequested?.Invoke(anchor);
                             }
                         }
                         else
@@ -5058,7 +5207,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                             ClearChatTyping(ev.Message.ChatId);
                         }
                         bool isSelectedChat = SelectedChat is not null && ev.Message.ChatId == SelectedChat.Id;
-                        bool isViewingInForeground = isSelectedChat && MainWindow.IsAppWindowForeground();
+                        bool isViewingInForeground = isSelectedChat && !IsInfoPaneCompactOverlay && MainWindow.IsAppWindowForeground();
                         if (isSelectedChat)
                         {
                             if (Messages.All(m => m.Id != ev.Message.Id))
@@ -5161,6 +5310,18 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                             }
                         }
 
+                        if (SelectedChannel?.Id == ev.Message.ChatId)
+                        {
+                            var chMsg = ChannelMessages.FirstOrDefault(m => m.Id == ev.Message.Id);
+                            if (chMsg is not null)
+                            {
+                                if (!string.IsNullOrEmpty(ev.Message.Text)) chMsg.Text = ev.Message.Text;
+                                if (!string.IsNullOrEmpty(ev.Message.MediaPath)) chMsg.MediaPath = ev.Message.MediaPath;
+                                if (ev.Message.Poll is not null) chMsg.SetPoll(ev.Message.Poll);
+                                chMsg.SetReactions(ev.Message.Reactions);
+                            }
+                        }
+
                         if (!string.IsNullOrEmpty(ev.Message.MediaPath))
                         {
                             var infoDoc = InfoMediaDocs.FirstOrDefault(m => m.Id == ev.Message.Id);
@@ -5257,7 +5418,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                         ChannelMessages.Clear();
                         foreach (var dto in ev.Messages)
                         {
-                            ChannelMessages.Add(MapMessage(dto, false));
+                            ChannelMessages.Add(MapMessage(dto, false, allowAutoDownload: false));
                         }
                         OnPropertyChanged(nameof(HasChannelMessages));
                     }
@@ -5288,7 +5449,12 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                                 Timestamp = m.Timestamp
                             });
                         }
-                        OnPropertyChanged(nameof(HasSearchResults));
+                        ActiveSearchResultIndex = MessageSearchResults.Count > 0 ? 0 : -1;
+                        NotifySearchStateChanged();
+                        if (ActiveSearchResultIndex >= 0)
+                        {
+                            JumpToSearchResultAt(0);
+                        }
                     }
                     break;
 
@@ -6031,6 +6197,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         LastTimestamp = dto.LastTimestamp,
         LastFromMe = dto.LastFromMe,
         LastStatus = dto.LastStatus,
+        LastSenderName = dto.LastSenderName,
         UnreadCount = dto.UnreadCount,
         IsPinned = dto.IsPinned,
         IsArchived = dto.IsArchived,
@@ -6050,6 +6217,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         target.LastTimestamp = dto.LastTimestamp;
         target.LastFromMe = dto.LastFromMe;
         target.LastStatus = dto.LastStatus;
+        target.LastSenderName = dto.LastSenderName;
         target.UnreadCount = dto.UnreadCount;
         target.IsPinned = dto.IsPinned;
         target.IsArchived = dto.IsArchived;

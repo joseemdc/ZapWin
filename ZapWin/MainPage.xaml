@@ -1636,6 +1636,7 @@
 
             <!-- COLUMN 0: LEFT NAVIGATION RAIL -->
             <Border
+                x:Name="NavRailBorder"
                 Grid.Column="0"
                 Padding="0,12"
                 Background="{ThemeResource RailSurfaceBrush}"
@@ -1846,6 +1847,7 @@
 
             <!-- COLUMN 1: CHAT LIST PANE -->
             <Border
+                x:Name="ChatsPaneBorder"
                 Grid.Column="1"
                 Background="{ThemeResource ChatListSurfaceBrush}"
                 BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
@@ -2091,6 +2093,7 @@
 
             <!-- COLUMN 2: MAIN CONTENT WORKSPACE -->
             <Border
+                x:Name="MainWorkspaceBorder"
                 Grid.Column="2"
                 AllowDrop="True"
                 Background="{ThemeResource ConversationSurfaceBrush}"
@@ -2247,14 +2250,16 @@
 
                     <!-- VIEW A: CONVERSATION WORKSPACE (+ COLLAPSIBLE INFO DRAWER) -->
                     <Grid
+                        x:Name="ConversationWorkspaceGrid"
                         Grid.Row="1"
+                        SizeChanged="OnConversationWorkspaceSizeChanged"
                         Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.ShowConversationView), Mode=OneWay}">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
 
-                        <Grid Grid.Column="0">
+                        <Grid x:Name="ConversationChatPane" Grid.Column="0">
                         <!-- Chat Wallpaper Layer (full bleed behind floating blurred header & composer) -->
                         <controls:ChatWallpaperView
                             x:Name="ConversationWallpaperView"
@@ -2272,13 +2277,14 @@
                             ItemTemplateSelector="{StaticResource MessageTemplateSelector}"
                             ItemsSource="{x:Bind Vm.Messages, Mode=OneWay}"
                             Loaded="OnMessagesListViewLoaded"
-                            SelectionMode="None">
+                            SelectionMode="None"
+                            SizeChanged="OnMessagesListViewSizeChanged">
                             <ListView.ItemContainerTransitions>
                                 <TransitionCollection />
                             </ListView.ItemContainerTransitions>
                             <ListView.Header>
                                 <StackPanel>
-                                    <Border x:Name="MessagesTopSpacer" Height="82" IsHitTestVisible="False" />
+                                    <Border x:Name="MessagesTopSpacer" Height="64" IsHitTestVisible="False" />
                                     <Button
                                         Margin="0,0,0,12"
                                         HorizontalAlignment="Center"
@@ -2321,18 +2327,18 @@
                         <!-- FLOATING BLURRED CHAT HEADER + IN-CHAT SEARCH DRAWER -->
                         <StackPanel
                             x:Name="FloatingHeaderHost"
-                            Margin="14,12,14,0"
+                            Margin="12,8,12,0"
                             VerticalAlignment="Top"
                             Canvas.ZIndex="10"
                             SizeChanged="OnFloatingHeaderSizeChanged"
-                            Spacing="8">
+                            Spacing="6">
                             <Border
-                                Padding="10,8,14,8"
+                                Padding="6,3,10,3"
                                 Background="{ThemeResource FloatingBarAcrylicBrush}"
                                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                                 BorderThickness="1"
-                                CornerRadius="14">
-                                <Grid ColumnSpacing="8">
+                                CornerRadius="12">
+                                <Grid ColumnSpacing="6">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="Auto" />
                                         <ColumnDefinition Width="*" />
@@ -2342,28 +2348,29 @@
                                     <!-- Back Arrow to close current chat (returns to empty view so incoming messages aren't read accidentally) -->
                                     <Button
                                         Grid.Column="0"
+                                        Padding="8,5"
                                         VerticalAlignment="Center"
                                         AutomationProperties.AutomationId="CloseChatBackButton"
                                         AutomationProperties.Name="Cerrar chat"
                                         Command="{x:Bind Vm.CloseSelectedChatCommand}"
                                         Style="{StaticResource SubtleButtonStyle}"
                                         ToolTipService.ToolTip="Cerrar chat">
-                                        <FontIcon FontSize="15" Glyph="&#xE72B;" />
+                                        <FontIcon FontSize="14" Glyph="&#xE72B;" />
                                     </Button>
 
                                     <!-- Clickable Chat Avatar + Title Area -> toggles Chat Info Drawer -->
                                     <Button
                                         Grid.Column="1"
-                                        Padding="6,4"
+                                        Padding="6,2"
                                         HorizontalAlignment="Stretch"
                                         HorizontalContentAlignment="Stretch"
                                         AutomationProperties.AutomationId="ChatHeaderInfoButton"
                                         AutomationProperties.Name="Ver información del chat"
                                         Command="{x:Bind Vm.ToggleInfoPaneCommand}"
-                                        CornerRadius="10"
+                                        CornerRadius="8"
                                         Style="{StaticResource SubtleButtonStyle}"
                                         ToolTipService.ToolTip="Pulsa para ver información del chat">
-                                        <Grid ColumnSpacing="12">
+                                        <Grid ColumnSpacing="10">
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="Auto" />
                                                 <ColumnDefinition Width="*" />
@@ -2371,8 +2378,8 @@
 
                                             <PersonPicture
                                                 Grid.Column="0"
-                                                Width="40"
-                                                Height="40"
+                                                Width="34"
+                                                Height="34"
                                                 DisplayName="{x:Bind Vm.SelectedChat.Name, Mode=OneWay, FallbackValue=''}"
                                                 Initials="{x:Bind Vm.SelectedChat.Initials, Mode=OneWay, FallbackValue=''}"
                                                 ProfilePicture="{x:Bind Vm.SelectedChatAvatarImage, Mode=OneWay}" />
@@ -2380,15 +2387,15 @@
                                             <StackPanel
                                                 Grid.Column="1"
                                                 VerticalAlignment="Center"
-                                                Spacing="1">
+                                                Spacing="0">
                                                 <TextBlock
-                                                    FontSize="15"
+                                                    FontSize="14"
                                                     FontWeight="SemiBold"
                                                     MaxLines="1"
                                                     Text="{x:Bind Vm.SelectedChat.Name, Mode=OneWay, FallbackValue=''}"
                                                     TextTrimming="CharacterEllipsis" />
                                                 <TextBlock
-                                                    FontSize="12"
+                                                    FontSize="11.5"
                                                     Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                                     MaxLines="1"
                                                     Text="{x:Bind Vm.SelectedChatSubtitle, Mode=OneWay}"
@@ -2401,42 +2408,46 @@
                                         Grid.Column="2"
                                         VerticalAlignment="Center"
                                         Orientation="Horizontal"
-                                        Spacing="4">
+                                        Spacing="2">
                                         <Button
+                                            Padding="8,5"
                                             AutomationProperties.AutomationId="ToggleInChatSearchButton"
                                             AutomationProperties.Name="Buscar en la conversación"
                                             Command="{x:Bind Vm.ToggleChatSearchCommand}"
                                             Style="{StaticResource SubtleButtonStyle}"
                                             ToolTipService.ToolTip="Buscar en este chat (Ctrl+F)">
-                                            <FontIcon FontSize="15" Glyph="&#xE721;" />
+                                            <FontIcon FontSize="14" Glyph="&#xE721;" />
                                         </Button>
 
                                         <Button
+                                            Padding="8,5"
                                             AutomationProperties.AutomationId="StartVideoCallButton"
                                             AutomationProperties.Name="Videollamada"
                                             Command="{x:Bind Vm.StartVideoCallCommand}"
                                             IsEnabled="{x:Bind Vm.CanStartVoiceCall, Mode=OneWay}"
                                             Style="{StaticResource SubtleButtonStyle}"
                                             ToolTipService.ToolTip="Videollamada">
-                                            <FontIcon FontSize="15" Glyph="&#xE714;" />
+                                            <FontIcon FontSize="14" Glyph="&#xE714;" />
                                         </Button>
 
                                         <Button
+                                            Padding="8,5"
                                             AutomationProperties.AutomationId="StartVoiceCallButton"
                                             AutomationProperties.Name="Llamada de voz"
                                             Command="{x:Bind Vm.StartVoiceCallCommand}"
                                             IsEnabled="{x:Bind Vm.CanStartVoiceCall, Mode=OneWay}"
                                             Style="{StaticResource SubtleButtonStyle}"
                                             ToolTipService.ToolTip="Llamada de voz">
-                                            <FontIcon FontSize="15" Glyph="&#xE717;" />
+                                            <FontIcon FontSize="14" Glyph="&#xE717;" />
                                         </Button>
 
                                         <Button
+                                            Padding="8,5"
                                             AutomationProperties.AutomationId="ChatHeaderMoreButton"
                                             AutomationProperties.Name="Más opciones del chat"
                                             Style="{StaticResource SubtleButtonStyle}"
                                             ToolTipService.ToolTip="Más opciones">
-                                            <FontIcon FontSize="15" Glyph="&#xE712;" />
+                                            <FontIcon FontSize="14" Glyph="&#xE712;" />
                                             <Button.Flyout>
                                                 <MenuFlyout Placement="BottomEdgeAlignedRight">
                                                     <MenuFlyoutItem
@@ -2498,16 +2509,19 @@
 
                             <!-- Floating In-Chat Search Drawer -->
                             <Border
-                                Padding="14,10"
+                                Padding="10,7"
                                 Background="{ThemeResource FloatingBarAcrylicBrush}"
                                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                                 BorderThickness="1"
                                 CornerRadius="12"
                                 Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.IsChatSearchOpen), Mode=OneWay}">
-                                <StackPanel Spacing="8">
-                                    <Grid ColumnSpacing="8">
+                                <StackPanel Spacing="6">
+                                    <Grid ColumnSpacing="4">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" />
                                             <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
                                         <TextBox
@@ -2515,14 +2529,47 @@
                                             Grid.Column="0"
                                             AutomationProperties.AutomationId="InChatSearchTextBox"
                                             AutomationProperties.Name="Buscar mensajes en este chat"
+                                            KeyDown="OnInChatSearchKeyDown"
                                             PlaceholderText="Buscar mensajes en esta conversación…"
                                             Text="{x:Bind Vm.ChatSearchQuery, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-                                        <Button
+                                        <TextBlock
                                             Grid.Column="1"
+                                            Margin="6,0,4,0"
+                                            VerticalAlignment="Center"
+                                            FontSize="12"
+                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                            Text="{x:Bind Vm.SearchMatchCounterText, Mode=OneWay}"
+                                            Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.ShowSearchMatchCounter), Mode=OneWay}" />
+                                        <Button
+                                            Grid.Column="2"
+                                            Padding="8,6"
+                                            AutomationProperties.AutomationId="SearchPreviousMatchButton"
+                                            AutomationProperties.Name="Buscar hacia arriba (anterior)"
+                                            Command="{x:Bind Vm.NavigateSearchPreviousCommand}"
+                                            IsEnabled="{x:Bind Vm.CanNavigateSearchResults, Mode=OneWay}"
+                                            Style="{StaticResource SubtleButtonStyle}"
+                                            ToolTipService.ToolTip="Coincidencia anterior hacia arriba (Enter)">
+                                            <FontIcon FontSize="12" Glyph="&#xE70E;" />
+                                        </Button>
+                                        <Button
+                                            Grid.Column="3"
+                                            Padding="8,6"
+                                            AutomationProperties.AutomationId="SearchNextMatchButton"
+                                            AutomationProperties.Name="Buscar hacia abajo (siguiente)"
+                                            Command="{x:Bind Vm.NavigateSearchNextCommand}"
+                                            IsEnabled="{x:Bind Vm.CanNavigateSearchResults, Mode=OneWay}"
+                                            Style="{StaticResource SubtleButtonStyle}"
+                                            ToolTipService.ToolTip="Coincidencia siguiente hacia abajo (Shift+Enter)">
+                                            <FontIcon FontSize="12" Glyph="&#xE70D;" />
+                                        </Button>
+                                        <Button
+                                            Grid.Column="4"
+                                            Padding="8,6"
                                             AutomationProperties.AutomationId="CloseInChatSearchButton"
                                             AutomationProperties.Name="Cerrar búsqueda"
                                             Command="{x:Bind Vm.ToggleChatSearchCommand}"
-                                            Style="{StaticResource SubtleButtonStyle}">
+                                            Style="{StaticResource SubtleButtonStyle}"
+                                            ToolTipService.ToolTip="Cerrar búsqueda (Esc)">
                                             <FontIcon FontSize="12" Glyph="&#xE711;" />
                                         </Button>
                                     </Grid>
@@ -3340,10 +3387,11 @@
 
                         <!-- RIGHT-HAND CHAT INFO DRAWER -->
                         <Border
+                            x:Name="ChatInfoDrawer"
                             Grid.Column="1"
                             Width="304"
                             AutomationProperties.AutomationId="ChatInfoDrawer"
-                            Background="{ThemeResource LayerFillColorDefaultBrush}"
+                            Background="{ThemeResource ChatListSurfaceBrush}"
                             BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
                             BorderThickness="1,0,0,0"
                             Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.IsInfoPaneOpen), Mode=OneWay}">
@@ -3355,20 +3403,35 @@
 
                                 <Grid
                                     Grid.Row="0"
-                                    Padding="16,14"
+                                    Padding="12,12,16,12"
+                                    ColumnSpacing="8"
                                     BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
                                     BorderThickness="0,0,0,1">
                                     <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
+                                    <Button
+                                        Grid.Column="0"
+                                        Padding="8,5"
+                                        AutomationProperties.AutomationId="CompactInfoBackButton"
+                                        AutomationProperties.Name="Volver al chat"
+                                        Command="{x:Bind Vm.ToggleInfoPaneCommand}"
+                                        Style="{StaticResource SubtleButtonStyle}"
+                                        ToolTipService.ToolTip="Volver al chat"
+                                        Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.IsInfoPaneCompactOverlay), Mode=OneWay}">
+                                        <FontIcon FontSize="14" Glyph="&#xE72B;" />
+                                    </Button>
                                     <TextBlock
+                                        Grid.Column="1"
+                                        Margin="4,0,0,0"
                                         VerticalAlignment="Center"
                                         FontSize="15"
                                         FontWeight="SemiBold"
                                         Text="Info del chat" />
                                     <Button
-                                        Grid.Column="1"
+                                        Grid.Column="2"
                                         AutomationProperties.AutomationId="CloseInfoPaneButton"
                                         AutomationProperties.Name="Cerrar panel de información"
                                         Command="{x:Bind Vm.ToggleInfoPaneCommand}"
@@ -5993,10 +6056,131 @@
                                                     Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                                                     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                                                     BorderThickness="1"
-                                                    CornerRadius="8">
-                                                    <StackPanel Spacing="6">
-                                                        <TextBlock IsTextSelectionEnabled="True" Text="{x:Bind Text, Mode=OneWay}" TextWrapping="Wrap" />
-                                                        <TextBlock HorizontalAlignment="Right" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="{x:Bind FormattedTime, Mode=OneWay}" />
+                                                    CornerRadius="10">
+                                                    <StackPanel Spacing="8">
+                                                        <!-- Channel Photo Preview -->
+                                                        <Border
+                                                            x:Name="ChPhotoWrap"
+                                                            x:Load="{x:Bind IsPhotoWithFile, Mode=OneWay}"
+                                                            CornerRadius="8">
+                                                            <Image
+                                                                MaxHeight="300"
+                                                                HorizontalAlignment="Left"
+                                                                Source="{x:Bind MediaImage, Mode=OneWay}"
+                                                                Stretch="Uniform" />
+                                                        </Border>
+
+                                                        <!-- Interactive Channel Poll Card -->
+                                                        <StackPanel
+                                                            x:Name="ChPollCard"
+                                                            x:Load="{x:Bind HasPoll, Mode=OneWay}"
+                                                            Spacing="8">
+                                                            <StackPanel Spacing="2">
+                                                                <TextBlock
+                                                                    FontSize="14"
+                                                                    FontWeight="SemiBold"
+                                                                    Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                                                                    Text="{x:Bind PollQuestion, Mode=OneWay}"
+                                                                    TextWrapping="Wrap" />
+                                                                <TextBlock
+                                                                    FontSize="11"
+                                                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                                    Text="{x:Bind PollMetaText, Mode=OneWay}" />
+                                                            </StackPanel>
+
+                                                            <ItemsRepeater ItemsSource="{x:Bind PollOptions, Mode=OneWay}">
+                                                                <ItemsRepeater.Layout>
+                                                                    <StackLayout Spacing="6" />
+                                                                </ItemsRepeater.Layout>
+                                                                <ItemsRepeater.ItemTemplate>
+                                                                    <DataTemplate x:DataType="models:PollOptionItem">
+                                                                        <Button
+                                                                            Padding="10,7"
+                                                                            HorizontalAlignment="Stretch"
+                                                                            HorizontalContentAlignment="Stretch"
+                                                                            Background="{ThemeResource QuotedSurfaceBrush}"
+                                                                            BorderThickness="0"
+                                                                            Click="OnPollOptionClick"
+                                                                            CornerRadius="8">
+                                                                            <StackPanel Spacing="4">
+                                                                                <Grid ColumnSpacing="8">
+                                                                                    <Grid.ColumnDefinitions>
+                                                                                        <ColumnDefinition Width="Auto" />
+                                                                                        <ColumnDefinition Width="*" />
+                                                                                        <ColumnDefinition Width="Auto" />
+                                                                                    </Grid.ColumnDefinitions>
+                                                                                    <FontIcon
+                                                                                        Grid.Column="0"
+                                                                                        FontSize="13"
+                                                                                        Foreground="{ThemeResource BrandAccentBrush}"
+                                                                                        Glyph="{x:Bind CheckGlyph, Mode=OneWay}" />
+                                                                                    <TextBlock
+                                                                                        Grid.Column="1"
+                                                                                        FontSize="13"
+                                                                                        Text="{x:Bind Text, Mode=OneWay}"
+                                                                                        TextWrapping="Wrap" />
+                                                                                    <TextBlock
+                                                                                        Grid.Column="2"
+                                                                                        FontSize="11"
+                                                                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                                                        Text="{x:Bind VotesLabel, Mode=OneWay}" />
+                                                                                </Grid>
+                                                                                <ProgressBar
+                                                                                    Maximum="100"
+                                                                                    Value="{x:Bind Percentage, Mode=OneWay}" />
+                                                                            </StackPanel>
+                                                                        </Button>
+                                                                    </DataTemplate>
+                                                                </ItemsRepeater.ItemTemplate>
+                                                            </ItemsRepeater>
+                                                        </StackPanel>
+
+                                                        <!-- Channel Body Text -->
+                                                        <RichTextBlock
+                                                            x:Name="ChBodyText"
+                                                            x:Load="{x:Bind ShowBodyText, Mode=OneWay}"
+                                                            helpers:WhatsAppTextFormatter.Text="{x:Bind Text, Mode=OneWay}"
+                                                            Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                                                            IsTextSelectionEnabled="True"
+                                                            LineHeight="20"
+                                                            TextWrapping="Wrap" />
+
+                                                        <!-- Reactions + Timestamp Footer -->
+                                                        <Grid ColumnSpacing="8">
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="*" />
+                                                                <ColumnDefinition Width="Auto" />
+                                                            </Grid.ColumnDefinitions>
+                                                            <ItemsRepeater
+                                                                x:Name="ChReactionsRow"
+                                                                x:Load="{x:Bind HasReactions, Mode=OneWay}"
+                                                                Grid.Column="0"
+                                                                HorizontalAlignment="Left"
+                                                                ItemsSource="{x:Bind Reactions, Mode=OneWay}">
+                                                                <ItemsRepeater.Layout>
+                                                                    <StackLayout Orientation="Horizontal" Spacing="4" />
+                                                                </ItemsRepeater.Layout>
+                                                                <ItemsRepeater.ItemTemplate>
+                                                                    <DataTemplate x:DataType="models:ReactionChip">
+                                                                        <Border
+                                                                            Padding="6,2"
+                                                                            Background="{ThemeResource ReactionPillBrush}"
+                                                                            BorderBrush="{ThemeResource ReactionPillBorderBrush}"
+                                                                            BorderThickness="1"
+                                                                            CornerRadius="10">
+                                                                            <TextBlock FontSize="11.5" Text="{x:Bind Display, Mode=OneWay}" />
+                                                                        </Border>
+                                                                    </DataTemplate>
+                                                                </ItemsRepeater.ItemTemplate>
+                                                            </ItemsRepeater>
+                                                            <TextBlock
+                                                                Grid.Column="1"
+                                                                HorizontalAlignment="Right"
+                                                                VerticalAlignment="Center"
+                                                                FontSize="11"
+                                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                                Text="{x:Bind FormattedTime, Mode=OneWay}" />
+                                                        </Grid>
                                                     </StackPanel>
                                                 </Border>
                                             </DataTemplate>

@@ -46,8 +46,8 @@ use whatsapp_rust::{
 use crate::archive::{Archive, StoredPoll, normalize_jid, pretty_jid};
 use crate::protocol::{
     CallEntryDto, CallStateDto, ChannelDto, ChatInfoDto, CommunityDto, CommunitySubgroupDto,
-    GroupMemberDto, IncomingCommand, MessageDto, OutgoingEvent, QuotedDto, StatusUpdateDto,
-    StorageStatsDto,
+    GroupMemberDto, IncomingCommand, MessageDto, OutgoingEvent, QuotedDto, ReactionDto,
+    StatusUpdateDto, StorageStatsDto,
 };
 
 const AUTO_DOWNLOAD_LIMIT_BYTES: u64 = 4 * 1024 * 1024;
@@ -195,7 +195,13 @@ enum InternalEvent {
     ChannelsLoaded(Vec<ChannelDto>),
     ChannelMessagesLoaded {
         channel_id: String,
-        messages: Vec<MessageDto>,
+        messages: Vec<(u64, MessageDto)>,
+    },
+    PollVoteDecrypted {
+        chat_id: String,
+        message_id: String,
+        voter_key: String,
+        option_hashes: Vec<Vec<u8>>,
     },
     GroupCreated {
         result: Result<(String, String), String>,
@@ -1201,7 +1207,22 @@ fn extract_message(msg: &wa::Message) -> Option<ExtractedMessage> {
         .poll_creation_message
         .as_option()
         .or(base.poll_creation_message_v2.as_option())
-        .or(base.poll_creation_message_v3.as_option());
+        .or(base.poll_creation_message_v3.as_option())
+        .or(base.poll_creation_message_v5.as_option())
+        .or(base.poll_creation_message_v6.as_option())
+        .or_else(|| {
+            base.poll_creation_message_v4
+                .as_option()
+                .and_then(|f| f.message.as_option())
+                .and_then(|m| {
+                    m.poll_creation_message
+                        .as_option()
+                        .or(m.poll_creation_message_v2.as_option())
+                        .or(m.poll_creation_message_v3.as_option())
+                        .or(m.poll_creation_message_v5.as_option())
+                        .or(m.poll_creation_message_v6.as_option())
+                })
+        });
 
     if let Some(poll) = poll_proto {
         let question = poll.name.clone().unwrap_or_else(|| "Encuesta".to_owned());
@@ -1557,6 +1578,7 @@ struct Worker {
     media_dl_in_flight: std::collections::HashSet<(String, String)>,
     pending_read_self: std::collections::HashSet<(String, String)>,
     pending_stars: HashMap<(String, String), bool>,
+    channel_polls: HashMap<(String, String), (u64, MessageDto)>,
     download_folder: Option<PathBuf>,
     auto_download: bool,
     send_read_receipts: bool,
@@ -1595,6 +1617,7 @@ impl Worker {
             media_dl_in_flight: std::collections::HashSet::new(),
             pending_read_self: std::collections::HashSet::new(),
             pending_stars: HashMap::new(),
+            channel_polls: HashMap::new(),
             download_folder: None,
             auto_download: true,
             send_read_receipts: true,
@@ -1930,6 +1953,7 @@ impl Worker {
         self.media_dl_in_flight.clear();
         self.pending_read_self.clear();
         self.pending_stars.clear();
+        self.channel_polls.clear();
 
         if wipe_archive {
             let _ = self.archive.clear_account_data();
@@ -3827,6 +3851,69 @@ impl Worker {
                 message_id,
                 option_index,
             } => {
+                if chat_id.ends_with("@newsletter") {
+                    if let Some((server_id, msg_dto)) =
+                        self.channel_polls.get_mut(&(chat_id.clone(), message_id.clone()))
+                    {
+                        if let Some(ref mut poll) = msg_dto.poll {
+                            if option_index < poll.options.len() {
+                                let was_selected = poll.options[option_index].voted_by_me;
+                                if poll.allow_multiple {
+                                    poll.options[option_index].voted_by_me = !was_selected;
+                                    if was_selected {
+                                        poll.options[option_index].votes =
+                                            poll.options[option_index].votes.saturating_sub(1);
+                                    } else {
+                                        poll.options[option_index].votes =
+                                            poll.options[option_index].votes.saturating_add(1);
+                                    }
+                                } else {
+                                    for (i, opt) in poll.options.iter_mut().enumerate() {
+                                        if i == option_index {
+                                            opt.voted_by_me = !was_selected;
+                                            if was_selected {
+                                                opt.votes = opt.votes.saturating_sub(1);
+                                            } else {
+                                                opt.votes = opt.votes.saturating_add(1);
+                                            }
+                                        } else if opt.voted_by_me {
+                                            opt.voted_by_me = false;
+                                            opt.votes = opt.votes.saturating_sub(1);
+                                        }
+                                    }
+                                }
+                                poll.total_votes = poll.options.iter().map(|o| o.votes).sum();
+                                let option_hashes: Vec<[u8; 32]> = poll
+                                    .options
+                                    .iter()
+                                    .filter(|o| o.voted_by_me)
+                                    .map(|o| {
+                                        let digest = Sha256::digest(o.text.as_bytes());
+                                        let mut arr = [0u8; 32];
+                                        arr.copy_from_slice(&digest);
+                                        arr
+                                    })
+                                    .collect();
+                                let sid = *server_id;
+                                let updated_msg = msg_dto.clone();
+                                emit(&OutgoingEvent::MessageUpdated {
+                                    message: updated_msg,
+                                });
+                                if let (Some(client), Ok(jid)) =
+                                    (self.client.clone(), chat_id.parse::<Jid>())
+                                {
+                                    tokio::spawn(async move {
+                                        let _ = client
+                                            .newsletter()
+                                            .send_poll_vote_raw(&jid, sid, &option_hashes)
+                                            .await;
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    return true;
+                }
                 if let Ok(Some((updated, selected_names, secret, sender))) =
                     self.archive
                         .toggle_my_poll_vote(&chat_id, &message_id, option_index)
@@ -3978,9 +4065,10 @@ impl Worker {
                     return true;
                 };
                 let tx = self.internal_tx.clone();
+                let data_dir = self.data_dir.clone();
                 tokio::spawn(async move {
                     if let Ok(msgs) = client.newsletter().get_messages(jid, 40, None).await {
-                        let mut out = Vec::new();
+                        let mut out: Vec<(u64, MessageDto)> = Vec::new();
                         for nm in msgs {
                             let Some(body) = nm.message.as_ref() else {
                                 continue;
@@ -3992,42 +4080,80 @@ impl Worker {
                                 .message_id
                                 .map(|m| m.to_string())
                                 .unwrap_or_else(|| nm.server_id.to_string());
-                            let poll_dto = ext.poll.as_ref().map(|(p, _)| p.to_dto());
-                            out.push(MessageDto {
-                                id,
-                                chat_id: channel_id.clone(),
-                                sender: channel_id.clone(),
-                                sender_name: "Canal".to_owned(),
-                                from_me: nm.is_sender,
-                                timestamp: nm.timestamp as i64,
-                                text: ext.text,
-                                kind: ext.kind,
-                                status: "received".to_owned(),
-                                quoted: ext.quoted,
-                                reactions: Vec::new(),
-                                media_path: None,
-                                media_mime: ext.media_mime,
-                                media_filename: ext.media_filename,
-                                media_size: ext.media_size,
-                                media_duration_secs: ext.media_duration_secs,
-                                is_edited: false,
-                                is_starred: false,
-                                has_downloadable_media: false,
-                                poll: poll_dto,
-                                latitude: ext.latitude,
-                                longitude: ext.longitude,
-                                location_name: ext.location_name,
-                                location_address: ext.location_address,
-                                is_deleted: false,
-                                            link_title: None,
-                                link_description: None,
-                                link_url: None,
-                                link_thumb_path: None,
-                                is_view_once: false,
-                                sticker_audio_path: None,
-                            });
+                            let mut poll_dto = ext.poll.as_ref().map(|(p, _)| p.to_dto());
+                            if let Some(ref mut poll) = poll_dto {
+                                if !nm.votes.is_empty() {
+                                    let mut total = 0u32;
+                                    for opt in &mut poll.options {
+                                        let digest = Sha256::digest(opt.text.as_bytes());
+                                        if let Some(v) = nm
+                                            .votes
+                                            .iter()
+                                            .find(|v| v.option_hash.as_slice() == digest.as_slice())
+                                        {
+                                            opt.votes = v.count.min(u32::MAX as u64) as u32;
+                                        }
+                                        total = total.saturating_add(opt.votes);
+                                    }
+                                    poll.total_votes = total;
+                                }
+                            }
+                            let reactions: Vec<ReactionDto> = nm
+                                .reactions
+                                .iter()
+                                .filter(|r| !r.code.is_empty() && r.count > 0)
+                                .flat_map(|r| {
+                                    let capped = r.count.min(20) as usize;
+                                    (0..capped).map(move |idx| ReactionDto {
+                                        emoji: r.code.clone(),
+                                        sender: format!("ch_{idx}"),
+                                        from_me: false,
+                                    })
+                                })
+                                .collect();
+                            let media_path = if ext.kind == "image" {
+                                save_inline_jpeg_thumbnail(body, &data_dir, &channel_id, &id)
+                            } else {
+                                None
+                            };
+                            out.push((
+                                nm.server_id,
+                                MessageDto {
+                                    id,
+                                    chat_id: channel_id.clone(),
+                                    sender: channel_id.clone(),
+                                    sender_name: "Canal".to_owned(),
+                                    from_me: nm.is_sender,
+                                    timestamp: nm.timestamp as i64,
+                                    text: ext.text,
+                                    kind: ext.kind,
+                                    status: "received".to_owned(),
+                                    quoted: ext.quoted,
+                                    reactions,
+                                    media_path,
+                                    media_mime: ext.media_mime,
+                                    media_filename: ext.media_filename,
+                                    media_size: ext.media_size,
+                                    media_duration_secs: ext.media_duration_secs,
+                                    is_edited: false,
+                                    is_starred: false,
+                                    has_downloadable_media: false,
+                                    poll: poll_dto,
+                                    latitude: ext.latitude,
+                                    longitude: ext.longitude,
+                                    location_name: ext.location_name,
+                                    location_address: ext.location_address,
+                                    is_deleted: false,
+                                    link_title: None,
+                                    link_description: None,
+                                    link_url: None,
+                                    link_thumb_path: None,
+                                    is_view_once: false,
+                                    sticker_audio_path: None,
+                                },
+                            ));
                         }
-                        out.sort_by_key(|m| m.timestamp);
+                        out.sort_by_key(|(_, m)| m.timestamp);
                         let _ = tx.send(InternalEvent::ChannelMessagesLoaded {
                             channel_id,
                             messages: out,
@@ -5353,10 +5479,33 @@ impl Worker {
                 channel_id,
                 messages,
             } => {
+                let mut plain_msgs = Vec::with_capacity(messages.len());
+                for (server_id, msg) in messages {
+                    if msg.poll.is_some() {
+                        self.channel_polls
+                            .insert((channel_id.clone(), msg.id.clone()), (server_id, msg.clone()));
+                    }
+                    plain_msgs.push(msg);
+                }
                 emit(&OutgoingEvent::ChannelMessages {
                     channel_id,
-                    messages,
+                    messages: plain_msgs,
                 });
+            }
+            InternalEvent::PollVoteDecrypted {
+                chat_id,
+                message_id,
+                voter_key,
+                option_hashes,
+            } => {
+                if let Ok(Some(updated)) = self.archive.apply_poll_vote_hashes(
+                    &chat_id,
+                    &message_id,
+                    &voter_key,
+                    &option_hashes,
+                ) {
+                    emit(&OutgoingEvent::MessageUpdated { message: updated });
+                }
             }
             InternalEvent::GroupCreated { result } => match result {
                 Ok((gid, subject)) => {
@@ -6208,6 +6357,7 @@ impl Worker {
                 let mut touched_chats_seen: std::collections::HashSet<String> = std::collections::HashSet::new();
                 let mut auto_downloads: Vec<(String, String)> = Vec::new();
                 let mut avatar_fetches: Vec<String> = Vec::new();
+                let mut poll_vote_decrypts: Vec<(String, String, Vec<u8>, Vec<u8>, Vec<u8>, String, String, String)> = Vec::new();
                 let mut avatar_seen: std::collections::HashSet<String> = std::collections::HashSet::new();
                 let mut status_downloads: Vec<(String, wa::message::ImageMessage)> = Vec::new();
                 let mut open_chat_read_ids: Vec<(String, String, String)> = Vec::new();
@@ -6269,6 +6419,41 @@ impl Worker {
                                     archive.set_reaction(&chat_id, &target_id, &sender, from_me, &emoji)
                                 {
                                     events_to_emit.push(OutgoingEvent::MessageUpdated { message: updated });
+                                }
+                            }
+                            continue;
+                        }
+
+                        if let Some(pu) = base.poll_update_message.as_option() {
+                            if let (Some(target_id), Some(vote)) = (
+                                pu.poll_creation_message_key
+                                    .as_option()
+                                    .and_then(|k| k.id.as_deref())
+                                    .map(str::to_owned),
+                                pu.vote.as_option(),
+                            ) {
+                                if let (Some(enc_payload), Some(enc_iv)) =
+                                    (vote.enc_payload.clone(), vote.enc_iv.clone())
+                                {
+                                    if let Some((secret, creator)) =
+                                        archive.get_poll_secret_and_sender(&chat_id, &target_id)
+                                    {
+                                        let voter_key = if from_me {
+                                            "me".to_owned()
+                                        } else {
+                                            archive.canonical_chat_id(&sender)
+                                        };
+                                        poll_vote_decrypts.push((
+                                            chat_id.clone(),
+                                            target_id,
+                                            enc_payload,
+                                            enc_iv,
+                                            secret,
+                                            creator,
+                                            sender.clone(),
+                                            voter_key,
+                                        ));
+                                    }
                                 }
                             }
                             continue;
@@ -6537,6 +6722,51 @@ impl Worker {
 
                 for ev in events_to_emit {
                     emit(&ev);
+                }
+
+                if !poll_vote_decrypts.is_empty() {
+                    if let Some(client) = self.client.clone() {
+                        let tx_poll = self.internal_tx.clone();
+                        let me_fallback = self.me_jid.clone().unwrap_or_default();
+                        for (cid, target_id, enc_payload, enc_iv, secret, creator, voter_raw, voter_key) in
+                            poll_vote_decrypts
+                        {
+                            let client_c = client.clone();
+                            let tx_c = tx_poll.clone();
+                            let creator_str = if creator == "me" {
+                                me_fallback.clone()
+                            } else {
+                                creator
+                            };
+                            let voter_str = if voter_raw == "me" || voter_raw.is_empty() {
+                                me_fallback.clone()
+                            } else {
+                                voter_raw
+                            };
+                            if let (Ok(creator_jid), Ok(voter_jid)) =
+                                (creator_str.parse::<Jid>(), voter_str.parse::<Jid>())
+                            {
+                                tokio::spawn(async move {
+                                    let ct = whatsapp_rust::PollVoteCiphertext {
+                                        enc_payload: &enc_payload,
+                                        enc_iv: &enc_iv,
+                                    };
+                                    if let Ok(hashes) = client_c
+                                        .polls()
+                                        .decrypt_vote_raw(ct, &secret, &target_id, &creator_jid, &voter_jid)
+                                        .await
+                                    {
+                                        let _ = tx_c.send(InternalEvent::PollVoteDecrypted {
+                                            chat_id: cid,
+                                            message_id: target_id,
+                                            voter_key,
+                                            option_hashes: hashes,
+                                        });
+                                    }
+                                });
+                            }
+                        }
+                    }
                 }
 
                 if merged_any_chat || touched_chats.len() > 8 {

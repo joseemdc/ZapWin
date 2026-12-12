@@ -4,6 +4,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::protocol::{
     CallEntryDto, ChatDto, ContactDto, MessageDto, MessageReceiptDto, PollDto, PollOptionDto,
@@ -1807,6 +1808,71 @@ impl Archive {
         self.get_chat(chat_id)
     }
 
+    pub fn get_poll_secret_and_sender(
+        &self,
+        chat_id: &str,
+        message_id: &str,
+    ) -> Option<(Vec<u8>, String)> {
+        let mut target_chats = vec![chat_id.to_owned()];
+        target_chats.extend(self.related_jids(chat_id));
+        for cid in target_chats {
+            if let Ok((Some(secret), sender)) = self.conn.query_row(
+                "SELECT poll_secret, sender FROM messages WHERE chat_id = ?1 AND id = ?2",
+                params![cid, message_id],
+                |r| Ok((r.get::<_, Option<Vec<u8>>>(0)?, r.get::<_, String>(1)?)),
+            ) {
+                if !secret.is_empty() {
+                    return Some((secret, sender));
+                }
+            }
+        }
+        None
+    }
+
+    pub fn apply_poll_vote_hashes(
+        &self,
+        chat_id: &str,
+        message_id: &str,
+        voter_key: &str,
+        option_hashes: &[Vec<u8>],
+    ) -> Result<Option<MessageDto>> {
+        let mut target_chats = vec![chat_id.to_owned()];
+        target_chats.extend(self.related_jids(chat_id));
+        let mut found: Option<(String, String)> = None;
+        for cid in target_chats {
+            if let Ok(Some(json)) = self.conn.query_row(
+                "SELECT poll_json FROM messages WHERE chat_id = ?1 AND id = ?2",
+                params![cid, message_id],
+                |r| r.get::<_, Option<String>>(0),
+            ) {
+                found = Some((cid, json));
+                break;
+            }
+        }
+        let Some((resolved_chat, json)) = found else {
+            return Ok(None);
+        };
+        let mut stored: StoredPoll = serde_json::from_str(&json)?;
+        let mut chosen: Vec<usize> = Vec::new();
+        for (idx, opt_name) in stored.options.iter().enumerate() {
+            let digest = Sha256::digest(opt_name.as_bytes());
+            if option_hashes.iter().any(|h| h.as_slice() == digest.as_slice()) {
+                chosen.push(idx);
+            }
+        }
+        if chosen.is_empty() {
+            stored.votes.remove(voter_key);
+        } else {
+            stored.votes.insert(voter_key.to_owned(), chosen);
+        }
+        let new_json = serde_json::to_string(&stored)?;
+        self.conn.execute(
+            "UPDATE messages SET poll_json = ?3 WHERE chat_id = ?1 AND id = ?2",
+            params![resolved_chat, message_id, new_json],
+        )?;
+        self.get_message(&resolved_chat, message_id)
+    }
+
     pub fn toggle_my_poll_vote(
         &self,
         chat_id: &str,
@@ -2643,7 +2709,19 @@ impl Archive {
         let mut stmt = self.conn.prepare(
             "SELECT c.id, c.name, c.is_group, c.last_message, c.last_timestamp, c.unread_count,
                     c.is_pinned, c.is_archived, c.is_muted, c.avatar_path, c.disappearing_secs,
-                    c.is_blocked, c.last_from_me, c.last_status, ja.pn
+                    c.is_blocked, c.last_from_me, c.last_status, ja.pn,
+                    CASE WHEN c.is_group = 1 AND c.last_from_me = 0 THEN (
+                        SELECT COALESCE(
+                            NULLIF((SELECT ct.name FROM contacts ct WHERE ct.jid = m.sender), ''),
+                            NULLIF((SELECT ct2.name FROM jid_aliases a JOIN contacts ct2 ON ct2.jid = a.pn WHERE a.lid = m.sender), ''),
+                            NULLIF(m.sender_name, ''),
+                            ''
+                        )
+                        FROM messages m
+                        WHERE m.chat_id = c.id AND m.from_me = 0
+                        ORDER BY m.timestamp DESC, m.rowid DESC
+                        LIMIT 1
+                    ) ELSE '' END AS last_sender_name
              FROM chats c
              LEFT JOIN jid_aliases ja ON ja.lid = c.id
              WHERE c.id = ?1",
@@ -2660,7 +2738,19 @@ impl Archive {
         let mut stmt = self.conn.prepare(
             "SELECT c.id, c.name, c.is_group, c.last_message, c.last_timestamp, c.unread_count,
                     c.is_pinned, c.is_archived, c.is_muted, c.avatar_path, c.disappearing_secs,
-                    c.is_blocked, c.last_from_me, c.last_status, ja.pn
+                    c.is_blocked, c.last_from_me, c.last_status, ja.pn,
+                    CASE WHEN c.is_group = 1 AND c.last_from_me = 0 THEN (
+                        SELECT COALESCE(
+                            NULLIF((SELECT ct.name FROM contacts ct WHERE ct.jid = m.sender), ''),
+                            NULLIF((SELECT ct2.name FROM jid_aliases a JOIN contacts ct2 ON ct2.jid = a.pn WHERE a.lid = m.sender), ''),
+                            NULLIF(m.sender_name, ''),
+                            ''
+                        )
+                        FROM messages m
+                        WHERE m.chat_id = c.id AND m.from_me = 0
+                        ORDER BY m.timestamp DESC, m.rowid DESC
+                        LIMIT 1
+                    ) ELSE '' END AS last_sender_name
              FROM chats c
              LEFT JOIN jid_aliases ja ON ja.lid = c.id
              WHERE c.id NOT LIKE '%@newsletter' AND c.id NOT LIKE '%@broadcast'
@@ -3141,12 +3231,24 @@ fn row_to_chat(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChatDto> {
         raw_name
     };
 
+    let raw_last_sender: String = row.get::<_, String>(15).unwrap_or_default();
+    let last_sender_name = if !is_group
+        || raw_last_sender.trim().is_empty()
+        || raw_last_sender.eq_ignore_ascii_case("Tú")
+        || raw_last_sender.eq_ignore_ascii_case("me")
+    {
+        String::new()
+    } else {
+        raw_last_sender.trim().to_owned()
+    };
+
     Ok(ChatDto {
         id,
         name,
         phone,
         is_group,
         last_message: row.get(3)?,
+        last_sender_name,
         last_timestamp: row.get(4)?,
         last_from_me: row.get::<_, i32>(12).unwrap_or(0) != 0,
         last_status: row.get::<_, String>(13).unwrap_or_default(),

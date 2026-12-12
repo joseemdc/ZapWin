@@ -3,6 +3,7 @@
     x:Class="ZapWin.App"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:helpers="using:ZapWin.Helpers"
     xmlns:local="using:ZapWin">
     <Application.Resources>
         <ResourceDictionary>
@@ -36,12 +37,12 @@
                     <SolidColorBrush x:Key="StarAccentBrush" Color="#D98A00" />
                     <SolidColorBrush x:Key="MentionAccentBrush" Color="#027EB5" />
                     <SolidColorBrush x:Key="CallBannerSurfaceBrush" Color="#F2ECF9F5" />
-                    <AcrylicBrush
+                    <helpers:SmoothGlassBrush
                         x:Key="FloatingBarAcrylicBrush"
-                        FallbackColor="#ECFFFFFF"
+                        BlurAmount="24"
+                        FallbackColor="#F0F7FAFC"
                         TintColor="#F7FAFC"
-                        TintLuminosityOpacity="0.68"
-                        TintOpacity="0.58" />
+                        TintOpacity="0.72" />
                 </ResourceDictionary>
 
                 <ResourceDictionary x:Key="Dark">
@@ -69,12 +70,12 @@
                     <SolidColorBrush x:Key="StarAccentBrush" Color="#F5B82E" />
                     <SolidColorBrush x:Key="MentionAccentBrush" Color="#53BDEB" />
                     <SolidColorBrush x:Key="CallBannerSurfaceBrush" Color="#E8142E27" />
-                    <AcrylicBrush
+                    <helpers:SmoothGlassBrush
                         x:Key="FloatingBarAcrylicBrush"
-                        FallbackColor="#EC1E2428"
-                        TintColor="#1A2024"
-                        TintLuminosityOpacity="0.72"
-                        TintOpacity="0.62" />
+                        BlurAmount="24"
+                        FallbackColor="#F01D2327"
+                        TintColor="#1D2327"
+                        TintOpacity="0.74" />
                 </ResourceDictionary>
 
                 <ResourceDictionary x:Key="HighContrast">
