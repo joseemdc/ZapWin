@@ -5275,10 +5275,10 @@ impl Worker {
                     })
                     .unwrap_or(false);
                 let mut repaired = 0usize;
-                if !groups.is_empty() && self.archive.get_meta("fix_group_read_ticks_v1").is_none() {
+                if !groups.is_empty() && self.archive.get_meta("fix_group_read_ticks_v2").is_none() {
                     let me_jids = self.me_jids();
                     repaired = self.archive.repair_group_read_statuses(&me_jids).unwrap_or(0);
-                    let _ = self.archive.set_meta("fix_group_read_ticks_v1", "1");
+                    let _ = self.archive.set_meta("fix_group_read_ticks_v2", "1");
                 }
                 if any || repaired > 0 {
                     self.emit_chats();
@@ -5744,24 +5744,69 @@ impl Worker {
                 }
 
                 if let Some(client) = self.client.clone() {
-                    // 1. Fetch all participating group names and member counts in a single IQ round-trip
+                    // 1. Fetch participating group names and exact participant counts (batch metadata for recent groups missing count)
                     let tx_groups = self.internal_tx.clone();
                     let client_groups = client.clone();
+                    let recent_group_jids: Vec<Jid> = existing_chats
+                        .iter()
+                        .filter(|c| c.is_group && self.archive.get_group_member_count(&c.id).is_none())
+                        .take(90)
+                        .filter_map(|c| c.id.parse::<Jid>().ok())
+                        .collect();
                     tokio::spawn(async move {
+                        let mut by_jid: HashMap<String, (Option<String>, Option<u32>)> = HashMap::new();
                         if let Ok(overviews) = client_groups.groups().list_participating().await {
-                            let pairs: Vec<(String, Option<String>, Option<u32>)> = overviews
-                                .into_iter()
-                                .map(|g| {
-                                    let subj = g
-                                        .subject
-                                        .map(|s| s.trim().to_owned())
-                                        .filter(|s| !s.is_empty());
-                                    (g.id.to_non_ad_string(), subj, g.participant_count)
-                                })
-                                .collect();
-                            if !pairs.is_empty() {
-                                let _ = tx_groups.send(InternalEvent::GroupsLoaded(pairs));
+                            for g in overviews {
+                                let subj = g
+                                    .subject
+                                    .map(|s| s.trim().to_owned())
+                                    .filter(|s| !s.is_empty());
+                                by_jid.insert(g.id.to_non_ad_string(), (subj, g.participant_count));
                             }
+                        }
+                        // Fetch exact participant counts in chunks of 30 via fetch_metadata_batch
+                        for chunk in recent_group_jids.chunks(30) {
+                            if let Ok(results) = client_groups.groups().fetch_metadata_batch(chunk).await {
+                                for res in results {
+                                    match res {
+                                        whatsapp_rust::GroupLookupResult::Found(meta) => {
+                                            let id_str = meta.id.to_non_ad_string();
+                                            let subj = meta
+                                                .subject
+                                                .as_deref()
+                                                .map(str::trim)
+                                                .filter(|s| !s.is_empty())
+                                                .map(str::to_owned);
+                                            let cnt = meta.participants.len() as u32;
+                                            let entry = by_jid.entry(id_str).or_insert((None, None));
+                                            if entry.0.is_none() {
+                                                entry.0 = subj;
+                                            }
+                                            if cnt > 0 {
+                                                entry.1 = Some(cnt);
+                                            }
+                                        }
+                                        whatsapp_rust::GroupLookupResult::Truncated {
+                                            id,
+                                            participant_count,
+                                        } => {
+                                            let id_str = id.to_non_ad_string();
+                                            let entry = by_jid.entry(id_str).or_insert((None, None));
+                                            if participant_count > 0 {
+                                                entry.1 = Some(participant_count);
+                                            }
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                        }
+                        let pairs: Vec<(String, Option<String>, Option<u32>)> = by_jid
+                            .into_iter()
+                            .map(|(id, (subj, cnt))| (id, subj, cnt))
+                            .collect();
+                        if !pairs.is_empty() {
+                            let _ = tx_groups.send(InternalEvent::GroupsLoaded(pairs));
                         }
                     });
 
@@ -6771,11 +6816,11 @@ impl Worker {
                     // In groups, only show blue double-ticks ("read") once EVERY other member has read the message.
                     let effective_status = if is_group_chat && status == "read" {
                         if let Some(total_members) = group_member_count.filter(|&n| n >= 2) {
-                            let expected_others = (total_members - 1) as usize;
-                            let read_count = self
+                            let (total_r, read_r) = self
                                 .archive
-                                .count_message_read_receipts(&chat_id, msg_id, &me_jids);
-                            if read_count >= expected_others {
+                                .count_message_receipt_totals(&chat_id, msg_id, &me_jids);
+                            let expected_others = ((total_members - 1) as usize).max(total_r);
+                            if read_r >= expected_others {
                                 "read"
                             } else {
                                 "delivered"

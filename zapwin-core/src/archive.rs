@@ -1945,21 +1945,32 @@ impl Archive {
         None
     }
 
-    pub fn count_message_read_receipts(&self, chat_id: &str, message_id: &str, me_jids: &[String]) -> usize {
+    pub fn count_message_receipt_totals(
+        &self,
+        chat_id: &str,
+        message_id: &str,
+        me_jids: &[String],
+    ) -> (usize, usize) {
         let ids = self.related_chat_ids(chat_id);
-        let mut unique_readers: HashSet<String> = HashSet::new();
+        let mut all_users: HashSet<String> = HashSet::new();
+        let mut read_users: HashSet<String> = HashSet::new();
         for cid in ids {
             let Ok(mut stmt) = self.conn.prepare(
-                "SELECT user_jid FROM message_receipts
-                 WHERE chat_id = ?1 AND message_id = ?2
-                   AND (read_ts IS NOT NULL OR played_ts IS NOT NULL)",
+                "SELECT user_jid, read_ts, played_ts FROM message_receipts
+                 WHERE chat_id = ?1 AND message_id = ?2",
             ) else {
                 continue;
             };
-            let Ok(rows) = stmt.query_map(params![cid, message_id], |r| r.get::<_, String>(0)) else {
+            let Ok(rows) = stmt.query_map(params![cid, message_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<i64>>(1)?,
+                    r.get::<_, Option<i64>>(2)?,
+                ))
+            }) else {
                 continue;
             };
-            for uid in rows.flatten() {
+            for (uid, rd_ts, pl_ts) in rows.flatten() {
                 if me_jids.iter().any(|m| m == &uid) {
                     continue;
                 }
@@ -1971,12 +1982,16 @@ impl Archive {
                 } else {
                     uid
                 };
-                if !me_jids.iter().any(|m| m == &canonical) {
-                    unique_readers.insert(canonical);
+                if me_jids.iter().any(|m| m == &canonical) {
+                    continue;
                 }
+                if rd_ts.is_some_and(|v| v > 0) || pl_ts.is_some_and(|v| v > 0) {
+                    read_users.insert(canonical.clone());
+                }
+                all_users.insert(canonical);
             }
         }
-        unique_readers.len()
+        (all_users.len(), read_users.len())
     }
 
     pub fn promote_message_status(&self, chat_id: &str, id: &str, status: &str) -> Result<Option<MessageDto>> {
@@ -2018,15 +2033,17 @@ impl Archive {
         let mut fixed = 0usize;
         let mut touched_chats: HashSet<String> = HashSet::new();
         for (chat_id, msg_id) in candidates {
-            let Some(member_count) = self.get_group_member_count(&chat_id) else {
-                continue;
-            };
-            if member_count < 2 {
+            let (total_r, read_r) = self.count_message_receipt_totals(&chat_id, &msg_id, me_jids);
+            let meta_others = self
+                .get_group_member_count(&chat_id)
+                .filter(|&n| n >= 2)
+                .map(|n| (n - 1) as usize)
+                .unwrap_or(0);
+            let expected_others = meta_others.max(total_r);
+            if expected_others == 0 {
                 continue;
             }
-            let expected_others = (member_count - 1) as usize;
-            let read_count = self.count_message_read_receipts(&chat_id, &msg_id, me_jids);
-            if read_count < expected_others {
+            if read_r < expected_others {
                 let _ = self.conn.execute(
                     "UPDATE messages SET status = 'delivered' WHERE chat_id = ?1 AND id = ?2",
                     params![chat_id, msg_id],
