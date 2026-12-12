@@ -275,6 +275,21 @@ public sealed partial class MainPage : Page
                 FluentMotion.AnimatePopIn(ScrollToBottomButton, startScale: 0.72f, durationMs: 210, offsetY: 10f);
             }
         }
+        else if (e.PropertyName == nameof(MainPageViewModel.IsFormatToolbarOpen))
+        {
+            if (Vm.IsFormatToolbarOpen && FormatToolbarBorder is not null)
+            {
+                FluentMotion.AnimateSlideInFromTop(FormatToolbarBorder, distance: 10f, durationMs: 170);
+            }
+        }
+        else if (e.PropertyName == nameof(MainPageViewModel.ShowCommunitiesSidebar))
+        {
+            UIElement? target = Vm.ShowCommunitiesSidebar ? CommunitiesSidebarGrid : ChatsSidebarGrid;
+            if (target is not null)
+            {
+                FluentMotion.AnimateTabCrossFade(target, slideY: 8f, durationMs: 175);
+            }
+        }
     }
 
     private void OnThemeChangeRequested(ElementTheme theme)
@@ -937,6 +952,12 @@ public sealed partial class MainPage : Page
 
     private void OnEscapeShortcutInvoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
+        if (MessageContextPopup.IsOpen)
+        {
+            args.Handled = true;
+            MessageContextPopup.IsOpen = false;
+            return;
+        }
         if (VideoEditorOverlay.Visibility == Visibility.Visible)
         {
             args.Handled = true;
@@ -1097,13 +1118,31 @@ public sealed partial class MainPage : Page
             }
         }
 
+        // Rich-text keyboard shortcuts (Ctrl+B, Ctrl+I, Ctrl+Shift+X, Ctrl+E; ignore AltGr combinations)
+        var ctrlDown = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(CoreVirtualKeyStates.Down);
+        var altDown = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Menu).HasFlag(CoreVirtualKeyStates.Down);
+        var shiftDown = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(CoreVirtualKeyStates.Down);
+        if (ctrlDown && !altDown)
+        {
+            string? shortcutFormat = e.Key switch
+            {
+                VirtualKey.B when !shiftDown => "bold",
+                VirtualKey.I when !shiftDown => "italic",
+                VirtualKey.X when shiftDown => "strike",
+                VirtualKey.E when !shiftDown => "inline_code",
+                _ => null
+            };
+            if (shortcutFormat is not null)
+            {
+                e.Handled = true;
+                ApplyComposerFormat(shortcutFormat);
+                return;
+            }
+        }
+
         if (e.Key == VirtualKey.Enter)
         {
-            var shiftState = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift);
-            var ctrlState = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control);
-            bool isShiftDown = (shiftState & CoreVirtualKeyStates.Down) == CoreVirtualKeyStates.Down;
-            bool isCtrlDown = (ctrlState & CoreVirtualKeyStates.Down) == CoreVirtualKeyStates.Down;
-            bool shouldSend = Vm.EnterSends ? !isShiftDown : isCtrlDown;
+            bool shouldSend = Vm.EnterSends ? !shiftDown : ctrlDown;
             if (shouldSend)
             {
                 e.Handled = true;
@@ -1113,6 +1152,172 @@ public sealed partial class MainPage : Page
                 }
             }
         }
+    }
+
+    private void OnApplyFormatClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.Tag is string formatTag && !string.IsNullOrWhiteSpace(formatTag))
+        {
+            ApplyComposerFormat(formatTag);
+        }
+    }
+
+    private void ApplyComposerFormat(string formatTag)
+    {
+        var text = ComposerTextBox.Text ?? string.Empty;
+        int start = Math.Clamp(ComposerTextBox.SelectionStart, 0, text.Length);
+        int length = Math.Clamp(ComposerTextBox.SelectionLength, 0, text.Length - start);
+
+        string newText;
+        int newSelStart;
+        int newSelLength = 0;
+
+        switch (formatTag)
+        {
+            case "bold":
+            case "italic":
+            case "strike":
+            case "inline_code":
+            case "mono":
+            {
+                string marker = formatTag switch
+                {
+                    "bold" => "*",
+                    "italic" => "_",
+                    "strike" => "~",
+                    "inline_code" => "`",
+                    _ => "```"
+                };
+
+                if (length == 0)
+                {
+                    newText = text.Insert(start, marker + marker);
+                    newSelStart = start + marker.Length;
+                }
+                else
+                {
+                    var selected = text.Substring(start, length);
+                    // Unwrap if markers are inside selection
+                    if (selected.Length >= marker.Length * 2 &&
+                        selected.StartsWith(marker, StringComparison.Ordinal) &&
+                        selected.EndsWith(marker, StringComparison.Ordinal))
+                    {
+                        var inner = selected.Substring(marker.Length, selected.Length - marker.Length * 2);
+                        newText = text[..start] + inner + text[(start + length)..];
+                        newSelStart = start;
+                        newSelLength = inner.Length;
+                    }
+                    // Unwrap if markers immediately surround selection
+                    else if (start >= marker.Length &&
+                             start + length + marker.Length <= text.Length &&
+                             text.Substring(start - marker.Length, marker.Length) == marker &&
+                             text.Substring(start + length, marker.Length) == marker)
+                    {
+                        newText = text[..(start - marker.Length)] + selected + text[(start + length + marker.Length)..];
+                        newSelStart = start - marker.Length;
+                        newSelLength = selected.Length;
+                    }
+                    else
+                    {
+                        // Keep leading/trailing spaces outside WhatsApp inline delimiters so formatting always activates
+                        int lead = 0;
+                        while (lead < selected.Length && selected[lead] == ' ') lead++;
+                        int trail = 0;
+                        while (trail < selected.Length - lead && selected[selected.Length - 1 - trail] == ' ') trail++;
+
+                        if (lead + trail >= selected.Length)
+                        {
+                            newText = text.Insert(start + length, marker + marker);
+                            newSelStart = start + length + marker.Length;
+                        }
+                        else
+                        {
+                            var leadSpaces = selected[..lead];
+                            var core = selected.Substring(lead, selected.Length - lead - trail);
+                            var trailSpaces = selected[(selected.Length - trail)..];
+                            var wrapped = leadSpaces + marker + core + marker + trailSpaces;
+                            newText = text[..start] + wrapped + text[(start + length)..];
+                            newSelStart = start + lead + marker.Length;
+                            newSelLength = core.Length;
+                        }
+                    }
+                }
+                break;
+            }
+
+            case "quote":
+            case "bullet":
+            case "numbered":
+            {
+                // Detect line separator used by WinUI TextBox (\r or \r\n or \n)
+                string lineSep = text.Contains("\r\n", StringComparison.Ordinal) ? "\r\n"
+                    : text.Contains('\r') ? "\r"
+                    : "\n";
+
+                int lineStart = start;
+                while (lineStart > 0 && text[lineStart - 1] != '\r' && text[lineStart - 1] != '\n')
+                {
+                    lineStart--;
+                }
+                int selEnd = start + length;
+                int lineEnd = selEnd;
+                while (lineEnd < text.Length && text[lineEnd] != '\r' && text[lineEnd] != '\n')
+                {
+                    lineEnd++;
+                }
+
+                var block = text.Substring(lineStart, lineEnd - lineStart);
+                var lines = block.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+
+                bool allAlreadyFormatted = formatTag switch
+                {
+                    "quote" => lines.All(l => l.StartsWith("> ", StringComparison.Ordinal)),
+                    "bullet" => lines.All(l => l.StartsWith("- ", StringComparison.Ordinal)),
+                    "numbered" => lines.All(l => System.Text.RegularExpressions.Regex.IsMatch(l, @"^\d+\.\s")),
+                    _ => false
+                };
+
+                var transformed = new string[lines.Length];
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    if (allAlreadyFormatted)
+                    {
+                        transformed[i] = formatTag switch
+                        {
+                            "quote" => lines[i].Length >= 2 ? lines[i][2..] : lines[i],
+                            "bullet" => lines[i].Length >= 2 ? lines[i][2..] : lines[i],
+                            "numbered" => System.Text.RegularExpressions.Regex.Replace(lines[i], @"^\d+\.\s", string.Empty),
+                            _ => lines[i]
+                        };
+                    }
+                    else
+                    {
+                        transformed[i] = formatTag switch
+                        {
+                            "quote" => $"> {lines[i]}",
+                            "bullet" => $"- {lines[i]}",
+                            "numbered" => $"{i + 1}. {lines[i]}",
+                            _ => lines[i]
+                        };
+                    }
+                }
+
+                var replacement = string.Join(lineSep, transformed);
+                newText = text[..lineStart] + replacement + text[lineEnd..];
+                newSelStart = lineStart + replacement.Length;
+                newSelLength = 0;
+                break;
+            }
+
+            default:
+                return;
+        }
+
+        Vm.ComposerText = newText;
+        ComposerTextBox.Text = newText;
+        ComposerTextBox.Focus(FocusState.Programmatic);
+        ComposerTextBox.SelectionStart = Math.Clamp(newSelStart, 0, newText.Length);
+        ComposerTextBox.SelectionLength = Math.Clamp(newSelLength, 0, Math.Max(0, newText.Length - ComposerTextBox.SelectionStart));
     }
 
     private async void OnComposerPaste(object sender, TextControlPasteEventArgs e)
@@ -1511,7 +1716,7 @@ public sealed partial class MainPage : Page
 
     private async void OnPollOptionClick(object sender, RoutedEventArgs e)
     {
-        if (sender is FrameworkElement fe && fe.DataContext is PollOptionItem option)
+        if (sender is FrameworkElement fe && ((fe.Tag as PollOptionItem) ?? (fe.DataContext as PollOptionItem)) is { } option)
         {
             await Vm.VotePollOptionAsync(option);
         }
@@ -1581,7 +1786,7 @@ public sealed partial class MainPage : Page
 
     private async void OnSwitchAccountClick(object sender, RoutedEventArgs e)
     {
-        if (sender is FrameworkElement fe && fe.DataContext is AccountProfile profile)
+        if (sender is FrameworkElement fe && ((fe.Tag as AccountProfile) ?? (fe.DataContext as AccountProfile)) is { } profile)
         {
             await Vm.SwitchAccountAsync(profile.Id);
         }
@@ -1665,11 +1870,62 @@ public sealed partial class MainPage : Page
         {
             Vm.RefreshEmojiCatalog();
         }
+        HighlightEmojiCategoryButton(ComposerEmojiCategoryBar, Vm.SelectedEmojiCategory);
         Vm.EnsureQuickStickersLoaded();
         Vm.EnsureSyncedStickersLoaded();
         if (EmojiStickerFlyoutRoot is not null)
         {
             FluentMotion.AnimateTabCrossFade(EmojiStickerFlyoutRoot, slideY: 10f, durationMs: 190);
+        }
+    }
+
+    private void OnComposerEmojiCategoryClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.Tag is string category && !string.IsNullOrWhiteSpace(category))
+        {
+            Vm.EmojiSearchQuery = string.Empty;
+            Vm.SelectedEmojiCategory = category;
+            HighlightEmojiCategoryButton(ComposerEmojiCategoryBar, category);
+            ComposerEmojiScrollViewer?.ChangeView(null, 0, null, disableAnimation: true);
+            if (ComposerEmojiGridHost is not null)
+            {
+                FluentMotion.AnimateTabCrossFade(ComposerEmojiGridHost, slideY: 6f, durationMs: 140);
+            }
+        }
+    }
+
+    private void OnReactionEmojiCategoryClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.Tag is string category && !string.IsNullOrWhiteSpace(category))
+        {
+            Vm.ReactionEmojiSearchQuery = string.Empty;
+            Vm.SelectedReactionEmojiCategory = category;
+            HighlightEmojiCategoryButton(ReactionEmojiCategoryBar, category);
+            ReactionEmojiScrollViewer?.ChangeView(null, 0, null, disableAnimation: true);
+            if (ReactionEmojiRepeater is not null)
+            {
+                FluentMotion.AnimateTabCrossFade(ReactionEmojiRepeater, slideY: 6f, durationMs: 140);
+            }
+        }
+    }
+
+    private static void HighlightEmojiCategoryButton(StackPanel? bar, string activeCategory)
+    {
+        if (bar is null) return;
+        Brush? activeBg = null;
+        if (Application.Current.Resources.TryGetValue("SubtleFillColorSecondaryBrush", out var res) && res is Brush b)
+        {
+            activeBg = b;
+        }
+        var transparent = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        foreach (var child in bar.Children)
+        {
+            if (child is Button btn)
+            {
+                bool isActive = string.Equals(btn.Tag as string, activeCategory, StringComparison.OrdinalIgnoreCase);
+                btn.Background = isActive && activeBg is not null ? activeBg : transparent;
+                btn.Opacity = isActive ? 1.0 : 0.72;
+            }
         }
     }
 
@@ -2688,9 +2944,17 @@ public sealed partial class MainPage : Page
         }
     }
 
+    private void OnOpenCommunityOverviewClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && ((fe.Tag as CommunityItem) ?? (fe.DataContext as CommunityItem)) is { } community)
+        {
+            Vm.OpenCommunityOverview(community);
+        }
+    }
+
     private async void OnOpenSubgroupClick(object sender, RoutedEventArgs e)
     {
-        if (sender is FrameworkElement fe && fe.DataContext is CommunitySubgroupItem subgroup)
+        if (sender is FrameworkElement fe && ((fe.Tag as CommunitySubgroupItem) ?? (fe.DataContext as CommunitySubgroupItem)) is { } subgroup)
         {
             await Vm.OpenOrJoinSubgroupAsync(subgroup);
         }
@@ -2716,7 +2980,9 @@ public sealed partial class MainPage : Page
 
         _reactionPickerExpanded = false;
         Vm.ReactionEmojiSearchQuery = string.Empty;
+        Vm.SelectedReactionEmojiCategory = "Todas";
         Vm.RefreshReactionEmojiCatalog();
+        HighlightEmojiCategoryButton(ReactionEmojiCategoryBar, "Todas");
 
         ExpandedReactionPanel.Visibility = Visibility.Collapsed;
         ContextActionsBorder.Visibility = Visibility.Visible;
@@ -2728,27 +2994,45 @@ public sealed partial class MainPage : Page
             ? Visibility.Visible
             : Visibility.Collapsed;
         CtxCopyText.Text = !string.IsNullOrWhiteSpace(_contextSelectedText) ? "Copiar selección" : "Copiar";
+        CtxTranslateButton.Visibility = msg.CanTranslate ? Visibility.Visible : Visibility.Collapsed;
+        CtxTranslateText.Text = msg.TranslateMenuText;
         CtxSaveStickerButton.Visibility = msg.IsStickerMedia ? Visibility.Visible : Visibility.Collapsed;
         CtxDeleteText.Text = msg.FromMe ? "Eliminar" : "Eliminar para mí";
         CtxRemoveReactionButton.Visibility = msg.Reactions.Any(r => r.FromMe) ? Visibility.Visible : Visibility.Collapsed;
 
-        var showOptions = new Microsoft.UI.Xaml.Controls.Primitives.FlyoutShowOptions
+        // Anchor directly next to the mouse cursor with guaranteed room for both menu & expanded emoji grid
+        // so expanding the reaction picker NEVER shifts the reaction pill upward!
+        Windows.Foundation.Point anchor;
+        if (!args.TryGetPosition(this, out anchor))
         {
-            Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedLeft
-        };
-        if (args.TryGetPosition(sender, out var pos))
-        {
-            showOptions.Position = pos;
+            try
+            {
+                anchor = fe.TransformToVisual(this).TransformPoint(new Windows.Foundation.Point(fe.ActualWidth * 0.5, 16));
+            }
+            catch
+            {
+                anchor = new Windows.Foundation.Point(ActualWidth * 0.5, ActualHeight * 0.4);
+            }
         }
-        MessageContextFlyout.ShowAt(fe, showOptions);
-    }
 
-    private void OnMessageContextFlyoutOpened(object sender, object e)
-    {
+        double pageW = ActualWidth > 0 ? ActualWidth : 1100;
+        double pageH = ActualHeight > 0 ? ActualHeight : 760;
+        const double maxPopupWidth = 334.0;
+        const double maxPopupHeight = 384.0; // 48px pill + 6px gap + 322px expanded emoji picker + 8px breathing room
+
+        double left = (anchor.X + maxPopupWidth + 12 <= pageW)
+            ? Math.Max(12, anchor.X - 20)
+            : Math.Max(12, Math.Min(anchor.X - 230, pageW - maxPopupWidth - 12));
+        double top = Math.Clamp(anchor.Y - 26, 12, Math.Max(12, pageH - maxPopupHeight - 12));
+
+        MessageContextPopup.IsOpen = false;
+        MessageContextPopup.HorizontalOffset = Math.Round(left);
+        MessageContextPopup.VerticalOffset = Math.Round(top);
+        MessageContextPopup.IsOpen = true;
         FluentMotion.AnimateContextMenuOpen(ReactionPillBorder, ContextActionsBorder);
     }
 
-    private void OnMessageContextFlyoutClosed(object sender, object e)
+    private void OnMessageContextPopupClosed(object sender, object e)
     {
         _reactionPickerExpanded = false;
         Vm.ReactionEmojiSearchQuery = string.Empty;
@@ -2759,7 +3043,7 @@ public sealed partial class MainPage : Page
         if (_contextMenuMessage is not { } msg) return;
         string? emoji = (sender as FrameworkElement)?.Tag as string;
         if (string.IsNullOrEmpty(emoji)) return;
-        MessageContextFlyout.Hide();
+        MessageContextPopup.IsOpen = false;
         await Vm.ReactInternalAsync(msg, emoji);
     }
 
@@ -2771,17 +3055,20 @@ public sealed partial class MainPage : Page
         if (_reactionPickerExpanded)
         {
             Vm.ReactionEmojiSearchQuery = string.Empty;
+            Vm.SelectedReactionEmojiCategory = "Todas";
             Vm.RefreshReactionEmojiCatalog();
+            HighlightEmojiCategoryButton(ReactionEmojiCategoryBar, "Todas");
+            ReactionEmojiScrollViewer?.ChangeView(null, 0, null, disableAnimation: true);
             ContextActionsBorder.Visibility = Visibility.Collapsed;
             ExpandedReactionPanel.Visibility = Visibility.Visible;
-            FluentMotion.AnimatePopIn(ExpandedReactionPanel, startScale: 0.90f, durationMs: 210, offsetY: -10f);
+            FluentMotion.AnimatePopIn(ExpandedReactionPanel, startScale: 0.94f, durationMs: 190, offsetY: -6f);
             ReactionEmojiSearchBox.Focus(FocusState.Programmatic);
         }
         else
         {
             ExpandedReactionPanel.Visibility = Visibility.Collapsed;
             ContextActionsBorder.Visibility = Visibility.Visible;
-            FluentMotion.AnimatePopIn(ContextActionsBorder, startScale: 0.93f, durationMs: 190, offsetY: -8f);
+            FluentMotion.AnimatePopIn(ContextActionsBorder, startScale: 0.94f, durationMs: 180, offsetY: -6f);
         }
     }
 
@@ -2791,21 +3078,21 @@ public sealed partial class MainPage : Page
         string? emoji = (sender as FrameworkElement)?.Tag as string
             ?? (sender as Button)?.Content as string;
         if (string.IsNullOrEmpty(emoji)) return;
-        MessageContextFlyout.Hide();
+        MessageContextPopup.IsOpen = false;
         await Vm.ReactInternalAsync(msg, emoji);
     }
 
     private async void OnContextRemoveReactionClick(object sender, RoutedEventArgs e)
     {
         if (_contextMenuMessage is not { } msg) return;
-        MessageContextFlyout.Hide();
+        MessageContextPopup.IsOpen = false;
         await Vm.ReactInternalAsync(msg, string.Empty);
     }
 
     private void OnContextReplyClick(object sender, RoutedEventArgs e)
     {
         if (_contextMenuMessage is not { } msg) return;
-        MessageContextFlyout.Hide();
+        MessageContextPopup.IsOpen = false;
         Vm.StartReply(msg);
         ComposerTextBox.Focus(FocusState.Programmatic);
     }
@@ -2813,21 +3100,21 @@ public sealed partial class MainPage : Page
     private async void OnContextStarClick(object sender, RoutedEventArgs e)
     {
         if (_contextMenuMessage is not { } msg) return;
-        MessageContextFlyout.Hide();
+        MessageContextPopup.IsOpen = false;
         await Vm.ToggleStarMessageAsync(msg);
     }
 
     private async void OnContextForwardClick(object sender, RoutedEventArgs e)
     {
         if (_contextMenuMessage is not { } msg) return;
-        MessageContextFlyout.Hide();
+        MessageContextPopup.IsOpen = false;
         await ForwardMessageDialogAsync(msg);
     }
 
     private void OnContextEditClick(object sender, RoutedEventArgs e)
     {
         if (_contextMenuMessage is not { } msg) return;
-        MessageContextFlyout.Hide();
+        MessageContextPopup.IsOpen = false;
         Vm.StartEdit(msg);
         ComposerTextBox.Focus(FocusState.Programmatic);
         ComposerTextBox.SelectionStart = ComposerTextBox.Text.Length;
@@ -2837,7 +3124,7 @@ public sealed partial class MainPage : Page
     {
         if (_contextMenuMessage is not { } msg) return;
         var selected = _contextSelectedText;
-        MessageContextFlyout.Hide();
+        MessageContextPopup.IsOpen = false;
         if (!string.IsNullOrWhiteSpace(selected))
         {
             var dp = new DataPackage();
@@ -2850,24 +3137,31 @@ public sealed partial class MainPage : Page
         }
     }
 
+    private async void OnContextTranslateClick(object sender, RoutedEventArgs e)
+    {
+        if (_contextMenuMessage is not { } msg) return;
+        MessageContextPopup.IsOpen = false;
+        await Vm.ToggleMessageTranslationAsync(msg);
+    }
+
     private async void OnContextSaveStickerClick(object sender, RoutedEventArgs e)
     {
         if (_contextMenuMessage is not { } msg) return;
-        MessageContextFlyout.Hide();
+        MessageContextPopup.IsOpen = false;
         await Vm.SaveStickerFromMessageAsync(msg);
     }
 
     private async void OnContextInfoClick(object sender, RoutedEventArgs e)
     {
         if (_contextMenuMessage is not { } msg) return;
-        MessageContextFlyout.Hide();
+        MessageContextPopup.IsOpen = false;
         await ShowMessageInfoDialogAsync(msg);
     }
 
     private async void OnContextDeleteClick(object sender, RoutedEventArgs e)
     {
         if (_contextMenuMessage is not { } msg) return;
-        MessageContextFlyout.Hide();
+        MessageContextPopup.IsOpen = false;
         await ConfirmDeleteMessageAsync(msg);
     }
 
@@ -3432,7 +3726,8 @@ public sealed partial class MainPage : Page
 
     private async void OnSharedLinkClick(object sender, RoutedEventArgs e)
     {
-        if (sender is FrameworkElement fe && fe.DataContext is SharedLinkItem link &&
+        if (sender is FrameworkElement fe &&
+            ((fe.Tag as SharedLinkItem) ?? (fe.DataContext as SharedLinkItem)) is { } link &&
             Uri.TryCreate(link.Url, UriKind.Absolute, out var uri))
         {
             try
@@ -3447,7 +3742,7 @@ public sealed partial class MainPage : Page
 
     private void OnCommonGroupClick(object sender, RoutedEventArgs e)
     {
-        if (sender is FrameworkElement fe && fe.DataContext is ChatItem group)
+        if (sender is FrameworkElement fe && ((fe.Tag as ChatItem) ?? (fe.DataContext as ChatItem)) is { } group)
         {
             Vm.OpenChatById(group.Id);
         }
@@ -3455,7 +3750,7 @@ public sealed partial class MainPage : Page
 
     private async void OnGroupMemberClick(object sender, RoutedEventArgs e)
     {
-        if (sender is FrameworkElement fe && fe.DataContext is GroupMemberItem member)
+        if (sender is FrameworkElement fe && ((fe.Tag as GroupMemberItem) ?? (fe.DataContext as GroupMemberItem)) is { } member)
         {
             await Vm.OpenMemberDirectChatAsync(member);
         }

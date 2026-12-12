@@ -181,6 +181,13 @@ pub enum IncomingCommand {
     JoinSubgroup {
         community_id: String,
         subgroup_id: String,
+        #[serde(default)]
+        name: Option<String>,
+    },
+    OpenSubgroup {
+        chat_id: String,
+        #[serde(default)]
+        name: Option<String>,
     },
     ListChannels,
     LoadChannelMessages {
@@ -570,6 +577,8 @@ pub struct CommunitySubgroupDto {
 pub struct CommunityDto {
     pub id: String,
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     pub participant_count: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub avatar_path: Option<String>,

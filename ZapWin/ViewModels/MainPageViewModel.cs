@@ -53,6 +53,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     private readonly HashSet<string> _requestedAvatarIds = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (IncomingNotificationPayload Payload, DateTimeOffset CreatedAt)> _pendingNotificationToasts = new(StringComparer.Ordinal);
     private readonly RichPreviewService _richPreview = new();
+    private LocalTranslationService? _translator;
     private string? _pendingAutoPlayMessageId;
     private string? _pendingOpenDocumentId;
     private List<StickerDto> _rawSyncedStickers = [];
@@ -100,7 +101,9 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     public ObservableCollection<CallEntryItem> CallHistory { get; } = [];
     public ObservableCollection<MessageItem> StarredMessages { get; } = [];
     public ObservableCollection<CommunityItem> Communities { get; } = [];
+    public ObservableCollection<CommunityItem> FilteredCommunities { get; } = [];
     public ObservableCollection<ChannelItem> Channels { get; } = [];
+    public ObservableCollection<ChannelItem> FilteredChannels { get; } = [];
     public ObservableCollection<MessageItem> ChannelMessages { get; } = [];
     public ObservableCollection<MessageItem> SharedMediaItems { get; } = [];
     public ObservableCollection<MessageItem> InfoMediaPhotos { get; } = [];
@@ -351,7 +354,13 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     public partial string EmojiSearchQuery { get; set; } = string.Empty;
 
     [ObservableProperty]
+    public partial string SelectedEmojiCategory { get; set; } = "Todas";
+
+    [ObservableProperty]
     public partial string ReactionEmojiSearchQuery { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial string SelectedReactionEmojiCategory { get; set; } = "Todas";
 
     [ObservableProperty]
     public partial int SelectedStickerSubTabIndex { get; set; } = 0;
@@ -379,6 +388,27 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
 
     [ObservableProperty]
     public partial int CommunitiesSubTabIndex { get; set; }
+
+    [ObservableProperty]
+    public partial string CommunitiesSearchQuery { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial CommunityItem? SelectedCommunityOverview { get; set; }
+
+    [ObservableProperty]
+    public partial bool IsFormatToolbarOpen { get; set; }
+
+    [ObservableProperty]
+    public partial bool AutoTranslateIncoming { get; set; }
+
+    [ObservableProperty]
+    public partial int TranslationTargetLangIndex { get; set; }
+
+    [ObservableProperty]
+    public partial string DownloadedTranslationModelsSummary { get; set; } = "Sin modelos locales descargados todavía";
+
+    [ObservableProperty]
+    public partial bool HasDownloadedTranslationModels { get; set; }
 
     [ObservableProperty]
     public partial ChannelItem? SelectedChannel { get; set; }
@@ -518,6 +548,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     public bool ShowSettingsConnectionCard => MatchesSettingsFilter("cuenta conexion motor whatsapp perfil nombre telefono bio cerrar sesion reconectar");
     public bool ShowSettingsAppearanceCard => MatchesSettingsFilter("apariencia tema claro oscuro sistema fondo pantalla chat wallpaper");
     public bool ShowSettingsChatsCard => MatchesSettingsFilter("chats enter envia descarga automatica archivos mantener archivados gif gifs klipy api key");
+    public bool ShowSettingsTranslationCard => MatchesSettingsFilter("traduccion traducir idioma idiomas local offline modelos onnx ingles espanol frances aleman italiano");
     public bool ShowSettingsNotificationsCard => MatchesSettingsFilter("notificaciones windows sonido tono volumen bandeja iniciar sistema contenido vista previa");
     public bool ShowSettingsPrivacyCard => MatchesSettingsFilter("privacidad pin bloqueo lectura confirmaciones tick escribiendo ultima vez linea foto info grupos bloqueados");
     public bool ShowSettingsFilesCard => MatchesSettingsFilter("archivos almacenamiento espacio descargas carpeta cache multimedia imagenes videos stickers documentos base de datos registro log");
@@ -651,7 +682,14 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     public bool ShowCallsView => ActiveSection == NavSection.Calls;
     public bool ShowStatusesView => ActiveSection == NavSection.Statuses;
     public bool ShowStarredView => ActiveSection == NavSection.Starred;
-    public bool ShowCommunitiesView => ActiveSection == NavSection.Communities;
+    public bool ShowCommunitiesSidebar => ActiveSection == NavSection.Communities;
+    public bool ShowChatsSidebar => !ShowCommunitiesSidebar;
+    public bool HasSelectedCommunityOverview => SelectedCommunityOverview is not null;
+    public ImageSource? SelectedCommunityOverviewAvatar => SelectedCommunityOverview?.AvatarImage;
+    public ObservableCollection<CommunitySubgroupItem>? SelectedCommunityOverviewSubgroups => SelectedCommunityOverview?.Subgroups;
+    public bool ShowCommunitiesOverviewPane => ActiveSection == NavSection.Communities && CommunitiesSubTabIndex == 0 && !HasSelectedChat;
+    public bool ShowChannelsFeedPane => ActiveSection == NavSection.Communities && CommunitiesSubTabIndex == 1;
+    public bool ShowCommunitiesView => ShowCommunitiesOverviewPane || ShowChannelsFeedPane;
     public bool ShowLinkView =>
         ActiveSection == NavSection.Link ||
         (!IsDemoMode && !HasSelectedChat && ActiveSection is NavSection.Chats or NavSection.Unread or NavSection.Archived &&
@@ -669,7 +707,13 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         _ => "Aquí aparecerán tus stickers recientes (enviados y sincronizados desde tu móvil)."
     };
     public bool HasRecentEmojis => RecentEmojis.Count > 0;
-    public bool ShowRecentEmojisSection => RecentEmojis.Count > 0 && string.IsNullOrWhiteSpace(EmojiSearchQuery);
+    public bool ShowRecentEmojisSection => RecentEmojis.Count > 0 && string.IsNullOrWhiteSpace(EmojiSearchQuery) && SelectedEmojiCategory == "Todas";
+    public string EmojiCategoryHeading => SelectedEmojiCategory switch
+    {
+        "Recientes" => "Recientes",
+        "Todas" => "Todos los emojis",
+        _ => SelectedEmojiCategory
+    };
     public bool HasGifResults => GifResults.Count > 0;
     public bool HasStatuses => StatusStories.Count > 0;
     public bool IsStatusViewerOpen => ActiveStatusStory is not null;
@@ -680,8 +724,8 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     public ImageSource? ActiveStatusMediaImage => ActiveStatusStory?.MediaImage;
     public bool ActiveStatusIsText => ActiveStatusStory?.IsTextStatus ?? true;
     public bool ActiveStatusHasCaption => ActiveStatusStory?.HasCaption ?? false;
-    public bool ShowConversationView => !ShowLinkView && !ShowSettingsView && !ShowWallpaperView && !ShowCallsView && !ShowStatusesView && !ShowStarredView && !ShowCommunitiesView && HasSelectedChat;
-    public bool ShowEmptyConversationState => !ShowLinkView && !ShowSettingsView && !ShowWallpaperView && !ShowCallsView && !ShowStatusesView && !ShowStarredView && !ShowCommunitiesView && !HasSelectedChat;
+    public bool ShowConversationView => !ShowLinkView && !ShowSettingsView && !ShowWallpaperView && !ShowCallsView && !ShowStatusesView && !ShowStarredView && !ShowChannelsFeedPane && HasSelectedChat;
+    public bool ShowEmptyConversationState => !ShowLinkView && !ShowSettingsView && !ShowWallpaperView && !ShowCallsView && !ShowStatusesView && !ShowStarredView && !ShowCommunitiesSidebar && !HasSelectedChat;
 
     public string PinStatusText => HasPinConfigured
         ? "Bloqueo con PIN activo (Ctrl+L para bloquear al instante)."
@@ -797,6 +841,11 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         SendReadReceipts = _settings.Data.SendReadReceipts;
         SendTypingIndicator = _settings.Data.SendTypingIndicator;
         ShowNotificationPreview = _settings.Data.ShowNotificationPreview;
+        AutoTranslateIncoming = _settings.Data.AutoTranslateIncoming;
+        TranslationTargetLangIndex = TargetLangCodeToIndex(_settings.Data.TranslationTargetLang);
+        _translator = new LocalTranslationService(_settings.RootDir);
+        _translator.LoadCacheForAccount(_settings.GetActiveAccountDataDir());
+        RefreshTranslationModelsSummary();
         KlipyApiKey = _settings.Data.KlipyApiKey ?? string.Empty;
         if (string.IsNullOrWhiteSpace(_settings.Data.KlipyCustomerId))
         {
@@ -1400,50 +1449,96 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     public void RefreshEmojiCatalog()
     {
         var q = EmojiSearchQuery.Trim();
+        var catFilter = SelectedEmojiCategory;
         EmojiEntries.Clear();
+
+        if (string.IsNullOrEmpty(q) && string.Equals(catFilter, "Recientes", StringComparison.OrdinalIgnoreCase))
+        {
+            foreach (var r in RecentEmojis)
+            {
+                EmojiEntries.Add(r);
+            }
+            if (EmojiEntries.Count == 0)
+            {
+                foreach (var (glyph, name, cat) in FullEmojiCatalog.Take(28))
+                {
+                    EmojiEntries.Add(new EmojiEntry { Glyph = glyph, Name = name, Category = cat });
+                }
+            }
+            OnPropertyChanged(nameof(ShowRecentEmojisSection));
+            OnPropertyChanged(nameof(EmojiCategoryHeading));
+            return;
+        }
+
         foreach (var (glyph, name, cat) in FullEmojiCatalog)
         {
-            if (string.IsNullOrEmpty(q) ||
+            bool matchesQuery = string.IsNullOrEmpty(q) ||
                 name.Contains(q, StringComparison.OrdinalIgnoreCase) ||
                 cat.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                glyph == q)
+                glyph == q;
+            bool matchesCategory = !string.IsNullOrEmpty(q) ||
+                string.Equals(catFilter, "Todas", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(cat, catFilter, StringComparison.OrdinalIgnoreCase);
+
+            if (matchesQuery && matchesCategory)
             {
                 EmojiEntries.Add(new EmojiEntry { Glyph = glyph, Name = name, Category = cat });
             }
         }
         OnPropertyChanged(nameof(ShowRecentEmojisSection));
+        OnPropertyChanged(nameof(EmojiCategoryHeading));
     }
 
     public void RefreshReactionEmojiCatalog()
     {
         var q = ReactionEmojiSearchQuery.Trim();
+        var catFilter = SelectedReactionEmojiCategory;
         ReactionPickerEmojis.Clear();
         var seen = new HashSet<string>(StringComparer.Ordinal);
 
-        if (string.IsNullOrEmpty(q))
+        if (string.IsNullOrEmpty(q) && string.Equals(catFilter, "Recientes", StringComparison.OrdinalIgnoreCase))
         {
             foreach (var r in RecentEmojis)
             {
-                if (seen.Add(r.Glyph))
+                if (seen.Add(r.Glyph)) ReactionPickerEmojis.Add(r);
+            }
+            if (ReactionPickerEmojis.Count == 0)
+            {
+                foreach (var (glyph, name, cat) in FullEmojiCatalog.Take(28))
                 {
-                    ReactionPickerEmojis.Add(r);
+                    if (seen.Add(glyph)) ReactionPickerEmojis.Add(new EmojiEntry { Glyph = glyph, Name = name, Category = cat });
                 }
+            }
+            return;
+        }
+
+        if (string.IsNullOrEmpty(q) && string.Equals(catFilter, "Todas", StringComparison.OrdinalIgnoreCase))
+        {
+            foreach (var r in RecentEmojis)
+            {
+                if (seen.Add(r.Glyph)) ReactionPickerEmojis.Add(r);
             }
         }
 
         foreach (var (glyph, name, cat) in FullEmojiCatalog)
         {
-            if (!seen.Contains(glyph) &&
-                (string.IsNullOrEmpty(q) ||
-                 name.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                 cat.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                 glyph == q))
+            bool matchesQuery = string.IsNullOrEmpty(q) ||
+                name.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                cat.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                glyph == q;
+            bool matchesCategory = !string.IsNullOrEmpty(q) ||
+                string.Equals(catFilter, "Todas", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(cat, catFilter, StringComparison.OrdinalIgnoreCase);
+
+            if (matchesQuery && matchesCategory && seen.Add(glyph))
             {
-                seen.Add(glyph);
                 ReactionPickerEmojis.Add(new EmojiEntry { Glyph = glyph, Name = name, Category = cat });
             }
         }
     }
+
+    partial void OnSelectedEmojiCategoryChanged(string value) => RefreshEmojiCatalog();
+    partial void OnSelectedReactionEmojiCategoryChanged(string value) => RefreshReactionEmojiCatalog();
 
     private void LoadRecentEmojisFromSettings()
     {
@@ -2159,35 +2254,119 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
 
     private void SetCommunitiesFromDtos(List<CommunityDto> dtos)
     {
+        var previousOverviewId = SelectedCommunityOverview?.Id;
         Communities.Clear();
         foreach (var dto in dtos)
         {
             var commAvatar = ResolveKnownAvatarPath(dto.Id, dto.AvatarPath);
+            var announcementCount = dto.Subgroups.FirstOrDefault(s => s.IsAnnouncement)?.ParticipantCount ?? 0u;
+            var maxSubgroupCount = dto.Subgroups.Select(s => s.ParticipantCount).DefaultIfEmpty(0u).Max();
+            var effectiveParticipants = announcementCount > 0
+                ? Math.Max(announcementCount, dto.ParticipantCount)
+                : Math.Max(dto.ParticipantCount, maxSubgroupCount);
             var item = new CommunityItem
             {
                 Id = dto.Id,
                 Name = dto.Name,
-                ParticipantCount = dto.ParticipantCount,
+                Description = dto.Description ?? string.Empty,
+                ParticipantCount = effectiveParticipants,
                 AvatarPath = commAvatar
             };
             foreach (var sg in dto.Subgroups)
             {
                 var sgAvatar = ResolveKnownAvatarPath(sg.Id, sg.AvatarPath)
                     ?? (sg.IsAnnouncement ? commAvatar : null);
-                item.Subgroups.Add(new CommunitySubgroupItem
+                var sgItem = new CommunitySubgroupItem
                 {
                     CommunityId = dto.Id,
+                    CommunityName = dto.Name,
                     Id = sg.Id,
                     Name = sg.Name,
                     ParticipantCount = sg.ParticipantCount,
                     IsAnnouncement = sg.IsAnnouncement,
                     IsGeneral = sg.IsGeneral,
                     AvatarPath = sgAvatar
-                });
+                };
+                sgItem.SyncFromChat(_allChats.FirstOrDefault(c => c.Id == sg.Id));
+                item.Subgroups.Add(sgItem);
             }
+            item.RefreshSidebarSubgroups();
             Communities.Add(item);
         }
         OnPropertyChanged(nameof(HasCommunities));
+        if (!string.IsNullOrEmpty(previousOverviewId))
+        {
+            SelectedCommunityOverview = Communities.FirstOrDefault(c => c.Id == previousOverviewId);
+        }
+        RefreshFilteredCommunitiesAndChannels();
+    }
+
+    private void SyncCommunitiesWithChats()
+    {
+        if (Communities.Count == 0) return;
+        foreach (var comm in Communities)
+        {
+            foreach (var sg in comm.Subgroups)
+            {
+                sg.SyncFromChat(_allChats.FirstOrDefault(c => c.Id == sg.Id));
+            }
+            comm.RefreshSidebarSubgroups();
+        }
+    }
+
+    private void RefreshFilteredCommunitiesAndChannels()
+    {
+        var q = CommunitiesSearchQuery.Trim();
+        FilteredCommunities.Clear();
+        foreach (var comm in Communities)
+        {
+            if (string.IsNullOrEmpty(q) ||
+                comm.Name.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                comm.Subgroups.Any(sg => sg.Name.Contains(q, StringComparison.OrdinalIgnoreCase) || sg.DisplayTitle.Contains(q, StringComparison.OrdinalIgnoreCase)))
+            {
+                FilteredCommunities.Add(comm);
+            }
+        }
+
+        FilteredChannels.Clear();
+        foreach (var ch in Channels)
+        {
+            if (string.IsNullOrEmpty(q) ||
+                ch.Name.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                ch.Description.Contains(q, StringComparison.OrdinalIgnoreCase))
+            {
+                FilteredChannels.Add(ch);
+            }
+        }
+    }
+
+    partial void OnCommunitiesSearchQueryChanged(string value) => RefreshFilteredCommunitiesAndChannels();
+
+    partial void OnSelectedCommunityOverviewChanged(CommunityItem? value)
+    {
+        OnPropertyChanged(nameof(HasSelectedCommunityOverview));
+        OnPropertyChanged(nameof(SelectedCommunityOverviewAvatar));
+        OnPropertyChanged(nameof(SelectedCommunityOverviewSubgroups));
+        NotifyViewVisibility();
+    }
+
+    public void OpenCommunityOverview(CommunityItem? community)
+    {
+        SelectedChat = null;
+        SelectedCommunityOverview = community;
+        if (ActiveSection != NavSection.Communities)
+        {
+            ActiveSection = NavSection.Communities;
+        }
+        CommunitiesSubTabIndex = 0;
+        NotifyViewVisibility();
+    }
+
+    [RelayCommand]
+    public void CloseCommunityOverview()
+    {
+        SelectedCommunityOverview = null;
+        NotifyViewVisibility();
     }
 
     private void SetChannelsFromDtos(List<ChannelDto> dtos)
@@ -2206,6 +2385,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
             });
         }
         OnPropertyChanged(nameof(HasChannels));
+        RefreshFilteredCommunitiesAndChannels();
         if (!string.IsNullOrEmpty(previousSelectedId))
         {
             SelectedChannel = Channels.FirstOrDefault(c => c.Id == previousSelectedId) ?? Channels.FirstOrDefault();
@@ -2219,38 +2399,215 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
 
     public async Task OpenOrJoinSubgroupAsync(CommunitySubgroupItem subgroup)
     {
+        var displayName = subgroup.IsAnnouncement && !string.IsNullOrWhiteSpace(subgroup.CommunityName)
+            ? $"{subgroup.CommunityName} · Avisos"
+            : subgroup.Name;
+
         var existing = _allChats.FirstOrDefault(c => c.Id == subgroup.Id);
         if (existing is null)
         {
-            if (IsDemoMode)
+            existing = new ChatItem
             {
-                existing = new ChatItem
-                {
-                    Id = subgroup.Id,
-                    Name = subgroup.Name,
-                    IsGroup = true,
-                    LastMessage = "Te has unido a este grupo de la comunidad",
-                    LastTimestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
-                };
-                _allChats.Add(existing);
-            }
-            else
+                Id = subgroup.Id,
+                Name = displayName,
+                IsGroup = true,
+                AvatarPath = subgroup.AvatarPath,
+                LastMessage = IsDemoMode ? "Te has unido a este grupo de la comunidad" : string.Empty,
+                LastTimestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
+            };
+            _allChats.Add(existing);
+
+            if (!IsDemoMode)
             {
-                await _core.JoinSubgroupAsync(subgroup.CommunityId, subgroup.Id);
-                existing = new ChatItem
+                if (subgroup.IsAnnouncement || subgroup.IsJoined)
                 {
-                    Id = subgroup.Id,
-                    Name = subgroup.Name,
-                    IsGroup = true,
-                    LastTimestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
-                };
-                _allChats.Add(existing);
+                    await _core.OpenSubgroupAsync(subgroup.Id, displayName);
+                }
+                else
+                {
+                    await _core.JoinSubgroupAsync(subgroup.CommunityId, subgroup.Id, displayName);
+                }
             }
         }
-        ActiveSection = NavSection.Chats;
-        RefreshFilteredChats();
-        SelectedChat = _allChats.FirstOrDefault(c => c.Id == subgroup.Id);
+        else if (!IsDemoMode && string.IsNullOrWhiteSpace(existing.Name))
+        {
+            existing.Name = displayName;
+            await _core.OpenSubgroupAsync(subgroup.Id, displayName);
+        }
+
+        subgroup.SyncFromChat(existing);
+        SelectedCommunityOverview = null;
+        CommunitiesSubTabIndex = 0;
+
+        // Keep Communities sidebar open (ZapFast-style!) and open the real group/announcement chat right in Column 2.
+        SelectedChat = existing;
         NotifyViewVisibility();
+    }
+
+    [RelayCommand]
+    public void ToggleFormatToolbar() => IsFormatToolbarOpen = !IsFormatToolbarOpen;
+
+    public string ActiveTranslationTargetLang => TranslationTargetLangIndex switch
+    {
+        1 => "en",
+        2 => "fr",
+        3 => "de",
+        4 => "it",
+        _ => "es"
+    };
+
+    private static int TargetLangCodeToIndex(string? code) => (code ?? "es").Trim().ToLowerInvariant() switch
+    {
+        "en" => 1,
+        "fr" => 2,
+        "de" => 3,
+        "it" => 4,
+        _ => 0
+    };
+
+    partial void OnAutoTranslateIncomingChanged(bool value)
+    {
+        if (_settingsLoaded)
+        {
+            _settings.Data.AutoTranslateIncoming = value;
+            _settings.Save();
+        }
+        if (value && SelectedChat is not null)
+        {
+            foreach (var msg in Messages.TakeLast(15))
+            {
+                MaybeQueueAutoTranslation(msg);
+            }
+        }
+    }
+
+    partial void OnTranslationTargetLangIndexChanged(int value)
+    {
+        if (_settingsLoaded)
+        {
+            _settings.Data.TranslationTargetLang = ActiveTranslationTargetLang;
+            _settings.Save();
+        }
+    }
+
+    public void RefreshTranslationModelsSummary()
+    {
+        if (_translator is null) return;
+        var (count, bytes) = _translator.GetDownloadedModelsSummary();
+        HasDownloadedTranslationModels = count > 0 || bytes > 0;
+        DownloadedTranslationModelsSummary = count == 0
+            ? "Sin modelos descargados (se bajan automáticamente la primera vez que traduces un idioma)"
+            : $"{count} {(count == 1 ? "modelo local" : "modelos locales")} · {PendingAttachment.FormatBytes(bytes)} en disco";
+    }
+
+    [RelayCommand]
+    public void ClearTranslationModels()
+    {
+        _translator?.ClearDownloadedModels();
+        RefreshTranslationModelsSummary();
+    }
+
+    [RelayCommand]
+    public void OpenTranslationModelsFolder()
+    {
+        if (_translator is null) return;
+        try
+        {
+            Directory.CreateDirectory(_translator.ModelsDirectory);
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = _translator.ModelsDirectory,
+                UseShellExecute = true
+            });
+        }
+        catch { }
+    }
+
+    public async Task ToggleMessageTranslationAsync(MessageItem msg)
+    {
+        if (_translator is null || !msg.CanTranslate) return;
+
+        if (msg.HasTranslation)
+        {
+            msg.TranslatedText = null;
+            msg.TranslatedFromLang = null;
+            return;
+        }
+        if (msg.IsTranslating) return;
+
+        var targetLang = ActiveTranslationTargetLang;
+        msg.IsTranslating = true;
+        msg.TranslationStatusText = "Preparando traductor local…";
+
+        var outcome = await _translator.TranslateMessageAsync(
+            msg.ChatId,
+            msg.Id,
+            msg.Text,
+            targetLang,
+            onStatusProgress: status => RunOnUi(() => msg.TranslationStatusText = status));
+
+        msg.IsTranslating = false;
+        msg.TranslationStatusText = string.Empty;
+
+        if (outcome.Success && !string.IsNullOrWhiteSpace(outcome.TranslatedText))
+        {
+            msg.TranslatedFromLang = outcome.SourceLanguageCode;
+            msg.TranslatedText = outcome.TranslatedText;
+            RefreshTranslationModelsSummary();
+        }
+        else if (!string.IsNullOrWhiteSpace(outcome.ErrorMessage))
+        {
+            ErrorBannerMessage = outcome.ErrorMessage;
+            HasError = true;
+        }
+    }
+
+    private void MaybeQueueAutoTranslation(MessageItem item)
+    {
+        if (!AutoTranslateIncoming || _translator is null || item.FromMe || !item.CanTranslate || item.HasTranslation || item.IsTranslating)
+        {
+            return;
+        }
+        var targetLang = ActiveTranslationTargetLang;
+        var det = LocalLanguageDetector.Detect(item.Text);
+        if (det is null || det.Confidence < 0.56 || string.Equals(det.LanguageCode, targetLang, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        var ct = _chatSwitchCts?.Token ?? CancellationToken.None;
+        _ = Task.Run(async () =>
+        {
+            if (ct.IsCancellationRequested) return;
+            RunOnUi(() =>
+            {
+                if (!item.HasTranslation)
+                {
+                    item.IsTranslating = true;
+                    item.TranslationStatusText = $"Traduciendo del {LocalLanguageDetector.GetDisplayNameEs(det.LanguageCode)}…";
+                }
+            });
+            var outcome = await _translator.TranslateMessageAsync(
+                item.ChatId,
+                item.Id,
+                item.Text,
+                targetLang,
+                explicitSourceLang: det.LanguageCode,
+                onStatusProgress: status => RunOnUi(() => item.TranslationStatusText = status),
+                ct: ct);
+
+            RunOnUi(() =>
+            {
+                item.IsTranslating = false;
+                item.TranslationStatusText = string.Empty;
+                if (outcome.Success && !string.IsNullOrWhiteSpace(outcome.TranslatedText))
+                {
+                    item.TranslatedFromLang = outcome.SourceLanguageCode;
+                    item.TranslatedText = outcome.TranslatedText;
+                    RefreshTranslationModelsSummary();
+                }
+            });
+        }, ct);
     }
 
     [RelayCommand]
@@ -2872,6 +3229,13 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
             }
             else if (parsed == NavSection.Communities)
             {
+                // Entering Communities: keep open chat only if it belongs to a community subgroup; otherwise show overview cleanly
+                if (SelectedChat is not null && !Communities.Any(c => c.Subgroups.Any(sg => sg.Id == SelectedChat.Id)))
+                {
+                    SelectedChat = null;
+                }
+                SyncCommunitiesWithChats();
+                RefreshFilteredCommunitiesAndChannels();
                 if (!IsDemoMode)
                 {
                     _ = _core.ListCommunitiesAsync();
@@ -3911,9 +4275,9 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         CustomSoundFileName = Path.GetFileName(imported);
         HasCustomSoundFile = true;
 
-        if (DirectSoundIndex != 9 && GroupSoundIndex != 9)
+        if (DirectSoundIndex != 10 && GroupSoundIndex != 10)
         {
-            DirectSoundIndex = 9;
+            DirectSoundIndex = 10;
         }
         _notifications.PreviewSound("custom");
     }
@@ -3925,40 +4289,42 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         _notifications.CustomSoundPath = null;
         CustomSoundFileName = "Ningún archivo elegido";
         HasCustomSoundFile = false;
-        if (DirectSoundIndex == 9) DirectSoundIndex = 0;
-        if (GroupSoundIndex == 9) GroupSoundIndex = 3;
+        if (DirectSoundIndex == 10) DirectSoundIndex = 0;
+        if (GroupSoundIndex == 10) GroupSoundIndex = 4;
         _settings.Save();
     }
 
     private static int SoundModeToIndex(string? mode, int fallbackIndex) =>
         (mode ?? string.Empty).Trim().ToLowerInvariant() switch
         {
-            "fluent_crystal" => 0,
-            "fluent_bloom" => 1,
-            "fluent_pulse" => 2,
-            "fluent_droplet" => 3,
-            "fluent_aurora" => 4,
-            "receive" => 5,
-            "alert" => 6,
-            "system" => 7,
-            "none" => 8,
-            "custom" => 9,
+            "notification_040" => 0,
+            "fluent_crystal" => 1,
+            "fluent_bloom" => 2,
+            "fluent_pulse" => 3,
+            "fluent_droplet" => 4,
+            "fluent_aurora" => 5,
+            "receive" => 6,
+            "alert" => 7,
+            "system" => 8,
+            "none" => 9,
+            "custom" => 10,
             _ => fallbackIndex
         };
 
     private static string SoundIndexToMode(int index) => index switch
     {
-        0 => "fluent_crystal",
-        1 => "fluent_bloom",
-        2 => "fluent_pulse",
-        3 => "fluent_droplet",
-        4 => "fluent_aurora",
-        5 => "receive",
-        6 => "alert",
-        7 => "system",
-        8 => "none",
-        9 => "custom",
-        _ => "fluent_crystal"
+        0 => "notification_040",
+        1 => "fluent_crystal",
+        2 => "fluent_bloom",
+        3 => "fluent_pulse",
+        4 => "fluent_droplet",
+        5 => "fluent_aurora",
+        6 => "receive",
+        7 => "alert",
+        8 => "system",
+        9 => "none",
+        10 => "custom",
+        _ => "notification_040"
     };
 
     partial void OnMinimizeToTrayOnCloseChanged(bool value)
@@ -3975,6 +4341,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(ShowSettingsConnectionCard));
         OnPropertyChanged(nameof(ShowSettingsAppearanceCard));
         OnPropertyChanged(nameof(ShowSettingsChatsCard));
+        OnPropertyChanged(nameof(ShowSettingsTranslationCard));
         OnPropertyChanged(nameof(ShowSettingsNotificationsCard));
         OnPropertyChanged(nameof(ShowSettingsPrivacyCard));
         OnPropertyChanged(nameof(ShowSettingsFilesCard));
@@ -4447,6 +4814,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     {
         OnPropertyChanged(nameof(ShowCommunitiesSubTab));
         OnPropertyChanged(nameof(ShowChannelsSubTab));
+        NotifyViewVisibility();
     }
     partial void OnSelectedChannelChanged(ChannelItem? value)
     {
@@ -4757,9 +5125,13 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         HasMoreOlderMessages = false;
         IsLoadingOlderMessages = false;
 
-        if (value is not null && ActiveSection is NavSection.Link or NavSection.Settings or NavSection.Wallpaper or NavSection.Calls or NavSection.Statuses or NavSection.Starred or NavSection.Communities)
+        if (value is not null && ActiveSection is NavSection.Link or NavSection.Settings or NavSection.Wallpaper or NavSection.Calls or NavSection.Statuses or NavSection.Starred)
         {
             ActiveSection = NavSection.Chats;
+        }
+        if (value is not null && ActiveSection == NavSection.Communities)
+        {
+            SelectedCommunityOverview = null;
         }
         NotifyViewVisibility();
 
@@ -4819,6 +5191,10 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(ShowCallsView));
         OnPropertyChanged(nameof(ShowStatusesView));
         OnPropertyChanged(nameof(ShowStarredView));
+        OnPropertyChanged(nameof(ShowCommunitiesSidebar));
+        OnPropertyChanged(nameof(ShowChatsSidebar));
+        OnPropertyChanged(nameof(ShowCommunitiesOverviewPane));
+        OnPropertyChanged(nameof(ShowChannelsFeedPane));
         OnPropertyChanged(nameof(ShowCommunitiesView));
         OnPropertyChanged(nameof(ShowLinkView));
         OnPropertyChanged(nameof(ShowSettingsView));
@@ -5409,7 +5785,18 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                             var existing = Messages.FirstOrDefault(m => m.Id == ev.Message.Id);
                             if (existing is not null)
                             {
+                                bool textChanged = !string.Equals(existing.Text, ev.Message.Text, StringComparison.Ordinal);
                                 existing.Text = ev.Message.Text;
+                                if (textChanged && (existing.HasTranslation || existing.IsTranslating))
+                                {
+                                    existing.TranslatedText = null;
+                                    existing.TranslatedFromLang = null;
+                                    existing.IsTranslating = false;
+                                    if (AutoTranslateIncoming && !existing.FromMe && !ev.Message.IsDeleted)
+                                    {
+                                        MaybeQueueAutoTranslation(existing);
+                                    }
+                                }
                                 existing.Status = ev.Message.Status;
                                 existing.IsEdited = ev.Message.IsEdited;
                                 existing.IsDeleted = ev.Message.IsDeleted;
@@ -5998,6 +6385,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         CloseLightbox();
         CloseMentionPopup();
         ReleasePickerMedia();
+        _translator?.UnloadModels();
         SelectedChat = null;
         if (SharedMediaItems.Count > 0)
         {
@@ -6173,6 +6561,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
             if (sameOrder)
             {
                 UpdateTotalUnread();
+                SyncCommunitiesWithChats();
                 return;
             }
         }
@@ -6227,7 +6616,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                     SelectedChat = previousSelected;
                 }
             }
-            else if (previousSelected is not null)
+            else if (previousSelected is not null && ActiveSection != NavSection.Communities)
             {
                 SelectedChat = ordered.FirstOrDefault(c => c.Id == previousSelected.Id);
             }
@@ -6236,6 +6625,8 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         {
             _isRefreshingChats = false;
         }
+
+        SyncCommunitiesWithChats();
 
         if (!ReferenceEquals(SelectedChat, previousSelected))
         {
@@ -6461,6 +6852,19 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         item.RefreshLinkThumbImage();
         item.SetPoll(dto.Poll);
         item.SetReactions(dto.Reactions);
+        if (_translator is not null && item.CanTranslate)
+        {
+            var cachedTrans = _translator.TryGetCached(dto.ChatId, dto.Id, dto.Text, ActiveTranslationTargetLang);
+            if (cachedTrans is not null)
+            {
+                item.TranslatedFromLang = cachedTrans.SourceLang;
+                item.TranslatedText = cachedTrans.TranslatedText;
+            }
+            else if (AutoTranslateIncoming && !dto.FromMe && SelectedChat?.Id == dto.ChatId)
+            {
+                MaybeQueueAutoTranslation(item);
+            }
+        }
         EnrichMessagePreviewsAsync(item, _chatSwitchCts?.Token ?? CancellationToken.None, allowAutoDownload);
         return item;
     }
@@ -6809,6 +7213,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         _notifications.MarkReadRequested -= OnNotificationMarkReadRequested;
         _notifications.PlayAudioRequested -= OnNotificationPlayAudioRequested;
         _audio.PlaybackStateChanged -= OnAudioPlaybackChanged;
+        try { _translator?.Dispose(); } catch { }
         _videoCall.Dispose();
         _recorder.Dispose();
         _audio.Dispose();

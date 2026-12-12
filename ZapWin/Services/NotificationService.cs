@@ -465,6 +465,7 @@ public sealed class NotificationService
         var soundsDir = Path.Combine(AppContext.BaseDirectory, "Assets", "Sounds");
         return mode.ToLowerInvariant() switch
         {
+            "notification_040" => Path.Combine(soundsDir, "notification_040.mp3"),
             "receive" => Path.Combine(soundsDir, "receive.wav"),
             "alert" => Path.Combine(soundsDir, "alert.wav"),
             "fluent_crystal" => Path.Combine(soundsDir, "fluent_crystal.wav"),
@@ -474,7 +475,7 @@ public sealed class NotificationService
             "fluent_aurora" => Path.Combine(soundsDir, "fluent_aurora.wav"),
             "custom" => !string.IsNullOrWhiteSpace(CustomSoundPath) && File.Exists(CustomSoundPath)
                 ? CustomSoundPath
-                : Path.Combine(soundsDir, "fluent_crystal.wav"),
+                : Path.Combine(soundsDir, "notification_040.mp3"),
             _ => null
         };
     }

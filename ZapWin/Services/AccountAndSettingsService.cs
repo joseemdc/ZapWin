@@ -60,8 +60,8 @@ public sealed class AppSettingsData
     [JsonPropertyName("wallpaper_color_dark")] public string WallpaperColorDark { get; set; } = "theme";
     [JsonPropertyName("show_wallpaper_doodles")] public bool ShowWallpaperDoodles { get; set; } = true;
     [JsonPropertyName("custom_wallpaper_path")] public string? CustomWallpaperPath { get; set; }
-    [JsonPropertyName("notification_sound")] public string NotificationSound { get; set; } = "receive";
-    [JsonPropertyName("group_notification_sound")] public string GroupNotificationSound { get; set; } = "alert";
+    [JsonPropertyName("notification_sound")] public string NotificationSound { get; set; } = "notification_040";
+    [JsonPropertyName("group_notification_sound")] public string GroupNotificationSound { get; set; } = "fluent_droplet";
     [JsonPropertyName("custom_notification_sound_path")] public string? CustomNotificationSoundPath { get; set; }
     [JsonPropertyName("notification_sound_volume")] public double NotificationSoundVolume { get; set; } = 0.85;
     [JsonPropertyName("sticker_pack_name")] public string StickerPackName { get; set; } = "Mis stickers";
@@ -79,6 +79,8 @@ public sealed class AppSettingsData
     [JsonPropertyName("send_typing_indicator")] public bool SendTypingIndicator { get; set; } = true;
     [JsonPropertyName("show_notification_preview")] public bool ShowNotificationPreview { get; set; } = true;
     [JsonPropertyName("recent_emojis")] public List<string> RecentEmojis { get; set; } = [];
+    [JsonPropertyName("auto_translate_incoming")] public bool AutoTranslateIncoming { get; set; }
+    [JsonPropertyName("translation_target_lang")] public string TranslationTargetLang { get; set; } = "es";
 }
 
 public sealed class AccountAndSettingsService

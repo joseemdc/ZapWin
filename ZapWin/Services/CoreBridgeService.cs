@@ -114,8 +114,11 @@ public sealed class CoreBridgeService : IDisposable
     public Task ListCommunitiesAsync() =>
         SendCommandAsync(new { type = "list_communities" });
 
-    public Task JoinSubgroupAsync(string communityId, string subgroupId) =>
-        SendCommandAsync(new { type = "join_subgroup", community_id = communityId, subgroup_id = subgroupId });
+    public Task JoinSubgroupAsync(string communityId, string subgroupId, string? name = null) =>
+        SendCommandAsync(new { type = "join_subgroup", community_id = communityId, subgroup_id = subgroupId, name });
+
+    public Task OpenSubgroupAsync(string chatId, string? name = null) =>
+        SendCommandAsync(new { type = "open_subgroup", chat_id = chatId, name });
 
     public Task ListChannelsAsync() =>
         SendCommandAsync(new { type = "list_channels" });

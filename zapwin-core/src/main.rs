@@ -1679,49 +1679,107 @@ impl Worker {
         let tx = self.internal_tx.clone();
         let avatar_dir = self.data_dir.join("avatars");
         tokio::spawn(async move {
-            let Ok(list) = client.community().list_participating().await else {
-                return;
-            };
+            let mut seeds: Vec<(Jid, String, Option<String>, u32)> = Vec::new();
+            match client.community().fetch_participating_metadata().await {
+                Ok(map) => {
+                    for (jid, meta) in map {
+                        let cid = jid.to_non_ad_string();
+                        let name = meta
+                            .subject
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or_else(|| pretty_jid(&cid));
+                        let desc = meta.description.filter(|s| !s.trim().is_empty());
+                        let count = meta
+                            .participant_count
+                            .unwrap_or(meta.participants.len() as u32);
+                        seeds.push((jid, name, desc, count));
+                    }
+                }
+                Err(_) => {
+                    let Ok(list) = client.community().list_participating().await else {
+                        return;
+                    };
+                    for comm in list {
+                        let cid = comm.id.to_non_ad_string();
+                        let name = comm
+                            .subject
+                            .clone()
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or_else(|| pretty_jid(&cid));
+                        seeds.push((comm.id, name, None, comm.participant_count.unwrap_or(0)));
+                    }
+                }
+            }
+
+            seeds.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+
             let mut out = Vec::new();
-            for comm in list {
-                let comm_id = comm.id.to_non_ad_string();
-                let name = comm
-                    .subject
-                    .clone()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| pretty_jid(&comm_id));
+            for (comm_jid, name, description, mut comm_count) in seeds {
+                let comm_id = comm_jid.to_non_ad_string();
                 let comm_cached = cached_avatar_on_disk(&avatar_dir, &comm_id);
-                let subgroups = client
+                let count_map: HashMap<String, u32> = client
                     .community()
-                    .get_subgroups(&comm.id)
+                    .get_subgroup_participant_counts(&comm_jid)
+                    .await
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|(j, c)| (j.to_non_ad_string(), c))
+                    .collect();
+
+                let mut subgroups: Vec<CommunitySubgroupDto> = client
+                    .community()
+                    .get_subgroups(&comm_jid)
                     .await
                     .unwrap_or_default()
                     .into_iter()
                     .map(|sg| {
                         let sg_id = sg.id.to_non_ad_string();
                         let sg_cached = cached_avatar_on_disk(&avatar_dir, &sg_id);
+                        let pcount = sg
+                            .participant_count
+                            .filter(|&c| c > 0)
+                            .or_else(|| count_map.get(&sg_id).copied())
+                            .unwrap_or(0);
                         CommunitySubgroupDto {
                             id: sg_id,
                             name: if sg.subject.trim().is_empty() {
                                 if sg.is_default_sub_group {
-                                    "Anuncios".to_owned()
+                                    "Avisos".to_owned()
                                 } else {
                                     "Subgrupo".to_owned()
                                 }
                             } else {
                                 sg.subject
                             },
-                            participant_count: sg.participant_count.unwrap_or(0),
+                            participant_count: pcount,
                             is_announcement: sg.is_default_sub_group,
                             is_general: sg.is_general_chat,
                             avatar_path: sg_cached,
                         }
                     })
                     .collect();
+
+                // Announcements first, then General, then alphabetical
+                subgroups.sort_by(|a, b| {
+                    b.is_announcement
+                        .cmp(&a.is_announcement)
+                        .then_with(|| b.is_general.cmp(&a.is_general))
+                        .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                });
+
+                if comm_count == 0 {
+                    comm_count = subgroups
+                        .iter()
+                        .map(|s| s.participant_count)
+                        .max()
+                        .unwrap_or(0);
+                }
+
                 out.push(CommunityDto {
                     id: comm_id,
                     name,
-                    participant_count: comm.participant_count.unwrap_or(0),
+                    description,
+                    participant_count: comm_count,
                     avatar_path: comm_cached,
                     subgroups,
                 });
@@ -4114,19 +4172,35 @@ impl Worker {
             IncomingCommand::JoinSubgroup {
                 community_id,
                 subgroup_id,
+                name,
             } => {
+                let clean_name = name.as_deref().filter(|s| !s.trim().is_empty());
+                if let Some(n) = clean_name {
+                    let _ = self.archive.upsert_contact_with_priority(&subgroup_id, n, 3);
+                }
+                let _ = self.archive.ensure_chat(&subgroup_id, clean_name, true, now_unix());
+                if let Ok(Some(chat)) = self.archive.get_chat(&subgroup_id) {
+                    emit(&OutgoingEvent::ChatUpdated { chat });
+                }
                 if let (Some(client), Ok(cjid), Ok(sjid)) = (
                     self.client.clone(),
                     community_id.parse::<Jid>(),
                     subgroup_id.parse::<Jid>(),
                 ) {
-                    let _ = self.archive.ensure_chat(&subgroup_id, None, true, now_unix());
-                    if let Ok(Some(chat)) = self.archive.get_chat(&subgroup_id) {
-                        emit(&OutgoingEvent::ChatUpdated { chat });
-                    }
                     tokio::spawn(async move {
                         let _ = client.community().join_subgroup(cjid, sjid).await;
                     });
+                }
+            }
+            IncomingCommand::OpenSubgroup { chat_id, name } => {
+                let canonical = self.archive.canonical_chat_id(&chat_id);
+                let clean_name = name.as_deref().filter(|s| !s.trim().is_empty());
+                if let Some(n) = clean_name {
+                    let _ = self.archive.upsert_contact_with_priority(&canonical, n, 3);
+                }
+                let _ = self.archive.ensure_chat(&canonical, clean_name, true, now_unix());
+                if let Ok(Some(chat)) = self.archive.get_chat(&canonical) {
+                    emit(&OutgoingEvent::ChatUpdated { chat });
                 }
             }
             IncomingCommand::ListChannels => {

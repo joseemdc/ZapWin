@@ -196,6 +196,7 @@ public sealed partial class StatusStoryItem : ObservableObject
 public sealed partial class CommunitySubgroupItem : ObservableObject
 {
     public required string CommunityId { get; init; }
+    public string CommunityName { get; init; } = string.Empty;
     public required string Id { get; init; }
     public required string Name { get; init; }
     public uint ParticipantCount { get; init; }
@@ -204,6 +205,21 @@ public sealed partial class CommunitySubgroupItem : ObservableObject
 
     [ObservableProperty]
     public partial string? AvatarPath { get; set; }
+
+    [ObservableProperty]
+    public partial bool IsJoined { get; set; }
+
+    [ObservableProperty]
+    public partial string LastMessagePreview { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial string FormattedTime { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial int UnreadCount { get; set; }
+
+    [ObservableProperty]
+    public partial long LastTimestamp { get; set; }
 
     private ImageSource? _avatarImage;
     private bool _avatarImageResolved;
@@ -221,7 +237,14 @@ public sealed partial class CommunitySubgroupItem : ObservableObject
         }
     }
 
-    public bool HasAvatarImage => AvatarImage is not null;
+    public bool HasAvatarImage => !IsAnnouncement && AvatarImage is not null;
+    public bool ShowAnnouncementLead => IsAnnouncement;
+    public bool ShowGroupFallbackLead => !IsAnnouncement && AvatarImage is null;
+    public bool HasUnread => UnreadCount > 0;
+    public bool HasFormattedTime => !string.IsNullOrEmpty(FormattedTime);
+    public bool ShowJoinBadge => !IsJoined && !IsAnnouncement;
+
+    public string DisplayTitle => IsAnnouncement ? "Avisos" : Name;
 
     public string Initials
     {
@@ -237,9 +260,54 @@ public sealed partial class CommunitySubgroupItem : ObservableObject
     }
 
     public string IconGlyph => IsAnnouncement ? "\uE789" : "\uE902";
+
     public string MetaLabel => IsAnnouncement
-        ? $"Avisos de la comunidad · {ParticipantCount} miembros"
+        ? (ParticipantCount > 0 ? $"Avisos de la comunidad · {ParticipantCount} miembros" : "Avisos de la comunidad")
         : (ParticipantCount > 0 ? $"{ParticipantCount} miembros" : "Grupo de comunidad");
+
+    public string SidebarSubtitle
+    {
+        get
+        {
+            if (!string.IsNullOrWhiteSpace(LastMessagePreview)) return LastMessagePreview;
+            if (IsAnnouncement) return "Avisos de la comunidad";
+            if (IsJoined) return ParticipantCount > 0 ? $"{ParticipantCount} miembros" : "Grupo de comunidad";
+            return ParticipantCount > 0 ? $"{ParticipantCount} miembros · No unido" : "No unido · Pulsa para unirte";
+        }
+    }
+
+    public void SyncFromChat(ChatItem? chat)
+    {
+        if (chat is null)
+        {
+            IsJoined = false;
+            LastMessagePreview = string.Empty;
+            FormattedTime = string.Empty;
+            UnreadCount = 0;
+            LastTimestamp = 0;
+        }
+        else
+        {
+            IsJoined = true;
+            LastMessagePreview = string.IsNullOrWhiteSpace(chat.LastMessage) ? string.Empty : chat.SubtitlePreview;
+            FormattedTime = chat.FormattedTime;
+            UnreadCount = chat.UnreadCount;
+            LastTimestamp = chat.LastTimestamp;
+            if (string.IsNullOrEmpty(AvatarPath) && !string.IsNullOrEmpty(chat.AvatarPath))
+            {
+                AvatarPath = chat.AvatarPath;
+            }
+        }
+    }
+
+    partial void OnIsJoinedChanged(bool value)
+    {
+        OnPropertyChanged(nameof(ShowJoinBadge));
+        OnPropertyChanged(nameof(SidebarSubtitle));
+    }
+    partial void OnLastMessagePreviewChanged(string value) => OnPropertyChanged(nameof(SidebarSubtitle));
+    partial void OnFormattedTimeChanged(string value) => OnPropertyChanged(nameof(HasFormattedTime));
+    partial void OnUnreadCountChanged(int value) => OnPropertyChanged(nameof(HasUnread));
 
     partial void OnAvatarPathChanged(string? value)
     {
@@ -247,6 +315,7 @@ public sealed partial class CommunitySubgroupItem : ObservableObject
         _avatarImageResolved = false;
         OnPropertyChanged(nameof(AvatarImage));
         OnPropertyChanged(nameof(HasAvatarImage));
+        OnPropertyChanged(nameof(ShowGroupFallbackLead));
     }
 }
 
@@ -254,11 +323,16 @@ public sealed partial class CommunityItem : ObservableObject
 {
     public required string Id { get; init; }
     public required string Name { get; init; }
+    public string Description { get; init; } = string.Empty;
     public uint ParticipantCount { get; init; }
     public ObservableCollection<CommunitySubgroupItem> Subgroups { get; } = [];
+    public ObservableCollection<CommunitySubgroupItem> SidebarSubgroups { get; } = [];
 
     [ObservableProperty]
     public partial string? AvatarPath { get; set; }
+
+    [ObservableProperty]
+    public partial int TotalUnreadCount { get; set; }
 
     private ImageSource? _avatarImage;
     private bool _avatarImageResolved;
@@ -277,6 +351,10 @@ public sealed partial class CommunityItem : ObservableObject
     }
 
     public bool HasAvatarImage => AvatarImage is not null;
+    public bool HasDescription => !string.IsNullOrWhiteSpace(Description);
+    public bool HasTotalUnread => TotalUnreadCount > 0;
+    public bool HasMoreSubgroups => Subgroups.Count > SidebarSubgroups.Count;
+    public string ViewAllLabel => $"Ver todos ({Subgroups.Count})";
 
     public string Initials
     {
@@ -291,9 +369,52 @@ public sealed partial class CommunityItem : ObservableObject
         }
     }
 
-    public string Subtitle => Subgroups.Count == 1
-        ? $"1 grupo · {ParticipantCount} miembros"
-        : $"{Subgroups.Count} grupos · {ParticipantCount} miembros";
+    public string Subtitle => (Subgroups.Count, ParticipantCount) switch
+    {
+        (1, > 0) => $"1 grupo · {ParticipantCount} miembros",
+        (> 1, > 0) => $"{Subgroups.Count} grupos · {ParticipantCount} miembros",
+        (1, 0) => "1 grupo",
+        (> 1, 0) => $"{Subgroups.Count} grupos",
+        (0, > 0) => $"{ParticipantCount} miembros",
+        _ => "Comunidad"
+    };
+
+    public void RefreshSidebarSubgroups()
+    {
+        SidebarSubgroups.Clear();
+        int unreadSum = 0;
+        foreach (var sg in Subgroups)
+        {
+            unreadSum += sg.UnreadCount;
+        }
+        TotalUnreadCount = unreadSum;
+
+        // ZapFast-style: Announcements first, then up to 4 most-recently-active joined groups (or top subgroups if none joined yet)
+        var announce = Subgroups.FirstOrDefault(s => s.IsAnnouncement);
+        if (announce is not null) SidebarSubgroups.Add(announce);
+
+        var joined = Subgroups
+            .Where(s => !s.IsAnnouncement && s.IsJoined)
+            .OrderByDescending(s => s.LastTimestamp)
+            .Take(4)
+            .ToList();
+
+        foreach (var sg in joined) SidebarSubgroups.Add(sg);
+
+        if (joined.Count == 0)
+        {
+            foreach (var sg in Subgroups.Where(s => !s.IsAnnouncement).Take(3))
+            {
+                SidebarSubgroups.Add(sg);
+            }
+        }
+
+        OnPropertyChanged(nameof(Subtitle));
+        OnPropertyChanged(nameof(HasMoreSubgroups));
+        OnPropertyChanged(nameof(ViewAllLabel));
+    }
+
+    partial void OnTotalUnreadCountChanged(int value) => OnPropertyChanged(nameof(HasTotalUnread));
 
     partial void OnAvatarPathChanged(string? value)
     {
@@ -948,6 +1069,41 @@ public sealed partial class MessageItem : ObservableObject
     public partial bool IsViewOnce { get; set; }
 
     [ObservableProperty]
+    public partial string? TranslatedText { get; set; }
+
+    [ObservableProperty]
+    public partial string? TranslatedFromLang { get; set; }
+
+    [ObservableProperty]
+    public partial bool IsTranslating { get; set; }
+
+    [ObservableProperty]
+    public partial string TranslationStatusText { get; set; } = string.Empty;
+
+    public bool HasTranslation => !string.IsNullOrWhiteSpace(TranslatedText);
+    public bool ShowTranslationBox => HasTranslation || IsTranslating;
+    public bool CanTranslate => !IsDeleted && !string.IsNullOrWhiteSpace(Text) && Kind is "text" or "image" or "video" or "document";
+    public string TranslationHeaderLabel => IsTranslating
+        ? (string.IsNullOrWhiteSpace(TranslationStatusText) ? "Traduciendo localmente…" : TranslationStatusText)
+        : $"Traducido del {Services.LocalLanguageDetector.GetDisplayNameEs(TranslatedFromLang)} (local)";
+    public string TranslateMenuText => HasTranslation ? "Ocultar traducción" : "Traducir";
+
+    partial void OnTranslatedTextChanged(string? value)
+    {
+        OnPropertyChanged(nameof(HasTranslation));
+        OnPropertyChanged(nameof(ShowTranslationBox));
+        OnPropertyChanged(nameof(TranslationHeaderLabel));
+        OnPropertyChanged(nameof(TranslateMenuText));
+    }
+    partial void OnTranslatedFromLangChanged(string? value) => OnPropertyChanged(nameof(TranslationHeaderLabel));
+    partial void OnIsTranslatingChanged(bool value)
+    {
+        OnPropertyChanged(nameof(ShowTranslationBox));
+        OnPropertyChanged(nameof(TranslationHeaderLabel));
+    }
+    partial void OnTranslationStatusTextChanged(string value) => OnPropertyChanged(nameof(TranslationHeaderLabel));
+
+    [ObservableProperty]
     public partial string? StickerAudioPath { get; set; }
 
     [ObservableProperty]
@@ -1453,6 +1609,7 @@ public sealed class CommunityDto
 {
     [JsonPropertyName("id")] public string Id { get; set; } = string.Empty;
     [JsonPropertyName("name")] public string Name { get; set; } = string.Empty;
+    [JsonPropertyName("description")] public string? Description { get; set; }
     [JsonPropertyName("participant_count")] public uint ParticipantCount { get; set; }
     [JsonPropertyName("avatar_path")] public string? AvatarPath { get; set; }
     [JsonPropertyName("subgroups")] public List<CommunitySubgroupDto> Subgroups { get; set; } = [];

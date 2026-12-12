@@ -25,6 +25,13 @@ public static partial class WhatsAppTextFormatter
     private static readonly FontFamily WhatsAppEmojiFont = new("ms-appx:///Assets/Fonts/WhatsAppEmoji.ttf#Apple Color Emoji, Segoe UI Emoji");
     private static readonly SolidColorBrush MentionDarkBrush = new(Windows.UI.Color.FromArgb(255, 0x53, 0xBD, 0xEB));
     private static readonly SolidColorBrush MentionLightBrush = new(Windows.UI.Color.FromArgb(255, 0x02, 0x7E, 0xB5));
+    private static readonly SolidColorBrush QuoteBarDarkBrush = new(Windows.UI.Color.FromArgb(255, 0x25, 0xD3, 0x66));
+    private static readonly SolidColorBrush QuoteBarLightBrush = new(Windows.UI.Color.FromArgb(255, 0x00, 0xA8, 0x84));
+    private static readonly SolidColorBrush QuoteTextDarkBrush = new(Windows.UI.Color.FromArgb(200, 0xE2, 0xE8, 0xEC));
+    private static readonly SolidColorBrush QuoteTextLightBrush = new(Windows.UI.Color.FromArgb(200, 0x3B, 0x4A, 0x54));
+
+    [GeneratedRegex(@"^(\d+)\.\s+(.*)$", RegexOptions.CultureInvariant)]
+    private static partial Regex NumberedListRegex();
 
     [GeneratedRegex(@"(https?://[^\s<>]+|www\.[^\s<>]+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex UrlRegex();
@@ -92,18 +99,84 @@ public static partial class WhatsAppTextFormatter
         rtb.Blocks.Clear();
         var paragraph = new Paragraph();
         var mentionBrush = GetMentionBrush(rtb);
+        bool isLight = rtb.ActualTheme == ElementTheme.Light;
+        var quoteBarBrush = isLight ? QuoteBarLightBrush : QuoteBarDarkBrush;
+        var quoteTextBrush = isLight ? QuoteTextLightBrush : QuoteTextDarkBrush;
 
         if (!string.IsNullOrEmpty(raw))
         {
             var normalized = raw.Replace("\r\n", "\n").Replace('\r', '\n');
             var lines = normalized.Split('\n');
+            bool inCodeFence = false;
+
             for (int i = 0; i < lines.Length; i++)
             {
                 if (i > 0)
                 {
                     paragraph.Inlines.Add(new LineBreak());
                 }
-                AppendFormattedLine(paragraph.Inlines, lines[i], mentionBrush);
+
+                var line = lines[i];
+
+                // Multi-line ``` fenced monospace block
+                if (line.Trim() == "```")
+                {
+                    inCodeFence = !inCodeFence;
+                    continue;
+                }
+                if (inCodeFence)
+                {
+                    paragraph.Inlines.Add(new Run { Text = line, FontFamily = MonoFont });
+                    continue;
+                }
+
+                // WhatsApp Block Quote: "> text"
+                if (line.StartsWith("> ", StringComparison.Ordinal))
+                {
+                    paragraph.Inlines.Add(new Run
+                    {
+                        Text = "┃ ",
+                        Foreground = quoteBarBrush,
+                        FontWeight = FontWeights.Bold
+                    });
+                    var quoteSpan = new Span
+                    {
+                        Foreground = quoteTextBrush,
+                        FontStyle = FontStyle.Italic
+                    };
+                    AppendFormattedLine(quoteSpan.Inlines, line[2..], mentionBrush);
+                    paragraph.Inlines.Add(quoteSpan);
+                    continue;
+                }
+
+                // WhatsApp Bullet List: "- item" or "* item"
+                if ((line.StartsWith("- ", StringComparison.Ordinal) || line.StartsWith("* ", StringComparison.Ordinal)) && line.Length > 2)
+                {
+                    paragraph.Inlines.Add(new Run
+                    {
+                        Text = "  •  ",
+                        Foreground = quoteBarBrush,
+                        FontWeight = FontWeights.SemiBold
+                    });
+                    AppendFormattedLine(paragraph.Inlines, line[2..], mentionBrush);
+                    continue;
+                }
+
+                // WhatsApp Numbered List: "1. item"
+                var numMatch = NumberedListRegex().Match(line);
+                if (numMatch.Success)
+                {
+                    paragraph.Inlines.Add(new Run
+                    {
+                        Text = $"  {numMatch.Groups[1].Value}. ",
+                        Foreground = quoteBarBrush,
+                        FontWeight = FontWeights.SemiBold
+                    });
+                    AppendFormattedLine(paragraph.Inlines, numMatch.Groups[2].Value, mentionBrush);
+                    continue;
+                }
+
+                AppendFormattedLine(paragraph.Inlines, line, mentionBrush);
             }
         }
 

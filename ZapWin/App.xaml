@@ -37,6 +37,7 @@
                     <SolidColorBrush x:Key="StarAccentBrush" Color="#D98A00" />
                     <SolidColorBrush x:Key="MentionAccentBrush" Color="#027EB5" />
                     <SolidColorBrush x:Key="CallBannerSurfaceBrush" Color="#F2ECF9F5" />
+                    <SolidColorBrush x:Key="NativeContextMenuSurfaceBrush" Color="#FAF9F9F9" />
                     <helpers:SmoothGlassBrush
                         x:Key="FloatingBarAcrylicBrush"
                         BlurAmount="24"
@@ -76,6 +77,7 @@
                     <SolidColorBrush x:Key="StarAccentBrush" Color="#F5B82E" />
                     <SolidColorBrush x:Key="MentionAccentBrush" Color="#53BDEB" />
                     <SolidColorBrush x:Key="CallBannerSurfaceBrush" Color="#E8142E27" />
+                    <SolidColorBrush x:Key="NativeContextMenuSurfaceBrush" Color="#FA2C2C2C" />
                     <helpers:SmoothGlassBrush
                         x:Key="FloatingBarAcrylicBrush"
                         BlurAmount="24"
@@ -117,6 +119,7 @@
                     <SolidColorBrush x:Key="CallBannerSurfaceBrush" Color="{ThemeResource SystemColorWindowColor}" />
                     <SolidColorBrush x:Key="FloatingBarAcrylicBrush" Color="{ThemeResource SystemColorWindowColor}" />
                     <SolidColorBrush x:Key="ContextMenuGlassBrush" Color="{ThemeResource SystemColorWindowColor}" />
+                    <SolidColorBrush x:Key="NativeContextMenuSurfaceBrush" Color="{ThemeResource SystemColorWindowColor}" />
                 </ResourceDictionary>
             </ResourceDictionary.ThemeDictionaries>
 

@@ -24,6 +24,54 @@
     </Page.KeyboardAccelerators>
 
     <Page.Resources>
+        <!-- Zero-grey-hover transparent emoji button (keeps FluentMotion zoom/bounce animations cleanly) -->
+        <Style x:Key="TransparentEmojiButtonStyle" TargetType="Button">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="UseSystemFocusVisuals" Value="True" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border
+                            x:Name="RootBorder"
+                            Padding="{TemplateBinding Padding}"
+                            Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            CornerRadius="{TemplateBinding CornerRadius}">
+                            <ContentPresenter
+                                x:Name="ContentPresenter"
+                                HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
+                                AutomationProperties.AccessibilityView="Raw"
+                                Content="{TemplateBinding Content}"
+                                ContentTemplate="{TemplateBinding ContentTemplate}"
+                                ContentTransitions="{TemplateBinding ContentTransitions}" />
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Native WinUI 3 MenuFlyoutItem-matched context action button -->
+        <Style
+            x:Key="ContextMenuActionItemStyle"
+            BasedOn="{StaticResource SubtleButtonStyle}"
+            TargetType="Button">
+            <Setter Property="Height" Value="32" />
+            <Setter Property="Margin" Value="0,1" />
+            <Setter Property="Padding" Value="11,0" />
+            <Setter Property="CornerRadius" Value="4" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Left" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+        </Style>
+
         <!-- Outgoing message bubble template -->
         <DataTemplate x:Key="OutgoingMessageTemplate" x:DataType="models:MessageItem">
             <StackPanel HorizontalAlignment="Stretch" Spacing="0">
@@ -605,7 +653,8 @@
                                                 Background="{ThemeResource QuotedSurfaceBrush}"
                                                 BorderThickness="0"
                                                 Click="OnPollOptionClick"
-                                                CornerRadius="8">
+                                                CornerRadius="8"
+                                                Tag="{x:Bind}">
                                                 <StackPanel Spacing="4">
                                                     <Grid ColumnSpacing="8">
                                                         <Grid.ColumnDefinitions>
@@ -650,6 +699,48 @@
                                 IsTextSelectionEnabled="True"
                                 LineHeight="20"
                                 TextWrapping="Wrap" />
+
+                            <!-- Local ONNX Translation Card (100% on-device) -->
+                            <Border
+                                x:Name="OutTranslationBox"
+                                x:Load="{x:Bind ShowTranslationBox, Mode=OneWay}"
+                                Margin="0,4,0,2"
+                                Padding="8,5"
+                                Background="{ThemeResource QuotedSurfaceBrush}"
+                                BorderBrush="{ThemeResource QuotedBarAccentBrush}"
+                                BorderThickness="2,0,0,0"
+                                CornerRadius="6">
+                                <StackPanel Spacing="3">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <ProgressRing
+                                            Width="11"
+                                            Height="11"
+                                            IsActive="{x:Bind IsTranslating, Mode=OneWay}"
+                                            Visibility="{x:Bind local:MainPage.BoolToVisibility(IsTranslating), Mode=OneWay}" />
+                                        <FontIcon
+                                            FontSize="10.5"
+                                            Foreground="{ThemeResource QuotedBarAccentBrush}"
+                                            Glyph="&#xE8C1;"
+                                            Visibility="{x:Bind local:MainPage.InvertBoolToVisibility(IsTranslating), Mode=OneWay}" />
+                                        <TextBlock
+                                            FontSize="10.5"
+                                            FontWeight="SemiBold"
+                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                            Text="{x:Bind TranslationHeaderLabel, Mode=OneWay}"
+                                            TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <RichTextBlock
+                                        x:Name="OutTranslatedBodyText"
+                                        x:Load="{x:Bind HasTranslation, Mode=OneWay}"
+                                        helpers:WhatsAppTextFormatter.Text="{x:Bind TranslatedText, Mode=OneWay}"
+                                        ContextFlyout="{x:Null}"
+                                        ContextRequested="OnMessageContextRequested"
+                                        Foreground="{ThemeResource OutgoingBubbleForegroundBrush}"
+                                        IsTextSelectionEnabled="True"
+                                        LineHeight="19"
+                                        TextWrapping="Wrap" />
+                                </StackPanel>
+                            </Border>
 
                             <!-- Time + star + delivery status -->
                             <StackPanel
@@ -1320,7 +1411,8 @@
                                                 Background="{ThemeResource QuotedSurfaceBrush}"
                                                 BorderThickness="0"
                                                 Click="OnPollOptionClick"
-                                                CornerRadius="8">
+                                                CornerRadius="8"
+                                                Tag="{x:Bind}">
                                                 <StackPanel Spacing="4">
                                                     <Grid ColumnSpacing="8">
                                                         <Grid.ColumnDefinitions>
@@ -1365,6 +1457,48 @@
                                 IsTextSelectionEnabled="True"
                                 LineHeight="20"
                                 TextWrapping="Wrap" />
+
+                            <!-- Local ONNX Translation Card (100% on-device) -->
+                            <Border
+                                x:Name="InTranslationBox"
+                                x:Load="{x:Bind ShowTranslationBox, Mode=OneWay}"
+                                Margin="0,4,0,2"
+                                Padding="8,5"
+                                Background="{ThemeResource QuotedSurfaceBrush}"
+                                BorderBrush="{ThemeResource QuotedBarAccentBrush}"
+                                BorderThickness="2,0,0,0"
+                                CornerRadius="6">
+                                <StackPanel Spacing="3">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <ProgressRing
+                                            Width="11"
+                                            Height="11"
+                                            IsActive="{x:Bind IsTranslating, Mode=OneWay}"
+                                            Visibility="{x:Bind local:MainPage.BoolToVisibility(IsTranslating), Mode=OneWay}" />
+                                        <FontIcon
+                                            FontSize="10.5"
+                                            Foreground="{ThemeResource QuotedBarAccentBrush}"
+                                            Glyph="&#xE8C1;"
+                                            Visibility="{x:Bind local:MainPage.InvertBoolToVisibility(IsTranslating), Mode=OneWay}" />
+                                        <TextBlock
+                                            FontSize="10.5"
+                                            FontWeight="SemiBold"
+                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                            Text="{x:Bind TranslationHeaderLabel, Mode=OneWay}"
+                                            TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <RichTextBlock
+                                        x:Name="InTranslatedBodyText"
+                                        x:Load="{x:Bind HasTranslation, Mode=OneWay}"
+                                        helpers:WhatsAppTextFormatter.Text="{x:Bind TranslatedText, Mode=OneWay}"
+                                        ContextFlyout="{x:Null}"
+                                        ContextRequested="OnMessageContextRequested"
+                                        Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                                        IsTextSelectionEnabled="True"
+                                        LineHeight="19"
+                                        TextWrapping="Wrap" />
+                                </StackPanel>
+                            </Border>
 
                             <!-- Time + star -->
                             <StackPanel
@@ -1420,316 +1554,6 @@
     </Page.Resources>
 
     <Grid>
-        <!-- UNIFIED ANIMATED MESSAGE CONTEXT FLYOUT (FLOATING REACTION PILL + EXPANDABLE EMOJI DRAWER + MENU) -->
-        <FlyoutBase.AttachedFlyout>
-            <Flyout
-                x:Name="MessageContextFlyout"
-                Closed="OnMessageContextFlyoutClosed"
-                Opened="OnMessageContextFlyoutOpened"
-                ShouldConstrainToRootBounds="True">
-                <Flyout.FlyoutPresenterStyle>
-                    <Style TargetType="FlyoutPresenter">
-                        <Setter Property="Background" Value="Transparent" />
-                        <Setter Property="BorderThickness" Value="0" />
-                        <Setter Property="Padding" Value="0" />
-                        <Setter Property="MinWidth" Value="0" />
-                        <Setter Property="MaxWidth" Value="360" />
-                        <Setter Property="MaxHeight" Value="540" />
-                        <Setter Property="IsDefaultShadowEnabled" Value="False" />
-                        <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Disabled" />
-                        <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
-                    </Style>
-                </Flyout.FlyoutPresenterStyle>
-                <StackPanel x:Name="MessageContextRoot" Padding="6" Spacing="8">
-                    <!-- Floating Reaction Pill Bar (6 emoji buttons, no text + animated expand chevron) -->
-                    <Border
-                        x:Name="ReactionPillBorder"
-                        Padding="8,5"
-                        HorizontalAlignment="Left"
-                        Background="{ThemeResource ContextMenuGlassBrush}"
-                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                        BorderThickness="1"
-                        CornerRadius="24">
-                        <StackPanel Orientation="Horizontal" Spacing="2">
-                            <Button
-                                Width="38"
-                                Height="38"
-                                Padding="0"
-                                helpers:FluentMotion.HoverEffect="ReactEmoji"
-                                AutomationProperties.Name="Reaccionar con corazón"
-                                Click="OnReactionPillEmojiClick"
-                                Content="❤️"
-                                CornerRadius="19"
-                                FontFamily="{StaticResource WhatsAppEmojiFontFamily}"
-                                FontSize="22"
-                                Style="{StaticResource SubtleButtonStyle}"
-                                Tag="❤️" />
-                            <Button
-                                Width="38"
-                                Height="38"
-                                Padding="0"
-                                helpers:FluentMotion.HoverEffect="ReactEmoji"
-                                AutomationProperties.Name="Reaccionar con me gusta"
-                                Click="OnReactionPillEmojiClick"
-                                Content="👍"
-                                CornerRadius="19"
-                                FontFamily="{StaticResource WhatsAppEmojiFontFamily}"
-                                FontSize="22"
-                                Style="{StaticResource SubtleButtonStyle}"
-                                Tag="👍" />
-                            <Button
-                                Width="38"
-                                Height="38"
-                                Padding="0"
-                                helpers:FluentMotion.HoverEffect="ReactEmoji"
-                                AutomationProperties.Name="Reaccionar con no me gusta"
-                                Click="OnReactionPillEmojiClick"
-                                Content="👎"
-                                CornerRadius="19"
-                                FontFamily="{StaticResource WhatsAppEmojiFontFamily}"
-                                FontSize="22"
-                                Style="{StaticResource SubtleButtonStyle}"
-                                Tag="👎" />
-                            <Button
-                                Width="38"
-                                Height="38"
-                                Padding="0"
-                                helpers:FluentMotion.HoverEffect="ReactEmoji"
-                                AutomationProperties.Name="Reaccionar con fuego"
-                                Click="OnReactionPillEmojiClick"
-                                Content="🔥"
-                                CornerRadius="19"
-                                FontFamily="{StaticResource WhatsAppEmojiFontFamily}"
-                                FontSize="22"
-                                Style="{StaticResource SubtleButtonStyle}"
-                                Tag="🔥" />
-                            <Button
-                                Width="38"
-                                Height="38"
-                                Padding="0"
-                                helpers:FluentMotion.HoverEffect="ReactEmoji"
-                                AutomationProperties.Name="Reaccionar con enamorado"
-                                Click="OnReactionPillEmojiClick"
-                                Content="🥰"
-                                CornerRadius="19"
-                                FontFamily="{StaticResource WhatsAppEmojiFontFamily}"
-                                FontSize="22"
-                                Style="{StaticResource SubtleButtonStyle}"
-                                Tag="🥰" />
-                            <Button
-                                Width="38"
-                                Height="38"
-                                Padding="0"
-                                helpers:FluentMotion.HoverEffect="ReactEmoji"
-                                AutomationProperties.Name="Reaccionar con aplausos"
-                                Click="OnReactionPillEmojiClick"
-                                Content="👏"
-                                CornerRadius="19"
-                                FontFamily="{StaticResource WhatsAppEmojiFontFamily}"
-                                FontSize="22"
-                                Style="{StaticResource SubtleButtonStyle}"
-                                Tag="👏" />
-                            <Button
-                                x:Name="ReactionExpandButton"
-                                Width="34"
-                                Height="34"
-                                Margin="4,0,0,0"
-                                Padding="0"
-                                helpers:FluentMotion.HoverEffect="Pop"
-                                AutomationProperties.AutomationId="ExpandReactionPickerButton"
-                                AutomationProperties.Name="Más emojis para reaccionar"
-                                Background="{ThemeResource SubtleFillColorSecondaryBrush}"
-                                BorderThickness="0"
-                                Click="OnReactionExpandToggleClick"
-                                CornerRadius="17"
-                                ToolTipService.ToolTip="Más emojis">
-                                <FontIcon
-                                    x:Name="ReactionExpandChevron"
-                                    FontSize="12"
-                                    Glyph="&#xE70D;" />
-                            </Button>
-                        </StackPanel>
-                    </Border>
-
-                    <!-- Expandable Animated Emoji Reaction Grid (expands smoothly on chevron click) -->
-                    <Border
-                        x:Name="ExpandedReactionPanel"
-                        Width="322"
-                        Padding="10"
-                        HorizontalAlignment="Left"
-                        Background="{ThemeResource ContextMenuGlassBrush}"
-                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                        BorderThickness="1"
-                        CornerRadius="14"
-                        Visibility="Collapsed">
-                        <StackPanel Spacing="8">
-                            <TextBox
-                                x:Name="ReactionEmojiSearchBox"
-                                AutomationProperties.AutomationId="ReactionEmojiSearchBox"
-                                CornerRadius="16"
-                                PlaceholderText="Buscar emoji…"
-                                Text="{x:Bind Vm.ReactionEmojiSearchQuery, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-                            <ScrollViewer MaxHeight="232" VerticalScrollBarVisibility="Auto">
-                                <ItemsRepeater ItemsSource="{x:Bind Vm.ReactionPickerEmojis, Mode=OneWay}">
-                                    <ItemsRepeater.Layout>
-                                        <UniformGridLayout ItemsStretch="None" MinColumnSpacing="2" MinItemHeight="40" MinItemWidth="40" MinRowSpacing="2" />
-                                    </ItemsRepeater.Layout>
-                                    <ItemsRepeater.ItemTemplate>
-                                        <DataTemplate x:DataType="models:EmojiEntry">
-                                            <Button
-                                                Width="40"
-                                                Height="40"
-                                                Padding="0"
-                                                helpers:FluentMotion.HoverEffect="ReactEmoji"
-                                                AutomationProperties.Name="{x:Bind Name, Mode=OneWay}"
-                                                Click="OnExpandedReactionEmojiClick"
-                                                Content="{x:Bind Glyph, Mode=OneWay}"
-                                                CornerRadius="10"
-                                                FontFamily="{StaticResource WhatsAppEmojiFontFamily}"
-                                                FontSize="22"
-                                                Style="{StaticResource SubtleButtonStyle}"
-                                                Tag="{x:Bind Glyph, Mode=OneWay}"
-                                                ToolTipService.ToolTip="{x:Bind Name, Mode=OneWay}" />
-                                        </DataTemplate>
-                                    </ItemsRepeater.ItemTemplate>
-                                </ItemsRepeater>
-                            </ScrollViewer>
-                            <Button
-                                x:Name="CtxRemoveReactionButton"
-                                Padding="10,6"
-                                HorizontalAlignment="Stretch"
-                                Click="OnContextRemoveReactionClick"
-                                CornerRadius="8"
-                                Style="{StaticResource SubtleButtonStyle}"
-                                Visibility="Collapsed">
-                                <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <FontIcon FontSize="12" Glyph="&#xE711;" />
-                                    <TextBlock FontSize="12" Text="Quitar mi reacción" />
-                                </StackPanel>
-                            </Button>
-                        </StackPanel>
-                    </Border>
-
-                    <!-- Main Message Context Actions Card -->
-                    <Border
-                        x:Name="ContextActionsBorder"
-                        MinWidth="226"
-                        Padding="6"
-                        HorizontalAlignment="Left"
-                        Background="{ThemeResource ContextMenuGlassBrush}"
-                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                        BorderThickness="1"
-                        CornerRadius="12">
-                        <StackPanel Spacing="2">
-                            <Button
-                                Padding="10,8"
-                                HorizontalAlignment="Stretch"
-                                HorizontalContentAlignment="Left"
-                                Click="OnContextReplyClick"
-                                CornerRadius="8"
-                                Style="{StaticResource SubtleButtonStyle}">
-                                <StackPanel Orientation="Horizontal" Spacing="12">
-                                    <FontIcon FontSize="15" Glyph="&#xE97A;" />
-                                    <TextBlock FontSize="13.5" Text="Responder" />
-                                </StackPanel>
-                            </Button>
-                            <Button
-                                Padding="10,8"
-                                HorizontalAlignment="Stretch"
-                                HorizontalContentAlignment="Left"
-                                Click="OnContextStarClick"
-                                CornerRadius="8"
-                                Style="{StaticResource SubtleButtonStyle}">
-                                <StackPanel Orientation="Horizontal" Spacing="12">
-                                    <FontIcon FontSize="15" Glyph="&#xE734;" />
-                                    <TextBlock x:Name="CtxStarText" FontSize="13.5" Text="Destacar mensaje" />
-                                </StackPanel>
-                            </Button>
-                            <Button
-                                Padding="10,8"
-                                HorizontalAlignment="Stretch"
-                                HorizontalContentAlignment="Left"
-                                Click="OnContextForwardClick"
-                                CornerRadius="8"
-                                Style="{StaticResource SubtleButtonStyle}">
-                                <StackPanel Orientation="Horizontal" Spacing="12">
-                                    <FontIcon FontSize="15" Glyph="&#xE72A;" />
-                                    <TextBlock FontSize="13.5" Text="Reenviar" />
-                                </StackPanel>
-                            </Button>
-                            <Button
-                                x:Name="CtxEditButton"
-                                Padding="10,8"
-                                HorizontalAlignment="Stretch"
-                                HorizontalContentAlignment="Left"
-                                Click="OnContextEditClick"
-                                CornerRadius="8"
-                                Style="{StaticResource SubtleButtonStyle}">
-                                <StackPanel Orientation="Horizontal" Spacing="12">
-                                    <FontIcon FontSize="15" Glyph="&#xE70F;" />
-                                    <TextBlock FontSize="13.5" Text="Editar mensaje" />
-                                </StackPanel>
-                            </Button>
-                            <Button
-                                x:Name="CtxCopyButton"
-                                Padding="10,8"
-                                HorizontalAlignment="Stretch"
-                                HorizontalContentAlignment="Left"
-                                Click="OnContextCopyClick"
-                                CornerRadius="8"
-                                Style="{StaticResource SubtleButtonStyle}">
-                                <StackPanel Orientation="Horizontal" Spacing="12">
-                                    <FontIcon FontSize="15" Glyph="&#xE8C8;" />
-                                    <TextBlock x:Name="CtxCopyText" FontSize="13.5" Text="Copiar" />
-                                </StackPanel>
-                            </Button>
-                            <Button
-                                x:Name="CtxSaveStickerButton"
-                                Padding="10,8"
-                                HorizontalAlignment="Stretch"
-                                HorizontalContentAlignment="Left"
-                                Click="OnContextSaveStickerClick"
-                                CornerRadius="8"
-                                Style="{StaticResource SubtleButtonStyle}"
-                                Visibility="Collapsed">
-                                <StackPanel Orientation="Horizontal" Spacing="12">
-                                    <FontIcon FontSize="15" Glyph="&#xE728;" />
-                                    <TextBlock FontSize="13.5" Text="Guardar en stickers favoritos" />
-                                </StackPanel>
-                            </Button>
-                            <Button
-                                Padding="10,8"
-                                HorizontalAlignment="Stretch"
-                                HorizontalContentAlignment="Left"
-                                Click="OnContextInfoClick"
-                                CornerRadius="8"
-                                Style="{StaticResource SubtleButtonStyle}">
-                                <StackPanel Orientation="Horizontal" Spacing="12">
-                                    <FontIcon FontSize="15" Glyph="&#xE946;" />
-                                    <TextBlock FontSize="13.5" Text="Info del mensaje" />
-                                </StackPanel>
-                            </Button>
-                            <Border
-                                Height="1"
-                                Margin="6,3"
-                                Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
-                            <Button
-                                Padding="10,8"
-                                HorizontalAlignment="Stretch"
-                                HorizontalContentAlignment="Left"
-                                Click="OnContextDeleteClick"
-                                CornerRadius="8"
-                                Style="{StaticResource SubtleButtonStyle}">
-                                <StackPanel Orientation="Horizontal" Spacing="12">
-                                    <FontIcon FontSize="15" Foreground="{ThemeResource CallDangerBrush}" Glyph="&#xE74D;" />
-                                    <TextBlock x:Name="CtxDeleteText" FontSize="13.5" Foreground="{ThemeResource CallDangerBrush}" Text="Eliminar" />
-                                </StackPanel>
-                            </Button>
-                        </StackPanel>
-                    </Border>
-                </StackPanel>
-            </Flyout>
-        </FlyoutBase.AttachedFlyout>
         <!-- MAIN 3-COLUMN WORKSPACE -->
         <Grid>
             <Grid.ColumnDefinitions>
@@ -1932,7 +1756,8 @@
                                                         HorizontalAlignment="Stretch"
                                                         HorizontalContentAlignment="Stretch"
                                                         Click="OnSwitchAccountClick"
-                                                        Style="{StaticResource SubtleButtonStyle}">
+                                                        Style="{StaticResource SubtleButtonStyle}"
+                                                        Tag="{x:Bind}">
                                                         <Grid ColumnSpacing="10">
                                                             <Grid.ColumnDefinitions>
                                                                 <ColumnDefinition Width="Auto" />
@@ -1974,7 +1799,7 @@
                 </Grid>
             </Border>
 
-            <!-- COLUMN 1: CHAT LIST PANE -->
+            <!-- COLUMN 1: CHAT LIST / COMMUNITIES SIDEBAR PANE -->
             <Border
                 x:Name="ChatsPaneBorder"
                 Grid.Column="1"
@@ -1982,6 +1807,10 @@
                 BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
                 BorderThickness="0,1,1,0">
                 <Grid>
+                <!-- Normal Chats Sidebar -->
+                <Grid
+                    x:Name="ChatsSidebarGrid"
+                    Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.ShowChatsSidebar), Mode=OneWay}">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
@@ -2217,6 +2046,369 @@
                             </DataTemplate>
                         </ListView.ItemTemplate>
                     </ListView>
+                </Grid>
+
+                <!-- ZapFast-Style Communities & Channels Sidebar (replaces normal chats when Comunidades is selected) -->
+                <Grid
+                    x:Name="CommunitiesSidebarGrid"
+                    AutomationProperties.AutomationId="CommunitiesSidebarGrid"
+                    Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.ShowCommunitiesSidebar), Mode=OneWay}">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <!-- Header -->
+                    <Grid Grid.Row="0" Padding="16,14,12,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock
+                            Margin="0,0,8,0"
+                            VerticalAlignment="Center"
+                            Style="{StaticResource SubtitleTextBlockStyle}"
+                            Text="Comunidades" />
+                        <Button
+                            Grid.Column="1"
+                            VerticalAlignment="Center"
+                            helpers:FluentMotion.HoverEffect="Spin"
+                            AutomationProperties.AutomationId="RefreshCommunitiesButton"
+                            AutomationProperties.Name="Actualizar comunidades y canales"
+                            Command="{x:Bind Vm.RefreshCommunitiesAndChannelsCommand}"
+                            Style="{StaticResource SubtleButtonStyle}"
+                            ToolTipService.ToolTip="Actualizar comunidades y canales">
+                            <FontIcon FontSize="15" Glyph="&#xE72C;" />
+                        </Button>
+                    </Grid>
+
+                    <!-- Search Communities / Channels -->
+                    <AutoSuggestBox
+                        x:Name="CommunitiesSearchBox"
+                        Grid.Row="1"
+                        Margin="12,4,12,6"
+                        AutomationProperties.AutomationId="CommunitiesSearchBox"
+                        PlaceholderText="Buscar comunidades o canales…"
+                        QueryIcon="Find"
+                        Text="{x:Bind Vm.CommunitiesSearchQuery, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+
+                    <!-- Sub-tabs: Comunidades | Canales -->
+                    <SelectorBar
+                        x:Name="CommunitiesSubTabBar"
+                        Grid.Row="2"
+                        Margin="8,0,8,4"
+                        AutomationProperties.AutomationId="CommunitiesSubTabBar"
+                        SelectionChanged="OnCommunitiesSubTabChanged">
+                        <SelectorBarItem x:Name="SubTabCommunities" IsSelected="True" Tag="0" Text="Comunidades" />
+                        <SelectorBarItem x:Name="SubTabChannels" Tag="1" Text="Canales" />
+                    </SelectorBar>
+
+                    <!-- Sub-tab 0: Communities + Announcements + Subgroups (ZapFast tree) -->
+                    <Grid
+                        Grid.Row="3"
+                        Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.ShowCommunitiesSubTab), Mode=OneWay}">
+                        <StackPanel
+                            Padding="24"
+                            HorizontalAlignment="Center"
+                            VerticalAlignment="Center"
+                            Spacing="8"
+                            Visibility="{x:Bind local:MainPage.InvertBoolToVisibility(Vm.HasCommunities), Mode=OneWay}">
+                            <FontIcon FontSize="36" Foreground="{ThemeResource TextFillColorTertiaryBrush}" Glyph="&#xE902;" />
+                            <TextBlock HorizontalAlignment="Center" FontWeight="SemiBold" Text="Sin comunidades" />
+                            <TextBlock
+                                FontSize="12"
+                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                Text="Las comunidades y sus subgrupos aparecerán aquí automáticamente."
+                                TextAlignment="Center"
+                                TextWrapping="Wrap" />
+                        </StackPanel>
+
+                        <ScrollViewer
+                            Padding="6,2,6,12"
+                            VerticalScrollBarVisibility="Auto"
+                            Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.HasCommunities), Mode=OneWay}">
+                            <ItemsRepeater
+                                AutomationProperties.AutomationId="CommunitiesSidebarList"
+                                ItemsSource="{x:Bind Vm.FilteredCommunities, Mode=OneWay}">
+                                <ItemsRepeater.Layout>
+                                    <StackLayout Spacing="4" />
+                                </ItemsRepeater.Layout>
+                                <ItemsRepeater.ItemTemplate>
+                                    <DataTemplate x:DataType="models:CommunityItem">
+                                        <StackPanel Spacing="2">
+                                            <!-- Community Header Row (opens full Community Overview in Column 2) -->
+                                            <Button
+                                                Padding="10,8"
+                                                HorizontalAlignment="Stretch"
+                                                HorizontalContentAlignment="Stretch"
+                                                Click="OnOpenCommunityOverviewClick"
+                                                CornerRadius="8"
+                                                Style="{StaticResource SubtleButtonStyle}"
+                                                Tag="{x:Bind}">
+                                                <Grid ColumnSpacing="10">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <Grid Width="40" Height="40" VerticalAlignment="Center">
+                                                        <Border
+                                                            Background="{ThemeResource BrandAccentBrush}"
+                                                            CornerRadius="10"
+                                                            Visibility="{x:Bind local:MainPage.InvertBoolToVisibility(HasAvatarImage), Mode=OneWay}">
+                                                            <FontIcon
+                                                                HorizontalAlignment="Center"
+                                                                VerticalAlignment="Center"
+                                                                FontSize="17"
+                                                                Foreground="White"
+                                                                Glyph="&#xE902;" />
+                                                        </Border>
+                                                        <Border
+                                                            CornerRadius="10"
+                                                            Visibility="{x:Bind local:MainPage.BoolToVisibility(HasAvatarImage), Mode=OneWay}">
+                                                            <Image Source="{x:Bind AvatarImage, Mode=OneWay}" Stretch="UniformToFill" />
+                                                        </Border>
+                                                    </Grid>
+                                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
+                                                        <TextBlock
+                                                            FontSize="14"
+                                                            FontWeight="SemiBold"
+                                                            MaxLines="1"
+                                                            Text="{x:Bind Name, Mode=OneWay}"
+                                                            TextTrimming="CharacterEllipsis" />
+                                                        <TextBlock
+                                                            FontSize="11.5"
+                                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                            MaxLines="1"
+                                                            Text="{x:Bind Subtitle, Mode=OneWay}"
+                                                            TextTrimming="CharacterEllipsis" />
+                                                    </StackPanel>
+                                                    <StackPanel Grid.Column="2" VerticalAlignment="Center" Orientation="Horizontal" Spacing="6">
+                                                        <Border
+                                                            MinWidth="20"
+                                                            Height="20"
+                                                            Padding="6,0"
+                                                            Background="{ThemeResource UnreadBadgeBrush}"
+                                                            CornerRadius="10"
+                                                            Visibility="{x:Bind local:MainPage.BoolToVisibility(HasTotalUnread), Mode=OneWay}">
+                                                            <TextBlock
+                                                                HorizontalAlignment="Center"
+                                                                VerticalAlignment="Center"
+                                                                FontSize="10.5"
+                                                                FontWeight="SemiBold"
+                                                                Foreground="{ThemeResource UnreadBadgeForegroundBrush}"
+                                                                Text="{x:Bind TotalUnreadCount, Mode=OneWay}" />
+                                                        </Border>
+                                                        <FontIcon FontSize="11" Foreground="{ThemeResource TextFillColorTertiaryBrush}" Glyph="&#xE76C;" />
+                                                    </StackPanel>
+                                                </Grid>
+                                            </Button>
+
+                                            <!-- Announcements + Active Subgroups (click opens real chat in Column 2!) -->
+                                            <ItemsRepeater ItemsSource="{x:Bind SidebarSubgroups, Mode=OneWay}">
+                                                <ItemsRepeater.Layout>
+                                                    <StackLayout Spacing="1" />
+                                                </ItemsRepeater.Layout>
+                                                <ItemsRepeater.ItemTemplate>
+                                                    <DataTemplate x:DataType="models:CommunitySubgroupItem">
+                                                        <Button
+                                                            Padding="14,7,10,7"
+                                                            HorizontalAlignment="Stretch"
+                                                            HorizontalContentAlignment="Stretch"
+                                                            Click="OnOpenSubgroupClick"
+                                                            CornerRadius="8"
+                                                            Style="{StaticResource SubtleButtonStyle}"
+                                                            Tag="{x:Bind}">
+                                                            <Grid ColumnSpacing="10">
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="Auto" />
+                                                                    <ColumnDefinition Width="*" />
+                                                                </Grid.ColumnDefinitions>
+
+                                                                <!-- Leading icon: teal megaphone for Avisos OR group avatar -->
+                                                                <Grid Width="34" Height="34" VerticalAlignment="Center">
+                                                                    <Border
+                                                                        Background="#2400A884"
+                                                                        CornerRadius="10"
+                                                                        Visibility="{x:Bind local:MainPage.BoolToVisibility(ShowAnnouncementLead), Mode=OneWay}">
+                                                                        <FontIcon
+                                                                            HorizontalAlignment="Center"
+                                                                            VerticalAlignment="Center"
+                                                                            FontSize="15"
+                                                                            Foreground="{ThemeResource BrandAccentBrush}"
+                                                                            Glyph="&#xE789;" />
+                                                                    </Border>
+                                                                    <PersonPicture
+                                                                        Width="34"
+                                                                        Height="34"
+                                                                        DisplayName="{x:Bind Name, Mode=OneWay}"
+                                                                        Initials="{x:Bind Initials, Mode=OneWay}"
+                                                                        ProfilePicture="{x:Bind AvatarImage, Mode=OneWay}"
+                                                                        Visibility="{x:Bind local:MainPage.BoolToVisibility(HasAvatarImage), Mode=OneWay}" />
+                                                                    <Border
+                                                                        Background="{ThemeResource SubtleFillColorSecondaryBrush}"
+                                                                        CornerRadius="17"
+                                                                        Visibility="{x:Bind local:MainPage.BoolToVisibility(ShowGroupFallbackLead), Mode=OneWay}">
+                                                                        <FontIcon
+                                                                            HorizontalAlignment="Center"
+                                                                            VerticalAlignment="Center"
+                                                                            FontSize="14"
+                                                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                                            Glyph="&#xE902;" />
+                                                                    </Border>
+                                                                </Grid>
+
+                                                                <!-- Title + Time + Live Preview + Unread Pill -->
+                                                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
+                                                                    <Grid ColumnSpacing="6">
+                                                                        <Grid.ColumnDefinitions>
+                                                                            <ColumnDefinition Width="*" />
+                                                                            <ColumnDefinition Width="Auto" />
+                                                                        </Grid.ColumnDefinitions>
+                                                                        <TextBlock
+                                                                            Grid.Column="0"
+                                                                            FontSize="13"
+                                                                            FontWeight="SemiBold"
+                                                                            MaxLines="1"
+                                                                            Text="{x:Bind DisplayTitle, Mode=OneWay}"
+                                                                            TextTrimming="CharacterEllipsis" />
+                                                                        <TextBlock
+                                                                            Grid.Column="1"
+                                                                            VerticalAlignment="Center"
+                                                                            FontSize="11"
+                                                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                                            Text="{x:Bind FormattedTime, Mode=OneWay}"
+                                                                            Visibility="{x:Bind local:MainPage.BoolToVisibility(HasFormattedTime), Mode=OneWay}" />
+                                                                    </Grid>
+                                                                    <Grid ColumnSpacing="6">
+                                                                        <Grid.ColumnDefinitions>
+                                                                            <ColumnDefinition Width="*" />
+                                                                            <ColumnDefinition Width="Auto" />
+                                                                        </Grid.ColumnDefinitions>
+                                                                        <TextBlock
+                                                                            Grid.Column="0"
+                                                                            FontSize="12"
+                                                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                                            MaxLines="1"
+                                                                            Text="{x:Bind SidebarSubtitle, Mode=OneWay}"
+                                                                            TextTrimming="CharacterEllipsis" />
+                                                                        <Border
+                                                                            Grid.Column="1"
+                                                                            MinWidth="18"
+                                                                            Height="18"
+                                                                            Padding="5,0"
+                                                                            Background="{ThemeResource UnreadBadgeBrush}"
+                                                                            CornerRadius="9"
+                                                                            Visibility="{x:Bind local:MainPage.BoolToVisibility(HasUnread), Mode=OneWay}">
+                                                                            <TextBlock
+                                                                                HorizontalAlignment="Center"
+                                                                                VerticalAlignment="Center"
+                                                                                FontSize="10"
+                                                                                FontWeight="SemiBold"
+                                                                                Foreground="{ThemeResource UnreadBadgeForegroundBrush}"
+                                                                                Text="{x:Bind UnreadCount, Mode=OneWay}" />
+                                                                        </Border>
+                                                                    </Grid>
+                                                                </StackPanel>
+                                                            </Grid>
+                                                        </Button>
+                                                    </DataTemplate>
+                                                </ItemsRepeater.ItemTemplate>
+                                            </ItemsRepeater>
+
+                                            <!-- "Ver todos (N)" link when community has more subgroups -->
+                                            <Button
+                                                Padding="14,5,10,5"
+                                                HorizontalAlignment="Stretch"
+                                                HorizontalContentAlignment="Left"
+                                                Click="OnOpenCommunityOverviewClick"
+                                                CornerRadius="6"
+                                                Style="{StaticResource SubtleButtonStyle}"
+                                                Tag="{x:Bind}"
+                                                Visibility="{x:Bind local:MainPage.BoolToVisibility(HasMoreSubgroups), Mode=OneWay}">
+                                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                                    <FontIcon FontSize="11" Foreground="{ThemeResource BrandAccentBrush}" Glyph="&#xE76C;" />
+                                                    <TextBlock
+                                                        FontSize="12"
+                                                        FontWeight="SemiBold"
+                                                        Foreground="{ThemeResource BrandAccentBrush}"
+                                                        Text="{x:Bind ViewAllLabel, Mode=OneWay}" />
+                                                </StackPanel>
+                                            </Button>
+
+                                            <Border
+                                                Height="1"
+                                                Margin="10,6"
+                                                Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </ItemsRepeater.ItemTemplate>
+                            </ItemsRepeater>
+                        </ScrollViewer>
+                    </Grid>
+
+                    <!-- Sub-tab 1: Channels List (Newsletters) -->
+                    <Grid
+                        Grid.Row="3"
+                        Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.ShowChannelsSubTab), Mode=OneWay}">
+                        <StackPanel
+                            Padding="24"
+                            HorizontalAlignment="Center"
+                            VerticalAlignment="Center"
+                            Spacing="8"
+                            Visibility="{x:Bind local:MainPage.InvertBoolToVisibility(Vm.HasChannels), Mode=OneWay}">
+                            <FontIcon FontSize="36" Foreground="{ThemeResource TextFillColorTertiaryBrush}" Glyph="&#xE789;" />
+                            <TextBlock HorizontalAlignment="Center" FontWeight="SemiBold" Text="Sin canales" />
+                            <TextBlock
+                                FontSize="12"
+                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                Text="Los canales que sigues en WhatsApp aparecerán aquí."
+                                TextAlignment="Center"
+                                TextWrapping="Wrap" />
+                        </StackPanel>
+
+                        <ListView
+                            Padding="4,2,4,8"
+                            AutomationProperties.AutomationId="ChannelsListView"
+                            ItemsSource="{x:Bind Vm.FilteredChannels, Mode=OneWay}"
+                            SelectedItem="{x:Bind Vm.SelectedChannel, Mode=TwoWay}"
+                            SelectionMode="Single"
+                            Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.HasChannels), Mode=OneWay}">
+                            <ListView.ItemTemplate>
+                                <DataTemplate x:DataType="models:ChannelItem">
+                                    <Grid Padding="4,8" ColumnSpacing="10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <PersonPicture
+                                            Width="40"
+                                            Height="40"
+                                            DisplayName="{x:Bind Name, Mode=OneWay}"
+                                            Initials="{x:Bind Initials, Mode=OneWay}"
+                                            ProfilePicture="{x:Bind AvatarImage, Mode=OneWay}" />
+                                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
+                                            <TextBlock
+                                                FontSize="13.5"
+                                                FontWeight="SemiBold"
+                                                MaxLines="1"
+                                                Text="{x:Bind Name, Mode=OneWay}"
+                                                TextTrimming="CharacterEllipsis" />
+                                            <TextBlock
+                                                FontSize="11.5"
+                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                MaxLines="1"
+                                                Text="{x:Bind SubscribersLabel, Mode=OneWay}"
+                                                TextTrimming="CharacterEllipsis" />
+                                        </StackPanel>
+                                    </Grid>
+                                </DataTemplate>
+                            </ListView.ItemTemplate>
+                        </ListView>
+                    </Grid>
+                </Grid>
                 </Grid>
             </Border>
 
@@ -2988,12 +3180,150 @@
                                         </Grid>
                                     </Border>
 
+                                    <!-- Optional Animated Rich Text Formatting Toolbar (hidden by default; toggled via Aa button) -->
+                                    <Border
+                                        x:Name="FormatToolbarBorder"
+                                        Padding="6,4"
+                                        AutomationProperties.AutomationId="FormatToolbarBorder"
+                                        Background="{ThemeResource QuotedSurfaceBrush}"
+                                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="10"
+                                        Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.IsFormatToolbarOpen), Mode=OneWay}">
+                                        <ScrollViewer
+                                            HorizontalScrollBarVisibility="Auto"
+                                            HorizontalScrollMode="Auto"
+                                            VerticalScrollBarVisibility="Disabled"
+                                            VerticalScrollMode="Disabled">
+                                            <StackPanel Orientation="Horizontal" Spacing="2">
+                                                <Button
+                                                    Width="32"
+                                                    Height="28"
+                                                    Padding="0"
+                                                    helpers:FluentMotion.HoverEffect="Pop"
+                                                    AutomationProperties.AutomationId="FormatBoldButton"
+                                                    AutomationProperties.Name="Negrita"
+                                                    Click="OnApplyFormatClick"
+                                                    CornerRadius="6"
+                                                    Style="{StaticResource SubtleButtonStyle}"
+                                                    Tag="bold"
+                                                    ToolTipService.ToolTip="Negrita (*texto*) · Ctrl+B">
+                                                    <TextBlock FontSize="13.5" FontWeight="Bold" Text="B" />
+                                                </Button>
+                                                <Button
+                                                    Width="32"
+                                                    Height="28"
+                                                    Padding="0"
+                                                    helpers:FluentMotion.HoverEffect="Pop"
+                                                    AutomationProperties.AutomationId="FormatItalicButton"
+                                                    AutomationProperties.Name="Cursiva"
+                                                    Click="OnApplyFormatClick"
+                                                    CornerRadius="6"
+                                                    Style="{StaticResource SubtleButtonStyle}"
+                                                    Tag="italic"
+                                                    ToolTipService.ToolTip="Cursiva (_texto_) · Ctrl+I">
+                                                    <TextBlock FontFamily="Georgia, Segoe UI" FontSize="13.5" FontStyle="Italic" Text="I" />
+                                                </Button>
+                                                <Button
+                                                    Width="32"
+                                                    Height="28"
+                                                    Padding="0"
+                                                    helpers:FluentMotion.HoverEffect="Pop"
+                                                    AutomationProperties.AutomationId="FormatStrikeButton"
+                                                    AutomationProperties.Name="Tachado"
+                                                    Click="OnApplyFormatClick"
+                                                    CornerRadius="6"
+                                                    Style="{StaticResource SubtleButtonStyle}"
+                                                    Tag="strike"
+                                                    ToolTipService.ToolTip="Tachado (~texto~) · Ctrl+Shift+X">
+                                                    <TextBlock FontSize="13.5" Text="S" TextDecorations="Strikethrough" />
+                                                </Button>
+                                                <Border Width="1" Height="16" Margin="4,0" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+                                                <Button
+                                                    Width="34"
+                                                    Height="28"
+                                                    Padding="0"
+                                                    helpers:FluentMotion.HoverEffect="Pop"
+                                                    AutomationProperties.AutomationId="FormatCodeButton"
+                                                    AutomationProperties.Name="Código en línea"
+                                                    Click="OnApplyFormatClick"
+                                                    CornerRadius="6"
+                                                    Style="{StaticResource SubtleButtonStyle}"
+                                                    Tag="inline_code"
+                                                    ToolTipService.ToolTip="Código en línea (`código`) · Ctrl+E">
+                                                    <TextBlock FontFamily="Cascadia Mono, Consolas" FontSize="12" Text="&lt;/&gt;" />
+                                                </Button>
+                                                <Button
+                                                    Width="34"
+                                                    Height="28"
+                                                    Padding="0"
+                                                    helpers:FluentMotion.HoverEffect="Pop"
+                                                    AutomationProperties.AutomationId="FormatMonoButton"
+                                                    AutomationProperties.Name="Monoespaciado"
+                                                    Click="OnApplyFormatClick"
+                                                    CornerRadius="6"
+                                                    Style="{StaticResource SubtleButtonStyle}"
+                                                    Tag="mono"
+                                                    ToolTipService.ToolTip="Monoespaciado (```texto```)">
+                                                    <TextBlock FontFamily="Cascadia Mono, Consolas" FontSize="11" Text="```" />
+                                                </Button>
+                                                <Border Width="1" Height="16" Margin="4,0" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+                                                <Button
+                                                    Width="32"
+                                                    Height="28"
+                                                    Padding="0"
+                                                    helpers:FluentMotion.HoverEffect="Pop"
+                                                    AutomationProperties.AutomationId="FormatQuoteButton"
+                                                    AutomationProperties.Name="Cita"
+                                                    Click="OnApplyFormatClick"
+                                                    CornerRadius="6"
+                                                    Style="{StaticResource SubtleButtonStyle}"
+                                                    Tag="quote"
+                                                    ToolTipService.ToolTip="Cita (> texto)">
+                                                    <StackPanel VerticalAlignment="Center" Orientation="Horizontal" Spacing="2">
+                                                        <Border Width="2.5" Height="13" Background="{ThemeResource BrandAccentBrush}" CornerRadius="1.5" />
+                                                        <TextBlock FontSize="12" Text="❞" />
+                                                    </StackPanel>
+                                                </Button>
+                                                <Button
+                                                    Width="32"
+                                                    Height="28"
+                                                    Padding="0"
+                                                    helpers:FluentMotion.HoverEffect="Pop"
+                                                    AutomationProperties.AutomationId="FormatBulletButton"
+                                                    AutomationProperties.Name="Lista con viñetas"
+                                                    Click="OnApplyFormatClick"
+                                                    CornerRadius="6"
+                                                    Style="{StaticResource SubtleButtonStyle}"
+                                                    Tag="bullet"
+                                                    ToolTipService.ToolTip="Lista con viñetas (- elemento)">
+                                                    <FontIcon FontSize="13" Glyph="&#xE8FD;" />
+                                                </Button>
+                                                <Button
+                                                    Width="32"
+                                                    Height="28"
+                                                    Padding="0"
+                                                    helpers:FluentMotion.HoverEffect="Pop"
+                                                    AutomationProperties.AutomationId="FormatNumberedButton"
+                                                    AutomationProperties.Name="Lista numerada"
+                                                    Click="OnApplyFormatClick"
+                                                    CornerRadius="6"
+                                                    Style="{StaticResource SubtleButtonStyle}"
+                                                    Tag="numbered"
+                                                    ToolTipService.ToolTip="Lista numerada (1. elemento)">
+                                                    <TextBlock FontFamily="Cascadia Mono, Consolas" FontSize="11.5" FontWeight="SemiBold" Text="1." />
+                                                </Button>
+                                            </StackPanel>
+                                        </ScrollViewer>
+                                    </Border>
+
                                     <Grid>
                                 <!-- Normal Text & Media Composer -->
                                 <Grid
                                     ColumnSpacing="6"
                                     Visibility="{x:Bind local:MainPage.InvertBoolToVisibility(Vm.IsRecordingVoice), Mode=OneWay}">
                                     <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
                                         <ColumnDefinition Width="Auto" />
                                         <ColumnDefinition Width="Auto" />
                                         <ColumnDefinition Width="*" />
@@ -3071,14 +3401,34 @@
                                                         <SelectorBarItem x:Name="PickerTabStickers" Tag="stickers" Text="Stickers" />
                                                     </SelectorBar>
 
-                                                    <!-- TAB 1: SEARCHABLE EMOJIS + RECENT EMOJIS -->
+                                                    <!-- TAB 1: SEARCHABLE EMOJIS + CATEGORY BAR + RECENT EMOJIS -->
                                                     <StackPanel x:Name="EmojiTabPanel" Spacing="8">
                                                         <TextBox
                                                             AutomationProperties.AutomationId="EmojiSearchBox"
                                                             PlaceholderText="Buscar emoji (ej. risa, fuego, amor)…"
                                                             Text="{x:Bind Vm.EmojiSearchQuery, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-                                                        <ScrollViewer MaxHeight="270" VerticalScrollBarVisibility="Auto">
-                                                            <StackPanel Spacing="10">
+                                                        <!-- Emoji Category Bar -->
+                                                        <StackPanel
+                                                            x:Name="ComposerEmojiCategoryBar"
+                                                            HorizontalAlignment="Center"
+                                                            Orientation="Horizontal"
+                                                            Spacing="2">
+                                                            <Button Width="34" Height="30" helpers:FluentMotion.HoverEffect="Pop" AutomationProperties.Name="Todos los emojis" Click="OnComposerEmojiCategoryClick" Style="{StaticResource TransparentEmojiButtonStyle}" Tag="Todas" ToolTipService.ToolTip="Todos los emojis">
+                                                                <FontIcon FontSize="14" Glyph="&#xE71D;" />
+                                                            </Button>
+                                                            <Button Width="34" Height="30" helpers:FluentMotion.HoverEffect="Pop" AutomationProperties.Name="Recientes" Click="OnComposerEmojiCategoryClick" Style="{StaticResource TransparentEmojiButtonStyle}" Tag="Recientes" ToolTipService.ToolTip="Recientes">
+                                                                <FontIcon FontSize="14" Glyph="&#xE823;" />
+                                                            </Button>
+                                                            <Button Width="34" Height="30" helpers:FluentMotion.HoverEffect="Pop" AutomationProperties.Name="Caras" Click="OnComposerEmojiCategoryClick" Content="😊" FontFamily="{StaticResource WhatsAppEmojiFontFamily}" FontSize="17" Style="{StaticResource TransparentEmojiButtonStyle}" Tag="Caras" ToolTipService.ToolTip="Caras" />
+                                                            <Button Width="34" Height="30" helpers:FluentMotion.HoverEffect="Pop" AutomationProperties.Name="Gestos" Click="OnComposerEmojiCategoryClick" Content="👍" FontFamily="{StaticResource WhatsAppEmojiFontFamily}" FontSize="17" Style="{StaticResource TransparentEmojiButtonStyle}" Tag="Gestos" ToolTipService.ToolTip="Gestos" />
+                                                            <Button Width="34" Height="30" helpers:FluentMotion.HoverEffect="Pop" AutomationProperties.Name="Corazones" Click="OnComposerEmojiCategoryClick" Content="❤️" FontFamily="{StaticResource WhatsAppEmojiFontFamily}" FontSize="17" Style="{StaticResource TransparentEmojiButtonStyle}" Tag="Corazones" ToolTipService.ToolTip="Corazones" />
+                                                            <Button Width="34" Height="30" helpers:FluentMotion.HoverEffect="Pop" AutomationProperties.Name="Objetos" Click="OnComposerEmojiCategoryClick" Content="🔥" FontFamily="{StaticResource WhatsAppEmojiFontFamily}" FontSize="17" Style="{StaticResource TransparentEmojiButtonStyle}" Tag="Objetos" ToolTipService.ToolTip="Objetos" />
+                                                            <Button Width="34" Height="30" helpers:FluentMotion.HoverEffect="Pop" AutomationProperties.Name="Comida" Click="OnComposerEmojiCategoryClick" Content="🍕" FontFamily="{StaticResource WhatsAppEmojiFontFamily}" FontSize="17" Style="{StaticResource TransparentEmojiButtonStyle}" Tag="Comida" ToolTipService.ToolTip="Comida" />
+                                                            <Button Width="34" Height="30" helpers:FluentMotion.HoverEffect="Pop" AutomationProperties.Name="Lugares" Click="OnComposerEmojiCategoryClick" Content="🌍" FontFamily="{StaticResource WhatsAppEmojiFontFamily}" FontSize="17" Style="{StaticResource TransparentEmojiButtonStyle}" Tag="Lugares" ToolTipService.ToolTip="Lugares" />
+                                                            <Button Width="34" Height="30" helpers:FluentMotion.HoverEffect="Pop" AutomationProperties.Name="Símbolos" Click="OnComposerEmojiCategoryClick" Content="⭐" FontFamily="{StaticResource WhatsAppEmojiFontFamily}" FontSize="17" Style="{StaticResource TransparentEmojiButtonStyle}" Tag="Símbolos" ToolTipService.ToolTip="Símbolos" />
+                                                        </StackPanel>
+                                                        <ScrollViewer x:Name="ComposerEmojiScrollViewer" MaxHeight="258" VerticalScrollBarVisibility="Auto">
+                                                            <StackPanel x:Name="ComposerEmojiGridHost" Spacing="10">
                                                                 <StackPanel Spacing="4" Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.ShowRecentEmojisSection), Mode=OneWay}">
                                                                     <TextBlock
                                                                         FontSize="11.5"
@@ -3094,14 +3444,13 @@
                                                                                 <Button
                                                                                     Width="38"
                                                                                     Height="38"
-                                                                                    Padding="0"
-                                                                                    helpers:FluentMotion.HoverEffect="Pop"
+                                                                                    helpers:FluentMotion.HoverEffect="ReactEmoji"
                                                                                     AutomationProperties.Name="{x:Bind Name, Mode=OneWay}"
                                                                                     Click="OnEmojiButtonClick"
                                                                                     Content="{x:Bind Glyph, Mode=OneWay}"
                                                                                     FontFamily="{StaticResource WhatsAppEmojiFontFamily}"
-                                                                                    FontSize="19"
-                                                                                    Style="{StaticResource SubtleButtonStyle}"
+                                                                                    FontSize="20"
+                                                                                    Style="{StaticResource TransparentEmojiButtonStyle}"
                                                                                     Tag="{x:Bind Glyph, Mode=OneWay}"
                                                                                     ToolTipService.ToolTip="{x:Bind Name, Mode=OneWay}" />
                                                                             </DataTemplate>
@@ -3114,8 +3463,7 @@
                                                                         FontSize="11.5"
                                                                         FontWeight="SemiBold"
                                                                         Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                                                        Text="Todos los emojis"
-                                                                        Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.ShowRecentEmojisSection), Mode=OneWay}" />
+                                                                        Text="{x:Bind Vm.EmojiCategoryHeading, Mode=OneWay}" />
                                                                     <ItemsRepeater ItemsSource="{x:Bind Vm.EmojiEntries, Mode=OneWay}">
                                                                         <ItemsRepeater.Layout>
                                                                             <UniformGridLayout ItemsStretch="None" MinColumnSpacing="2" MinItemHeight="38" MinItemWidth="38" MinRowSpacing="2" />
@@ -3125,14 +3473,13 @@
                                                                                 <Button
                                                                                     Width="38"
                                                                                     Height="38"
-                                                                                    Padding="0"
-                                                                                    helpers:FluentMotion.HoverEffect="Pop"
+                                                                                    helpers:FluentMotion.HoverEffect="ReactEmoji"
                                                                                     AutomationProperties.Name="{x:Bind Name, Mode=OneWay}"
                                                                                     Click="OnEmojiButtonClick"
                                                                                     Content="{x:Bind Glyph, Mode=OneWay}"
                                                                                     FontFamily="{StaticResource WhatsAppEmojiFontFamily}"
-                                                                                    FontSize="19"
-                                                                                    Style="{StaticResource SubtleButtonStyle}"
+                                                                                    FontSize="20"
+                                                                                    Style="{StaticResource TransparentEmojiButtonStyle}"
                                                                                     Tag="{x:Bind Glyph, Mode=OneWay}"
                                                                                     ToolTipService.ToolTip="{x:Bind Name, Mode=OneWay}" />
                                                                             </DataTemplate>
@@ -3371,9 +3718,32 @@
                                         </Button.Flyout>
                                     </Button>
 
+                                    <!-- Optional Rich Text Formatting Toggle Button (Aa) -->
+                                    <Button
+                                        x:Name="ToggleFormatToolbarButton"
+                                        Grid.Column="2"
+                                        VerticalAlignment="Bottom"
+                                        helpers:FluentMotion.HoverEffect="Pop"
+                                        AutomationProperties.AutomationId="ToggleFormatToolbarButton"
+                                        AutomationProperties.Name="Mostrar u ocultar opciones de formato de texto"
+                                        Command="{x:Bind Vm.ToggleFormatToolbarCommand}"
+                                        Style="{StaticResource SubtleButtonStyle}"
+                                        ToolTipService.ToolTip="Formato de texto (negrita, cursiva, tachado, código, listas…)">
+                                        <StackPanel HorizontalAlignment="Center" Spacing="1">
+                                            <TextBlock FontSize="13.5" FontWeight="SemiBold" Text="Aa" />
+                                            <Border
+                                                Width="14"
+                                                Height="2"
+                                                HorizontalAlignment="Center"
+                                                Background="{ThemeResource BrandAccentBrush}"
+                                                CornerRadius="1"
+                                                Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.IsFormatToolbarOpen), Mode=OneWay}" />
+                                        </StackPanel>
+                                    </Button>
+
                                     <TextBox
                                         x:Name="ComposerTextBox"
-                                        Grid.Column="2"
+                                        Grid.Column="3"
                                         MaxHeight="120"
                                         Padding="4,6,4,6"
                                         VerticalAlignment="Center"
@@ -3409,7 +3779,7 @@
 
                                     <!-- Microphone Voice Recorder Button -->
                                     <Button
-                                        Grid.Column="3"
+                                        Grid.Column="4"
                                         VerticalAlignment="Bottom"
                                         AutomationProperties.AutomationId="RecordVoiceButton"
                                         AutomationProperties.Name="Grabar nota de voz"
@@ -3421,7 +3791,7 @@
                                     </Button>
 
                                     <Button
-                                        Grid.Column="4"
+                                        Grid.Column="5"
                                         VerticalAlignment="Bottom"
                                         AutomationProperties.AutomationId="SendMessageButton"
                                         AutomationProperties.Name="Enviar mensaje"
@@ -3965,7 +4335,8 @@
                                                                 HorizontalContentAlignment="Stretch"
                                                                 Click="OnSharedLinkClick"
                                                                 CornerRadius="6"
-                                                                Style="{StaticResource SubtleButtonStyle}">
+                                                                Style="{StaticResource SubtleButtonStyle}"
+                                                                Tag="{x:Bind}">
                                                                 <Grid ColumnSpacing="8">
                                                                     <Grid.ColumnDefinitions>
                                                                         <ColumnDefinition Width="Auto" />
@@ -4019,7 +4390,8 @@
                                                             HorizontalContentAlignment="Stretch"
                                                             Click="OnCommonGroupClick"
                                                             CornerRadius="6"
-                                                            Style="{StaticResource SubtleButtonStyle}">
+                                                            Style="{StaticResource SubtleButtonStyle}"
+                                                            Tag="{x:Bind}">
                                                             <Grid ColumnSpacing="8">
                                                                 <Grid.ColumnDefinitions>
                                                                     <ColumnDefinition Width="Auto" />
@@ -4112,7 +4484,8 @@
                                                                 HorizontalContentAlignment="Stretch"
                                                                 Click="OnGroupMemberClick"
                                                                 CornerRadius="6"
-                                                                Style="{StaticResource SubtleButtonStyle}">
+                                                                Style="{StaticResource SubtleButtonStyle}"
+                                                                Tag="{x:Bind}">
                                                                 <Grid ColumnSpacing="8">
                                                                     <Grid.ColumnDefinitions>
                                                                         <ColumnDefinition Width="Auto" />
@@ -4597,6 +4970,115 @@
                                 </StackPanel>
                             </Border>
 
+                            <!-- Traducción local (100% en tu PC con ONNX / OPUS-MT) -->
+                            <Border
+                                Padding="20"
+                                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                BorderThickness="1"
+                                CornerRadius="8"
+                                Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.ShowSettingsTranslationCard), Mode=OneWay}">
+                                <StackPanel Spacing="14">
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <TextBlock Style="{StaticResource SubtitleTextBlockStyle}" Text="Traducción local" />
+                                        <Border
+                                            Padding="8,2"
+                                            VerticalAlignment="Center"
+                                            Background="{ThemeResource SubtleFillColorSecondaryBrush}"
+                                            CornerRadius="10">
+                                            <TextBlock
+                                                FontSize="11"
+                                                FontWeight="SemiBold"
+                                                Foreground="{ThemeResource BrandAccentBrush}"
+                                                Text="100 % en tu PC · ONNX" />
+                                        </Border>
+                                    </StackPanel>
+                                    <TextBlock
+                                        FontSize="12"
+                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                        Text="Traduce mensajes directamente en tu equipo con modelos neuronales OPUS-MT. Ningún mensaje sale de tu PC."
+                                        TextWrapping="Wrap" />
+
+                                    <Grid ColumnSpacing="16">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Spacing="2">
+                                            <TextBlock FontWeight="SemiBold" Text="Idioma de destino" TextWrapping="Wrap" />
+                                            <TextBlock
+                                                FontSize="12"
+                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                Text="Idioma al que se traducirán los mensajes desde el menú contextual."
+                                                TextWrapping="Wrap" />
+                                        </StackPanel>
+                                        <ComboBox
+                                            Grid.Column="1"
+                                            MinWidth="160"
+                                            VerticalAlignment="Center"
+                                            AutomationProperties.AutomationId="TranslationTargetLangComboBox"
+                                            SelectedIndex="{x:Bind Vm.TranslationTargetLangIndex, Mode=TwoWay}">
+                                            <ComboBoxItem Content="Español" />
+                                            <ComboBoxItem Content="Inglés" />
+                                            <ComboBoxItem Content="Francés" />
+                                            <ComboBoxItem Content="Alemán" />
+                                            <ComboBoxItem Content="Italiano" />
+                                        </ComboBox>
+                                    </Grid>
+
+                                    <Grid ColumnSpacing="16">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Spacing="2">
+                                            <TextBlock FontWeight="SemiBold" Text="Traducir automáticamente mensajes en otros idiomas" TextWrapping="Wrap" />
+                                            <TextBlock
+                                                FontSize="12"
+                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                Text="Detecta automáticamente el idioma entrante y traduce el mensaje si ya tienes el modelo o al descargarlo."
+                                                TextWrapping="Wrap" />
+                                        </StackPanel>
+                                        <ToggleSwitch
+                                            Grid.Column="1"
+                                            VerticalAlignment="Center"
+                                            AutomationProperties.AutomationId="AutoTranslateIncomingToggle"
+                                            IsOn="{x:Bind Vm.AutoTranslateIncoming, Mode=TwoWay}"
+                                            OffContent="Manual"
+                                            OnContent="Automática" />
+                                    </Grid>
+
+                                    <MenuFlyoutSeparator />
+
+                                    <Grid ColumnSpacing="12">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel VerticalAlignment="Center" Spacing="2">
+                                            <TextBlock FontWeight="SemiBold" Text="Modelos descargados" />
+                                            <TextBlock
+                                                FontSize="12"
+                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                Text="{x:Bind Vm.DownloadedTranslationModelsSummary, Mode=OneWay}"
+                                                TextWrapping="Wrap" />
+                                        </StackPanel>
+                                        <Button
+                                            Grid.Column="1"
+                                            VerticalAlignment="Center"
+                                            Command="{x:Bind Vm.OpenTranslationModelsFolderCommand}"
+                                            Content="Abrir carpeta" />
+                                        <Button
+                                            Grid.Column="2"
+                                            VerticalAlignment="Center"
+                                            Command="{x:Bind Vm.ClearTranslationModelsCommand}"
+                                            Content="Borrar modelos"
+                                            Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.HasDownloadedTranslationModels), Mode=OneWay}" />
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+
                             <!-- Notificaciones y sistema -->
                             <Border
                                 Padding="20"
@@ -4661,21 +5143,23 @@
                                             <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
                                         <StackPanel VerticalAlignment="Center" Spacing="2">
-                                            <TextBlock FontWeight="SemiBold" Text="Sonido de mensajes directos" />
+                                            <TextBlock FontWeight="SemiBold" Text="Sonido de mensajes directos" TextWrapping="Wrap" />
                                             <TextBlock
                                                 FontSize="12"
                                                 Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                                Text="Tono al recibir un mensaje en un chat individual." />
+                                                Text="Tono al recibir un mensaje en un chat individual."
+                                                TextWrapping="Wrap" />
                                         </StackPanel>
                                         <ComboBox
                                             Grid.Column="1"
-                                            Width="248"
+                                            Width="220"
                                             VerticalAlignment="Center"
                                             AutomationProperties.AutomationId="DirectSoundComboBox"
                                             AutomationProperties.Name="Sonido de mensajes directos"
                                             IsEnabled="{x:Bind Vm.NotificationsEnabled, Mode=OneWay}"
                                             SelectedIndex="{x:Bind Vm.DirectSoundIndex, Mode=TwoWay}">
-                                            <ComboBoxItem Content="Cristal Fluent (Notification 040)" />
+                                            <ComboBoxItem Content="New Notification 040 (Pixabay)" />
+                                            <ComboBoxItem Content="Cristal Fluent" />
                                             <ComboBoxItem Content="Bloom Windows 11" />
                                             <ComboBoxItem Content="Pulso Digital" />
                                             <ComboBoxItem Content="Gota Suave" />
@@ -4708,21 +5192,23 @@
                                             <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
                                         <StackPanel VerticalAlignment="Center" Spacing="2">
-                                            <TextBlock FontWeight="SemiBold" Text="Sonido de grupos" />
+                                            <TextBlock FontWeight="SemiBold" Text="Sonido de grupos" TextWrapping="Wrap" />
                                             <TextBlock
                                                 FontSize="12"
                                                 Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                                Text="Tono distinto al recibir mensajes en grupos." />
+                                                Text="Tono distinto al recibir mensajes en grupos."
+                                                TextWrapping="Wrap" />
                                         </StackPanel>
                                         <ComboBox
                                             Grid.Column="1"
-                                            Width="248"
+                                            Width="220"
                                             VerticalAlignment="Center"
                                             AutomationProperties.AutomationId="GroupSoundComboBox"
                                             AutomationProperties.Name="Sonido de grupos"
                                             IsEnabled="{x:Bind Vm.NotificationsEnabled, Mode=OneWay}"
                                             SelectedIndex="{x:Bind Vm.GroupSoundIndex, Mode=TwoWay}">
-                                            <ComboBoxItem Content="Cristal Fluent (Notification 040)" />
+                                            <ComboBoxItem Content="New Notification 040 (Pixabay)" />
+                                            <ComboBoxItem Content="Cristal Fluent" />
                                             <ComboBoxItem Content="Bloom Windows 11" />
                                             <ComboBoxItem Content="Pulso Digital" />
                                             <ComboBoxItem Content="Gota Suave" />
@@ -6020,405 +6506,409 @@
                         </ListView>
                     </Grid>
 
-                    <!-- VIEW G: COMMUNITIES & CHANNELS -->
+                    <!-- VIEW G: COMMUNITIES OVERVIEW & CHANNEL BROADCAST FEED (Column 2) -->
                     <Grid
                         Grid.Row="1"
                         AutomationProperties.AutomationId="CommunitiesView"
                         Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.ShowCommunitiesView), Mode=OneWay}">
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="*" />
-                        </Grid.RowDefinitions>
 
-                        <Border
-                            Grid.Row="0"
-                            Padding="24,16,24,10"
-                            Background="{ThemeResource LayerFillColorDefaultBrush}"
-                            BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
-                            BorderThickness="0,0,0,1">
-                            <StackPanel Spacing="10">
-                                <Grid ColumnSpacing="12">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <StackPanel Spacing="2">
-                                        <TextBlock Style="{StaticResource TitleTextBlockStyle}" Text="Comunidades y Canales" />
-                                        <TextBlock
-                                            FontSize="12"
-                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                            Text="Explora tus comunidades con sus subgrupos y lee los canales que sigues en WhatsApp." />
-                                    </StackPanel>
-                                    <Button
-                                        Grid.Column="1"
-                                        VerticalAlignment="Center"
-                                        AutomationProperties.AutomationId="RefreshCommunitiesButton"
-                                        Command="{x:Bind Vm.RefreshCommunitiesAndChannelsCommand}"
-                                        Content="Actualizar" />
-                                </Grid>
-
-                                <SelectorBar
-                                    x:Name="CommunitiesSubTabBar"
-                                    AutomationProperties.AutomationId="CommunitiesSubTabBar"
-                                    SelectionChanged="OnCommunitiesSubTabChanged">
-                                    <SelectorBarItem x:Name="SubTabCommunities" IsSelected="True" Tag="0" Text="Comunidades" />
-                                    <SelectorBarItem x:Name="SubTabChannels" Tag="1" Text="Canales" />
-                                </SelectorBar>
-                            </StackPanel>
-                        </Border>
-
-                        <!-- Subtab 0: Communities -->
-                        <Grid
-                            Grid.Row="1"
-                            Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.ShowCommunitiesSubTab), Mode=OneWay}">
+                        <!-- Community Overview Pane (when Comunidades sub-tab is active and no subgroup chat is open) -->
+                        <Grid Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.ShowCommunitiesOverviewPane), Mode=OneWay}">
+                            <!-- Empty Prompt when no community overview is open -->
                             <StackPanel
+                                MaxWidth="420"
                                 HorizontalAlignment="Center"
                                 VerticalAlignment="Center"
-                                Spacing="8"
-                                Visibility="{x:Bind local:MainPage.InvertBoolToVisibility(Vm.HasCommunities), Mode=OneWay}">
-                                <FontIcon FontSize="40" Foreground="{ThemeResource TextFillColorTertiaryBrush}" Glyph="&#xE902;" />
-                                <TextBlock FontWeight="SemiBold" Text="No participas en comunidades" />
+                                Spacing="10"
+                                Visibility="{x:Bind local:MainPage.InvertBoolToVisibility(Vm.HasSelectedCommunityOverview), Mode=OneWay}">
+                                <FontIcon
+                                    HorizontalAlignment="Center"
+                                    FontSize="44"
+                                    Foreground="{ThemeResource BrandAccentBrush}"
+                                    Glyph="&#xE902;" />
                                 <TextBlock
-                                    FontSize="12"
+                                    HorizontalAlignment="Center"
+                                    Style="{StaticResource TitleTextBlockStyle}"
+                                    Text="Comunidades" />
+                                <TextBlock
+                                    HorizontalAlignment="Center"
                                     Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                    Text="Las comunidades de tu cuenta aparecerán aquí automáticamente con sus subgrupos." />
+                                    Text="Elige un grupo o el chat de avisos en la izquierda para abrir su conversación aquí, o pulsa una comunidad para ver todos sus grupos."
+                                    TextAlignment="Center"
+                                    TextWrapping="Wrap" />
                             </StackPanel>
 
-                            <ScrollViewer
-                                Padding="20,14"
-                                VerticalScrollBarVisibility="Auto"
-                                Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.HasCommunities), Mode=OneWay}">
-                                <ItemsRepeater
-                                    AutomationProperties.AutomationId="CommunitiesList"
-                                    ItemsSource="{x:Bind Vm.Communities, Mode=OneWay}">
-                                    <ItemsRepeater.Layout>
-                                        <StackLayout Spacing="14" />
-                                    </ItemsRepeater.Layout>
-                                    <ItemsRepeater.ItemTemplate>
-                                        <DataTemplate x:DataType="models:CommunityItem">
+                            <!-- Selected Community Overview (header + description + ALL subgroups) -->
+                            <Grid Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.HasSelectedCommunityOverview), Mode=OneWay}">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="*" />
+                                </Grid.RowDefinitions>
+
+                                <Border
+                                    Grid.Row="0"
+                                    Padding="24,16"
+                                    Background="{ThemeResource LayerFillColorDefaultBrush}"
+                                    BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
+                                    BorderThickness="0,0,0,1">
+                                    <Grid ColumnSpacing="14">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <Grid Width="48" Height="48" VerticalAlignment="Center">
                                             <Border
-                                                Padding="16"
+                                                Background="{ThemeResource BrandAccentBrush}"
+                                                CornerRadius="12"
+                                                Visibility="{x:Bind local:MainPage.InvertBoolToVisibility(Vm.SelectedCommunityOverview.HasAvatarImage), Mode=OneWay, FallbackValue=Visible}">
+                                                <FontIcon
+                                                    HorizontalAlignment="Center"
+                                                    VerticalAlignment="Center"
+                                                    FontSize="20"
+                                                    Foreground="White"
+                                                    Glyph="&#xE902;" />
+                                            </Border>
+                                            <Border
+                                                CornerRadius="12"
+                                                Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.SelectedCommunityOverview.HasAvatarImage), Mode=OneWay, FallbackValue=Collapsed}">
+                                                <Image Source="{x:Bind Vm.SelectedCommunityOverviewAvatar, Mode=OneWay}" Stretch="UniformToFill" />
+                                            </Border>
+                                        </Grid>
+                                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                            <TextBlock
+                                                Style="{StaticResource TitleTextBlockStyle}"
+                                                Text="{x:Bind Vm.SelectedCommunityOverview.Name, Mode=OneWay, FallbackValue=''}"
+                                                TextTrimming="CharacterEllipsis" />
+                                            <TextBlock
+                                                FontSize="12.5"
+                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                Text="{x:Bind Vm.SelectedCommunityOverview.Subtitle, Mode=OneWay, FallbackValue=''}" />
+                                        </StackPanel>
+                                        <Button
+                                            Grid.Column="2"
+                                            VerticalAlignment="Center"
+                                            AutomationProperties.Name="Cerrar resumen de comunidad"
+                                            Command="{x:Bind Vm.CloseCommunityOverviewCommand}"
+                                            Style="{StaticResource SubtleButtonStyle}"
+                                            ToolTipService.ToolTip="Cerrar">
+                                            <FontIcon FontSize="14" Glyph="&#xE711;" />
+                                        </Button>
+                                    </Grid>
+                                </Border>
+
+                                <ScrollViewer Grid.Row="1" Padding="24,16" VerticalScrollBarVisibility="Auto">
+                                    <StackPanel MaxWidth="760" HorizontalAlignment="Stretch" Spacing="14">
+                                        <Border
+                                            Padding="14,12"
+                                            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                            BorderThickness="1"
+                                            CornerRadius="10"
+                                            Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.SelectedCommunityOverview.HasDescription), Mode=OneWay, FallbackValue=Collapsed}">
+                                            <TextBlock
+                                                FontSize="13"
+                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                Text="{x:Bind Vm.SelectedCommunityOverview.Description, Mode=OneWay, FallbackValue=''}"
+                                                TextWrapping="Wrap" />
+                                        </Border>
+
+                                        <TextBlock
+                                            FontSize="12.5"
+                                            FontWeight="SemiBold"
+                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                            Text="Avisos y grupos de esta comunidad" />
+
+                                        <ItemsRepeater ItemsSource="{x:Bind Vm.SelectedCommunityOverviewSubgroups, Mode=OneWay}">
+                                            <ItemsRepeater.Layout>
+                                                <StackLayout Spacing="8" />
+                                            </ItemsRepeater.Layout>
+                                            <ItemsRepeater.ItemTemplate>
+                                                <DataTemplate x:DataType="models:CommunitySubgroupItem">
+                                                    <Button
+                                                        Padding="14,10"
+                                                        HorizontalAlignment="Stretch"
+                                                        HorizontalContentAlignment="Stretch"
+                                                        Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                                        BorderThickness="1"
+                                                        Click="OnOpenSubgroupClick"
+                                                        CornerRadius="10"
+                                                        Tag="{x:Bind}">
+                                                        <Grid ColumnSpacing="12">
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="Auto" />
+                                                                <ColumnDefinition Width="*" />
+                                                                <ColumnDefinition Width="Auto" />
+                                                            </Grid.ColumnDefinitions>
+
+                                                            <Grid Width="40" Height="40" VerticalAlignment="Center">
+                                                                <Border
+                                                                    Background="#2400A884"
+                                                                    CornerRadius="10"
+                                                                    Visibility="{x:Bind local:MainPage.BoolToVisibility(ShowAnnouncementLead), Mode=OneWay}">
+                                                                    <FontIcon
+                                                                        HorizontalAlignment="Center"
+                                                                        VerticalAlignment="Center"
+                                                                        FontSize="17"
+                                                                        Foreground="{ThemeResource BrandAccentBrush}"
+                                                                        Glyph="&#xE789;" />
+                                                                </Border>
+                                                                <PersonPicture
+                                                                    Width="40"
+                                                                    Height="40"
+                                                                    DisplayName="{x:Bind Name, Mode=OneWay}"
+                                                                    Initials="{x:Bind Initials, Mode=OneWay}"
+                                                                    ProfilePicture="{x:Bind AvatarImage, Mode=OneWay}"
+                                                                    Visibility="{x:Bind local:MainPage.BoolToVisibility(HasAvatarImage), Mode=OneWay}" />
+                                                                <Border
+                                                                    Background="{ThemeResource SubtleFillColorSecondaryBrush}"
+                                                                    CornerRadius="20"
+                                                                    Visibility="{x:Bind local:MainPage.BoolToVisibility(ShowGroupFallbackLead), Mode=OneWay}">
+                                                                    <FontIcon
+                                                                        HorizontalAlignment="Center"
+                                                                        VerticalAlignment="Center"
+                                                                        FontSize="16"
+                                                                        Foreground="{ThemeResource BrandAccentBrush}"
+                                                                        Glyph="&#xE902;" />
+                                                                </Border>
+                                                            </Grid>
+
+                                                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                                                <TextBlock FontSize="14" FontWeight="SemiBold" Text="{x:Bind DisplayTitle, Mode=OneWay}" TextTrimming="CharacterEllipsis" />
+                                                                <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="{x:Bind SidebarSubtitle, Mode=OneWay}" TextTrimming="CharacterEllipsis" />
+                                                            </StackPanel>
+
+                                                            <StackPanel Grid.Column="2" VerticalAlignment="Center" Orientation="Horizontal" Spacing="8">
+                                                                <Border
+                                                                    MinWidth="20"
+                                                                    Height="20"
+                                                                    Padding="6,0"
+                                                                    Background="{ThemeResource UnreadBadgeBrush}"
+                                                                    CornerRadius="10"
+                                                                    Visibility="{x:Bind local:MainPage.BoolToVisibility(HasUnread), Mode=OneWay}">
+                                                                    <TextBlock
+                                                                        HorizontalAlignment="Center"
+                                                                        VerticalAlignment="Center"
+                                                                        FontSize="10.5"
+                                                                        FontWeight="SemiBold"
+                                                                        Foreground="{ThemeResource UnreadBadgeForegroundBrush}"
+                                                                        Text="{x:Bind UnreadCount, Mode=OneWay}" />
+                                                                </Border>
+                                                                <Border
+                                                                    Padding="10,4"
+                                                                    Background="{ThemeResource BrandAccentBrush}"
+                                                                    CornerRadius="12"
+                                                                    Visibility="{x:Bind local:MainPage.BoolToVisibility(ShowJoinBadge), Mode=OneWay}">
+                                                                    <TextBlock FontSize="11.5" FontWeight="SemiBold" Foreground="White" Text="Unirse" />
+                                                                </Border>
+                                                                <TextBlock
+                                                                    VerticalAlignment="Center"
+                                                                    FontSize="12"
+                                                                    FontWeight="SemiBold"
+                                                                    Foreground="{ThemeResource BrandAccentBrush}"
+                                                                    Text="Abrir"
+                                                                    Visibility="{x:Bind local:MainPage.InvertBoolToVisibility(ShowJoinBadge), Mode=OneWay}" />
+                                                            </StackPanel>
+                                                        </Grid>
+                                                    </Button>
+                                                </DataTemplate>
+                                            </ItemsRepeater.ItemTemplate>
+                                        </ItemsRepeater>
+                                    </StackPanel>
+                                </ScrollViewer>
+                            </Grid>
+                        </Grid>
+
+                        <!-- Channel Broadcast Feed Pane (Column 2 full width when Canales sub-tab is active) -->
+                        <Grid Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.ShowChannelsFeedPane), Mode=OneWay}">
+                            <StackPanel
+                                MaxWidth="420"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Center"
+                                Spacing="10"
+                                Visibility="{x:Bind local:MainPage.InvertBoolToVisibility(Vm.HasSelectedChannel), Mode=OneWay}">
+                                <FontIcon HorizontalAlignment="Center" FontSize="44" Foreground="{ThemeResource BrandAccentBrush}" Glyph="&#xE789;" />
+                                <TextBlock HorizontalAlignment="Center" Style="{StaticResource TitleTextBlockStyle}" Text="Canales" />
+                                <TextBlock
+                                    HorizontalAlignment="Center"
+                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                    Text="Elige un canal en la izquierda para leer sus publicaciones, fotos y encuestas."
+                                    TextAlignment="Center"
+                                    TextWrapping="Wrap" />
+                            </StackPanel>
+
+                            <Grid Padding="24,16" Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.HasSelectedChannel), Mode=OneWay}">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="*" />
+                                </Grid.RowDefinitions>
+                                <Grid Grid.Row="0" Margin="0,0,0,14" ColumnSpacing="12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <PersonPicture
+                                        Width="44"
+                                        Height="44"
+                                        VerticalAlignment="Center"
+                                        DisplayName="{x:Bind Vm.SelectedChannel.Name, Mode=OneWay, FallbackValue=''}"
+                                        Initials="{x:Bind Vm.SelectedChannel.Initials, Mode=OneWay, FallbackValue=''}"
+                                        ProfilePicture="{x:Bind Vm.SelectedChannelAvatarImage, Mode=OneWay}" />
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                        <TextBlock FontSize="17" FontWeight="SemiBold" Text="{x:Bind Vm.SelectedChannel.Name, Mode=OneWay, FallbackValue=''}" />
+                                        <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="{x:Bind Vm.SelectedChannel.Description, Mode=OneWay, FallbackValue=''}" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                </Grid>
+                                <ListView
+                                    Grid.Row="1"
+                                    ItemsSource="{x:Bind Vm.ChannelMessages, Mode=OneWay}"
+                                    SelectionMode="None">
+                                    <ListView.ItemContainerStyle>
+                                        <Style TargetType="ListViewItem">
+                                            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                            <Setter Property="Padding" Value="0" />
+                                        </Style>
+                                    </ListView.ItemContainerStyle>
+                                    <ListView.ItemTemplate>
+                                        <DataTemplate x:DataType="models:MessageItem">
+                                            <Border
+                                                Margin="0,5"
+                                                Padding="14,10"
                                                 Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                                                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                                                 BorderThickness="1"
                                                 CornerRadius="10">
-                                                <StackPanel Spacing="12">
-                                                    <Grid ColumnSpacing="12">
-                                                        <Grid.ColumnDefinitions>
-                                                            <ColumnDefinition Width="Auto" />
-                                                            <ColumnDefinition Width="*" />
-                                                        </Grid.ColumnDefinitions>
-                                                        <Grid Width="42" Height="42">
-                                                            <Border
-                                                                Background="{ThemeResource BrandAccentBrush}"
-                                                                CornerRadius="10"
-                                                                Visibility="{x:Bind local:MainPage.InvertBoolToVisibility(HasAvatarImage), Mode=OneWay}">
-                                                                <FontIcon
-                                                                    HorizontalAlignment="Center"
-                                                                    VerticalAlignment="Center"
-                                                                    FontSize="18"
-                                                                    Foreground="White"
-                                                                    Glyph="&#xE902;" />
-                                                            </Border>
-                                                            <Border
-                                                                CornerRadius="10"
-                                                                Visibility="{x:Bind local:MainPage.BoolToVisibility(HasAvatarImage), Mode=OneWay}">
-                                                                <Image Source="{x:Bind AvatarImage, Mode=OneWay}" Stretch="UniformToFill" />
-                                                            </Border>
-                                                        </Grid>
-                                                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
-                                                            <TextBlock FontSize="15" FontWeight="SemiBold" Text="{x:Bind Name, Mode=OneWay}" />
-                                                            <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="{x:Bind Subtitle, Mode=OneWay}" />
-                                                        </StackPanel>
-                                                    </Grid>
+                                                <StackPanel Spacing="8">
+                                                    <!-- Channel Photo Preview -->
+                                                    <Border
+                                                        x:Name="ChPhotoWrap"
+                                                        x:Load="{x:Bind IsPhotoWithFile, Mode=OneWay}"
+                                                        CornerRadius="8">
+                                                        <Image
+                                                            MaxHeight="300"
+                                                            HorizontalAlignment="Left"
+                                                            Source="{x:Bind MediaImage, Mode=OneWay}"
+                                                            Stretch="Uniform" />
+                                                    </Border>
 
-                                                    <ItemsRepeater ItemsSource="{x:Bind Subgroups, Mode=OneWay}">
-                                                        <ItemsRepeater.Layout>
-                                                            <StackLayout Spacing="6" />
-                                                        </ItemsRepeater.Layout>
-                                                        <ItemsRepeater.ItemTemplate>
-                                                            <DataTemplate x:DataType="models:CommunitySubgroupItem">
-                                                                <Button
-                                                                    Padding="12,8"
-                                                                    HorizontalAlignment="Stretch"
-                                                                    HorizontalContentAlignment="Stretch"
-                                                                    Click="OnOpenSubgroupClick"
-                                                                    CornerRadius="8"
-                                                                    Style="{StaticResource SubtleButtonStyle}">
-                                                                    <Grid ColumnSpacing="10">
-                                                                        <Grid.ColumnDefinitions>
-                                                                            <ColumnDefinition Width="Auto" />
-                                                                            <ColumnDefinition Width="*" />
-                                                                            <ColumnDefinition Width="Auto" />
-                                                                        </Grid.ColumnDefinitions>
-                                                                        <Grid Width="30" Height="30" VerticalAlignment="Center">
-                                                                            <Border
-                                                                                Background="{ThemeResource SubtleFillColorSecondaryBrush}"
-                                                                                CornerRadius="15"
-                                                                                Visibility="{x:Bind local:MainPage.InvertBoolToVisibility(HasAvatarImage), Mode=OneWay}">
+                                                    <!-- Interactive Channel Poll Card -->
+                                                    <StackPanel
+                                                        x:Name="ChPollCard"
+                                                        x:Load="{x:Bind HasPoll, Mode=OneWay}"
+                                                        Spacing="8">
+                                                        <StackPanel Spacing="2">
+                                                            <TextBlock
+                                                                FontSize="14"
+                                                                FontWeight="SemiBold"
+                                                                Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                                                                Text="{x:Bind PollQuestion, Mode=OneWay}"
+                                                                TextWrapping="Wrap" />
+                                                            <TextBlock
+                                                                FontSize="11"
+                                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                                Text="{x:Bind PollMetaText, Mode=OneWay}" />
+                                                        </StackPanel>
+
+                                                        <ItemsRepeater ItemsSource="{x:Bind PollOptions, Mode=OneWay}">
+                                                            <ItemsRepeater.Layout>
+                                                                <StackLayout Spacing="6" />
+                                                            </ItemsRepeater.Layout>
+                                                            <ItemsRepeater.ItemTemplate>
+                                                                <DataTemplate x:DataType="models:PollOptionItem">
+                                                                    <Button
+                                                                        Padding="10,7"
+                                                                        HorizontalAlignment="Stretch"
+                                                                        HorizontalContentAlignment="Stretch"
+                                                                        Background="{ThemeResource QuotedSurfaceBrush}"
+                                                                        BorderThickness="0"
+                                                                        Click="OnPollOptionClick"
+                                                                        CornerRadius="8"
+                                                                        Tag="{x:Bind}">
+                                                                        <StackPanel Spacing="4">
+                                                                            <Grid ColumnSpacing="8">
+                                                                                <Grid.ColumnDefinitions>
+                                                                                    <ColumnDefinition Width="Auto" />
+                                                                                    <ColumnDefinition Width="*" />
+                                                                                    <ColumnDefinition Width="Auto" />
+                                                                                </Grid.ColumnDefinitions>
                                                                                 <FontIcon
-                                                                                    HorizontalAlignment="Center"
-                                                                                    VerticalAlignment="Center"
-                                                                                    FontSize="14"
+                                                                                    Grid.Column="0"
+                                                                                    FontSize="13"
                                                                                     Foreground="{ThemeResource BrandAccentBrush}"
-                                                                                    Glyph="{x:Bind IconGlyph, Mode=OneWay}" />
-                                                                            </Border>
-                                                                            <PersonPicture
-                                                                                Width="30"
-                                                                                Height="30"
-                                                                                DisplayName="{x:Bind Name, Mode=OneWay}"
-                                                                                Initials="{x:Bind Initials, Mode=OneWay}"
-                                                                                ProfilePicture="{x:Bind AvatarImage, Mode=OneWay}"
-                                                                                Visibility="{x:Bind local:MainPage.BoolToVisibility(HasAvatarImage), Mode=OneWay}" />
-                                                                        </Grid>
-                                                                        <StackPanel Grid.Column="1" Spacing="1">
-                                                                            <TextBlock FontSize="13" FontWeight="SemiBold" Text="{x:Bind Name, Mode=OneWay}" />
-                                                                            <TextBlock FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="{x:Bind MetaLabel, Mode=OneWay}" />
+                                                                                    Glyph="{x:Bind CheckGlyph, Mode=OneWay}" />
+                                                                                <TextBlock
+                                                                                    Grid.Column="1"
+                                                                                    FontSize="13"
+                                                                                    Text="{x:Bind Text, Mode=OneWay}"
+                                                                                    TextWrapping="Wrap" />
+                                                                                <TextBlock
+                                                                                    Grid.Column="2"
+                                                                                    FontSize="11"
+                                                                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                                                    Text="{x:Bind VotesLabel, Mode=OneWay}" />
+                                                                            </Grid>
+                                                                            <ProgressBar
+                                                                                Maximum="100"
+                                                                                Value="{x:Bind Percentage, Mode=OneWay}" />
                                                                         </StackPanel>
-                                                                        <TextBlock
-                                                                            Grid.Column="2"
-                                                                            VerticalAlignment="Center"
-                                                                            FontSize="12"
-                                                                            Foreground="{ThemeResource BrandAccentBrush}"
-                                                                            Text="Abrir" />
-                                                                    </Grid>
-                                                                </Button>
-                                                            </DataTemplate>
-                                                        </ItemsRepeater.ItemTemplate>
-                                                    </ItemsRepeater>
+                                                                    </Button>
+                                                                </DataTemplate>
+                                                            </ItemsRepeater.ItemTemplate>
+                                                        </ItemsRepeater>
+                                                    </StackPanel>
+
+                                                    <!-- Channel Body Text -->
+                                                    <RichTextBlock
+                                                        x:Name="ChBodyText"
+                                                        x:Load="{x:Bind ShowBodyText, Mode=OneWay}"
+                                                        helpers:WhatsAppTextFormatter.Text="{x:Bind Text, Mode=OneWay}"
+                                                        Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                                                        IsTextSelectionEnabled="True"
+                                                        LineHeight="20"
+                                                        TextWrapping="Wrap" />
+
+                                                    <!-- Reactions + Timestamp Footer -->
+                                                    <Grid ColumnSpacing="8">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <ItemsRepeater
+                                                            x:Name="ChReactionsRow"
+                                                            x:Load="{x:Bind HasReactions, Mode=OneWay}"
+                                                            Grid.Column="0"
+                                                            HorizontalAlignment="Left"
+                                                            ItemsSource="{x:Bind Reactions, Mode=OneWay}">
+                                                            <ItemsRepeater.Layout>
+                                                                <StackLayout Orientation="Horizontal" Spacing="4" />
+                                                            </ItemsRepeater.Layout>
+                                                            <ItemsRepeater.ItemTemplate>
+                                                                <DataTemplate x:DataType="models:ReactionChip">
+                                                                    <Border
+                                                                        Padding="6,2"
+                                                                        Background="{ThemeResource ReactionPillBrush}"
+                                                                        BorderBrush="{ThemeResource ReactionPillBorderBrush}"
+                                                                        BorderThickness="1"
+                                                                        CornerRadius="10">
+                                                                        <TextBlock FontSize="11.5" Text="{x:Bind Display, Mode=OneWay}" />
+                                                                    </Border>
+                                                                </DataTemplate>
+                                                            </ItemsRepeater.ItemTemplate>
+                                                        </ItemsRepeater>
+                                                        <TextBlock
+                                                            Grid.Column="1"
+                                                            HorizontalAlignment="Right"
+                                                            VerticalAlignment="Center"
+                                                            FontSize="11"
+                                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                            Text="{x:Bind FormattedTime, Mode=OneWay}" />
+                                                    </Grid>
                                                 </StackPanel>
                                             </Border>
                                         </DataTemplate>
-                                    </ItemsRepeater.ItemTemplate>
-                                </ItemsRepeater>
-                            </ScrollViewer>
-                        </Grid>
-
-                        <!-- Subtab 1: Channels (Newsletters) -->
-                        <Grid
-                            Grid.Row="1"
-                            Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.ShowChannelsSubTab), Mode=OneWay}">
-                            <StackPanel
-                                HorizontalAlignment="Center"
-                                VerticalAlignment="Center"
-                                Spacing="8"
-                                Visibility="{x:Bind local:MainPage.InvertBoolToVisibility(Vm.HasChannels), Mode=OneWay}">
-                                <FontIcon FontSize="40" Foreground="{ThemeResource TextFillColorTertiaryBrush}" Glyph="&#xE789;" />
-                                <TextBlock FontWeight="SemiBold" Text="No sigues ningún canal" />
-                                <TextBlock
-                                    FontSize="12"
-                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                    Text="Los canales (Newsletters) a los que estés suscrito en WhatsApp aparecerán aquí." />
-                            </StackPanel>
-
-                            <Grid Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.HasChannels), Mode=OneWay}">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="260" />
-                                    <ColumnDefinition Width="*" />
-                                </Grid.ColumnDefinitions>
-
-                                <ListView
-                                    Grid.Column="0"
-                                    Padding="8"
-                                    AutomationProperties.AutomationId="ChannelsListView"
-                                    BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
-                                    BorderThickness="0,0,1,0"
-                                    ItemsSource="{x:Bind Vm.Channels, Mode=OneWay}"
-                                    SelectedItem="{x:Bind Vm.SelectedChannel, Mode=TwoWay}"
-                                    SelectionMode="Single">
-                                    <ListView.ItemTemplate>
-                                        <DataTemplate x:DataType="models:ChannelItem">
-                                            <Grid Padding="4,8" ColumnSpacing="10">
-                                                <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="Auto" />
-                                                    <ColumnDefinition Width="*" />
-                                                </Grid.ColumnDefinitions>
-                                                <PersonPicture
-                                                    Width="36"
-                                                    Height="36"
-                                                    DisplayName="{x:Bind Name, Mode=OneWay}"
-                                                    Initials="{x:Bind Initials, Mode=OneWay}"
-                                                    ProfilePicture="{x:Bind AvatarImage, Mode=OneWay}" />
-                                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
-                                                    <TextBlock FontSize="13" FontWeight="SemiBold" MaxLines="1" Text="{x:Bind Name, Mode=OneWay}" TextTrimming="CharacterEllipsis" />
-                                                    <TextBlock FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="{x:Bind SubscribersLabel, Mode=OneWay}" />
-                                                </StackPanel>
-                                            </Grid>
-                                        </DataTemplate>
                                     </ListView.ItemTemplate>
                                 </ListView>
-
-                                <Grid Grid.Column="1" Padding="20,14">
-                                    <Grid.RowDefinitions>
-                                        <RowDefinition Height="Auto" />
-                                        <RowDefinition Height="*" />
-                                    </Grid.RowDefinitions>
-                                    <Grid Grid.Row="0" Margin="0,0,0,12" ColumnSpacing="12" Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.HasSelectedChannel), Mode=OneWay}">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="Auto" />
-                                            <ColumnDefinition Width="*" />
-                                        </Grid.ColumnDefinitions>
-                                        <PersonPicture
-                                            Width="40"
-                                            Height="40"
-                                            VerticalAlignment="Center"
-                                            DisplayName="{x:Bind Vm.SelectedChannel.Name, Mode=OneWay, FallbackValue=''}"
-                                            Initials="{x:Bind Vm.SelectedChannel.Initials, Mode=OneWay, FallbackValue=''}"
-                                            ProfilePicture="{x:Bind Vm.SelectedChannelAvatarImage, Mode=OneWay}" />
-                                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
-                                            <TextBlock FontSize="16" FontWeight="SemiBold" Text="{x:Bind Vm.SelectedChannel.Name, Mode=OneWay, FallbackValue=''}" />
-                                            <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="{x:Bind Vm.SelectedChannel.Description, Mode=OneWay, FallbackValue=''}" TextWrapping="Wrap" />
-                                        </StackPanel>
-                                    </Grid>
-                                    <ListView
-                                        Grid.Row="1"
-                                        ItemsSource="{x:Bind Vm.ChannelMessages, Mode=OneWay}"
-                                        SelectionMode="None">
-                                        <ListView.ItemContainerStyle>
-                                            <Style TargetType="ListViewItem">
-                                                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-                                                <Setter Property="Padding" Value="0" />
-                                            </Style>
-                                        </ListView.ItemContainerStyle>
-                                        <ListView.ItemTemplate>
-                                            <DataTemplate x:DataType="models:MessageItem">
-                                                <Border
-                                                    Margin="0,5"
-                                                    Padding="14,10"
-                                                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                                                    BorderThickness="1"
-                                                    CornerRadius="10">
-                                                    <StackPanel Spacing="8">
-                                                        <!-- Channel Photo Preview -->
-                                                        <Border
-                                                            x:Name="ChPhotoWrap"
-                                                            x:Load="{x:Bind IsPhotoWithFile, Mode=OneWay}"
-                                                            CornerRadius="8">
-                                                            <Image
-                                                                MaxHeight="300"
-                                                                HorizontalAlignment="Left"
-                                                                Source="{x:Bind MediaImage, Mode=OneWay}"
-                                                                Stretch="Uniform" />
-                                                        </Border>
-
-                                                        <!-- Interactive Channel Poll Card -->
-                                                        <StackPanel
-                                                            x:Name="ChPollCard"
-                                                            x:Load="{x:Bind HasPoll, Mode=OneWay}"
-                                                            Spacing="8">
-                                                            <StackPanel Spacing="2">
-                                                                <TextBlock
-                                                                    FontSize="14"
-                                                                    FontWeight="SemiBold"
-                                                                    Foreground="{ThemeResource TextFillColorPrimaryBrush}"
-                                                                    Text="{x:Bind PollQuestion, Mode=OneWay}"
-                                                                    TextWrapping="Wrap" />
-                                                                <TextBlock
-                                                                    FontSize="11"
-                                                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                                                    Text="{x:Bind PollMetaText, Mode=OneWay}" />
-                                                            </StackPanel>
-
-                                                            <ItemsRepeater ItemsSource="{x:Bind PollOptions, Mode=OneWay}">
-                                                                <ItemsRepeater.Layout>
-                                                                    <StackLayout Spacing="6" />
-                                                                </ItemsRepeater.Layout>
-                                                                <ItemsRepeater.ItemTemplate>
-                                                                    <DataTemplate x:DataType="models:PollOptionItem">
-                                                                        <Button
-                                                                            Padding="10,7"
-                                                                            HorizontalAlignment="Stretch"
-                                                                            HorizontalContentAlignment="Stretch"
-                                                                            Background="{ThemeResource QuotedSurfaceBrush}"
-                                                                            BorderThickness="0"
-                                                                            Click="OnPollOptionClick"
-                                                                            CornerRadius="8">
-                                                                            <StackPanel Spacing="4">
-                                                                                <Grid ColumnSpacing="8">
-                                                                                    <Grid.ColumnDefinitions>
-                                                                                        <ColumnDefinition Width="Auto" />
-                                                                                        <ColumnDefinition Width="*" />
-                                                                                        <ColumnDefinition Width="Auto" />
-                                                                                    </Grid.ColumnDefinitions>
-                                                                                    <FontIcon
-                                                                                        Grid.Column="0"
-                                                                                        FontSize="13"
-                                                                                        Foreground="{ThemeResource BrandAccentBrush}"
-                                                                                        Glyph="{x:Bind CheckGlyph, Mode=OneWay}" />
-                                                                                    <TextBlock
-                                                                                        Grid.Column="1"
-                                                                                        FontSize="13"
-                                                                                        Text="{x:Bind Text, Mode=OneWay}"
-                                                                                        TextWrapping="Wrap" />
-                                                                                    <TextBlock
-                                                                                        Grid.Column="2"
-                                                                                        FontSize="11"
-                                                                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                                                                        Text="{x:Bind VotesLabel, Mode=OneWay}" />
-                                                                                </Grid>
-                                                                                <ProgressBar
-                                                                                    Maximum="100"
-                                                                                    Value="{x:Bind Percentage, Mode=OneWay}" />
-                                                                            </StackPanel>
-                                                                        </Button>
-                                                                    </DataTemplate>
-                                                                </ItemsRepeater.ItemTemplate>
-                                                            </ItemsRepeater>
-                                                        </StackPanel>
-
-                                                        <!-- Channel Body Text -->
-                                                        <RichTextBlock
-                                                            x:Name="ChBodyText"
-                                                            x:Load="{x:Bind ShowBodyText, Mode=OneWay}"
-                                                            helpers:WhatsAppTextFormatter.Text="{x:Bind Text, Mode=OneWay}"
-                                                            Foreground="{ThemeResource TextFillColorPrimaryBrush}"
-                                                            IsTextSelectionEnabled="True"
-                                                            LineHeight="20"
-                                                            TextWrapping="Wrap" />
-
-                                                        <!-- Reactions + Timestamp Footer -->
-                                                        <Grid ColumnSpacing="8">
-                                                            <Grid.ColumnDefinitions>
-                                                                <ColumnDefinition Width="*" />
-                                                                <ColumnDefinition Width="Auto" />
-                                                            </Grid.ColumnDefinitions>
-                                                            <ItemsRepeater
-                                                                x:Name="ChReactionsRow"
-                                                                x:Load="{x:Bind HasReactions, Mode=OneWay}"
-                                                                Grid.Column="0"
-                                                                HorizontalAlignment="Left"
-                                                                ItemsSource="{x:Bind Reactions, Mode=OneWay}">
-                                                                <ItemsRepeater.Layout>
-                                                                    <StackLayout Orientation="Horizontal" Spacing="4" />
-                                                                </ItemsRepeater.Layout>
-                                                                <ItemsRepeater.ItemTemplate>
-                                                                    <DataTemplate x:DataType="models:ReactionChip">
-                                                                        <Border
-                                                                            Padding="6,2"
-                                                                            Background="{ThemeResource ReactionPillBrush}"
-                                                                            BorderBrush="{ThemeResource ReactionPillBorderBrush}"
-                                                                            BorderThickness="1"
-                                                                            CornerRadius="10">
-                                                                            <TextBlock FontSize="11.5" Text="{x:Bind Display, Mode=OneWay}" />
-                                                                        </Border>
-                                                                    </DataTemplate>
-                                                                </ItemsRepeater.ItemTemplate>
-                                                            </ItemsRepeater>
-                                                            <TextBlock
-                                                                Grid.Column="1"
-                                                                HorizontalAlignment="Right"
-                                                                VerticalAlignment="Center"
-                                                                FontSize="11"
-                                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                                                Text="{x:Bind FormattedTime, Mode=OneWay}" />
-                                                        </Grid>
-                                                    </StackPanel>
-                                                </Border>
-                                            </DataTemplate>
-                                        </ListView.ItemTemplate>
-                                    </ListView>
-                                </Grid>
                             </Grid>
                         </Grid>
                     </Grid>
@@ -6979,5 +7469,300 @@
                 </StackPanel>
             </Border>
         </Grid>
+
+        <!-- NATIVE WINUI 3 CURSOR-ANCHORED MESSAGE CONTEXT POPUP (REACTION PILL + FIXED-POSITION EMOJI PICKER + ACTIONS) -->
+        <Popup
+            x:Name="MessageContextPopup"
+            Closed="OnMessageContextPopupClosed"
+            IsLightDismissEnabled="True"
+            ShouldConstrainToRootBounds="True">
+            <StackPanel x:Name="MessageContextRoot" Spacing="6">
+                <!-- Floating Reaction Pill Bar (6 emoji buttons, zero grey hover, smooth zoom + expand chevron) -->
+                <Border
+                    x:Name="ReactionPillBorder"
+                    Padding="8,5"
+                    HorizontalAlignment="Left"
+                    Background="{ThemeResource NativeContextMenuSurfaceBrush}"
+                    BorderBrush="{ThemeResource SurfaceStrokeColorFlyoutBrush}"
+                    BorderThickness="1"
+                    CornerRadius="22"
+                    Translation="0,0,32">
+                    <Border.Shadow>
+                        <ThemeShadow />
+                    </Border.Shadow>
+                    <StackPanel Orientation="Horizontal" Spacing="2">
+                        <Button
+                            Width="38"
+                            Height="38"
+                            helpers:FluentMotion.HoverEffect="ReactEmoji"
+                            AutomationProperties.Name="Reaccionar con corazón"
+                            Click="OnReactionPillEmojiClick"
+                            Content="❤️"
+                            FontFamily="{StaticResource WhatsAppEmojiFontFamily}"
+                            FontSize="22"
+                            Style="{StaticResource TransparentEmojiButtonStyle}"
+                            Tag="❤️" />
+                        <Button
+                            Width="38"
+                            Height="38"
+                            helpers:FluentMotion.HoverEffect="ReactEmoji"
+                            AutomationProperties.Name="Reaccionar con me gusta"
+                            Click="OnReactionPillEmojiClick"
+                            Content="👍"
+                            FontFamily="{StaticResource WhatsAppEmojiFontFamily}"
+                            FontSize="22"
+                            Style="{StaticResource TransparentEmojiButtonStyle}"
+                            Tag="👍" />
+                        <Button
+                            Width="38"
+                            Height="38"
+                            helpers:FluentMotion.HoverEffect="ReactEmoji"
+                            AutomationProperties.Name="Reaccionar con no me gusta"
+                            Click="OnReactionPillEmojiClick"
+                            Content="👎"
+                            FontFamily="{StaticResource WhatsAppEmojiFontFamily}"
+                            FontSize="22"
+                            Style="{StaticResource TransparentEmojiButtonStyle}"
+                            Tag="👎" />
+                        <Button
+                            Width="38"
+                            Height="38"
+                            helpers:FluentMotion.HoverEffect="ReactEmoji"
+                            AutomationProperties.Name="Reaccionar con fuego"
+                            Click="OnReactionPillEmojiClick"
+                            Content="🔥"
+                            FontFamily="{StaticResource WhatsAppEmojiFontFamily}"
+                            FontSize="22"
+                            Style="{StaticResource TransparentEmojiButtonStyle}"
+                            Tag="🔥" />
+                        <Button
+                            Width="38"
+                            Height="38"
+                            helpers:FluentMotion.HoverEffect="ReactEmoji"
+                            AutomationProperties.Name="Reaccionar con enamorado"
+                            Click="OnReactionPillEmojiClick"
+                            Content="🥰"
+                            FontFamily="{StaticResource WhatsAppEmojiFontFamily}"
+                            FontSize="22"
+                            Style="{StaticResource TransparentEmojiButtonStyle}"
+                            Tag="🥰" />
+                        <Button
+                            Width="38"
+                            Height="38"
+                            helpers:FluentMotion.HoverEffect="ReactEmoji"
+                            AutomationProperties.Name="Reaccionar con aplausos"
+                            Click="OnReactionPillEmojiClick"
+                            Content="👏"
+                            FontFamily="{StaticResource WhatsAppEmojiFontFamily}"
+                            FontSize="22"
+                            Style="{StaticResource TransparentEmojiButtonStyle}"
+                            Tag="👏" />
+                        <Button
+                            x:Name="ReactionExpandButton"
+                            Width="34"
+                            Height="34"
+                            Margin="4,0,0,0"
+                            Padding="0"
+                            helpers:FluentMotion.HoverEffect="Pop"
+                            AutomationProperties.AutomationId="ExpandReactionPickerButton"
+                            AutomationProperties.Name="Más emojis para reaccionar"
+                            Background="{ThemeResource SubtleFillColorSecondaryBrush}"
+                            BorderThickness="0"
+                            Click="OnReactionExpandToggleClick"
+                            CornerRadius="17"
+                            ToolTipService.ToolTip="Más emojis">
+                            <FontIcon
+                                x:Name="ReactionExpandChevron"
+                                FontSize="12"
+                                Glyph="&#xE70D;" />
+                        </Button>
+                    </StackPanel>
+                </Border>
+
+                <!-- Fixed-Position Body Slot: Actions Menu OR Expanded Categorized Emoji Picker (pill NEVER jumps!) -->
+                <Grid x:Name="MessageContextBodySlot" HorizontalAlignment="Left">
+                    <!-- Native WinUI 3 MenuFlyoutPresenter-Styled Context Menu -->
+                    <Border
+                        x:Name="ContextActionsBorder"
+                        MinWidth="220"
+                        Padding="4"
+                        HorizontalAlignment="Left"
+                        VerticalAlignment="Top"
+                        Background="{ThemeResource NativeContextMenuSurfaceBrush}"
+                        BorderBrush="{ThemeResource SurfaceStrokeColorFlyoutBrush}"
+                        BorderThickness="1"
+                        CornerRadius="8"
+                        Translation="0,0,32">
+                        <Border.Shadow>
+                            <ThemeShadow />
+                        </Border.Shadow>
+                        <StackPanel Spacing="0">
+                            <Button Click="OnContextReplyClick" Style="{StaticResource ContextMenuActionItemStyle}">
+                                <StackPanel Orientation="Horizontal" Spacing="12">
+                                    <FontIcon FontSize="15" Glyph="&#xE97A;" />
+                                    <TextBlock FontSize="13.5" Text="Responder" />
+                                </StackPanel>
+                            </Button>
+                            <Button Click="OnContextStarClick" Style="{StaticResource ContextMenuActionItemStyle}">
+                                <StackPanel Orientation="Horizontal" Spacing="12">
+                                    <FontIcon FontSize="15" Glyph="&#xE734;" />
+                                    <TextBlock x:Name="CtxStarText" FontSize="13.5" Text="Destacar mensaje" />
+                                </StackPanel>
+                            </Button>
+                            <Button Click="OnContextForwardClick" Style="{StaticResource ContextMenuActionItemStyle}">
+                                <StackPanel Orientation="Horizontal" Spacing="12">
+                                    <FontIcon FontSize="15" Glyph="&#xE72A;" />
+                                    <TextBlock FontSize="13.5" Text="Reenviar" />
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="CtxEditButton" Click="OnContextEditClick" Style="{StaticResource ContextMenuActionItemStyle}">
+                                <StackPanel Orientation="Horizontal" Spacing="12">
+                                    <FontIcon FontSize="15" Glyph="&#xE70F;" />
+                                    <TextBlock FontSize="13.5" Text="Editar mensaje" />
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="CtxCopyButton" Click="OnContextCopyClick" Style="{StaticResource ContextMenuActionItemStyle}">
+                                <StackPanel Orientation="Horizontal" Spacing="12">
+                                    <FontIcon FontSize="15" Glyph="&#xE8C8;" />
+                                    <TextBlock x:Name="CtxCopyText" FontSize="13.5" Text="Copiar" />
+                                </StackPanel>
+                            </Button>
+                            <Button
+                                x:Name="CtxTranslateButton"
+                                AutomationProperties.AutomationId="ContextTranslateButton"
+                                Click="OnContextTranslateClick"
+                                Style="{StaticResource ContextMenuActionItemStyle}">
+                                <StackPanel Orientation="Horizontal" Spacing="12">
+                                    <FontIcon FontSize="15" Glyph="&#xE8C1;" />
+                                    <TextBlock x:Name="CtxTranslateText" FontSize="13.5" Text="Traducir" />
+                                </StackPanel>
+                            </Button>
+                            <Button
+                                x:Name="CtxSaveStickerButton"
+                                Click="OnContextSaveStickerClick"
+                                Style="{StaticResource ContextMenuActionItemStyle}"
+                                Visibility="Collapsed">
+                                <StackPanel Orientation="Horizontal" Spacing="12">
+                                    <FontIcon FontSize="15" Glyph="&#xE728;" />
+                                    <TextBlock FontSize="13.5" Text="Guardar en stickers favoritos" />
+                                </StackPanel>
+                            </Button>
+                            <Button Click="OnContextInfoClick" Style="{StaticResource ContextMenuActionItemStyle}">
+                                <StackPanel Orientation="Horizontal" Spacing="12">
+                                    <FontIcon FontSize="15" Glyph="&#xE946;" />
+                                    <TextBlock FontSize="13.5" Text="Info del mensaje" />
+                                </StackPanel>
+                            </Button>
+                            <Border
+                                Height="1"
+                                Margin="8,4"
+                                Background="{ThemeResource MenuFlyoutSeparatorThemeBrush}" />
+                            <Button Click="OnContextDeleteClick" Style="{StaticResource ContextMenuActionItemStyle}">
+                                <StackPanel Orientation="Horizontal" Spacing="12">
+                                    <FontIcon FontSize="15" Foreground="{ThemeResource CallDangerBrush}" Glyph="&#xE74D;" />
+                                    <TextBlock x:Name="CtxDeleteText" FontSize="13.5" Foreground="{ThemeResource CallDangerBrush}" Text="Eliminar" />
+                                </StackPanel>
+                            </Button>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Expanded Categorized Reaction Emoji Panel (swaps in-place right below pill!) -->
+                    <Border
+                        x:Name="ExpandedReactionPanel"
+                        Width="328"
+                        Height="322"
+                        Padding="8"
+                        HorizontalAlignment="Left"
+                        VerticalAlignment="Top"
+                        Background="{ThemeResource NativeContextMenuSurfaceBrush}"
+                        BorderBrush="{ThemeResource SurfaceStrokeColorFlyoutBrush}"
+                        BorderThickness="1"
+                        CornerRadius="10"
+                        Translation="0,0,32"
+                        Visibility="Collapsed">
+                        <Border.Shadow>
+                            <ThemeShadow />
+                        </Border.Shadow>
+                        <Grid RowSpacing="6">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+
+                            <TextBox
+                                x:Name="ReactionEmojiSearchBox"
+                                Grid.Row="0"
+                                AutomationProperties.AutomationId="ReactionEmojiSearchBox"
+                                CornerRadius="16"
+                                PlaceholderText="Buscar emoji…"
+                                Text="{x:Bind Vm.ReactionEmojiSearchQuery, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+
+                            <!-- Category Bar (9 categories on one clean row) -->
+                            <StackPanel
+                                x:Name="ReactionEmojiCategoryBar"
+                                Grid.Row="1"
+                                HorizontalAlignment="Center"
+                                Orientation="Horizontal"
+                                Spacing="2">
+                                <Button Width="32" Height="28" helpers:FluentMotion.HoverEffect="Pop" AutomationProperties.Name="Todos los emojis" Click="OnReactionEmojiCategoryClick" Style="{StaticResource TransparentEmojiButtonStyle}" Tag="Todas" ToolTipService.ToolTip="Todos los emojis">
+                                    <FontIcon FontSize="13.5" Glyph="&#xE71D;" />
+                                </Button>
+                                <Button Width="32" Height="28" helpers:FluentMotion.HoverEffect="Pop" AutomationProperties.Name="Recientes" Click="OnReactionEmojiCategoryClick" Style="{StaticResource TransparentEmojiButtonStyle}" Tag="Recientes" ToolTipService.ToolTip="Recientes">
+                                    <FontIcon FontSize="13.5" Glyph="&#xE823;" />
+                                </Button>
+                                <Button Width="32" Height="28" helpers:FluentMotion.HoverEffect="Pop" AutomationProperties.Name="Caras" Click="OnReactionEmojiCategoryClick" Content="😊" FontFamily="{StaticResource WhatsAppEmojiFontFamily}" FontSize="16" Style="{StaticResource TransparentEmojiButtonStyle}" Tag="Caras" ToolTipService.ToolTip="Caras" />
+                                <Button Width="32" Height="28" helpers:FluentMotion.HoverEffect="Pop" AutomationProperties.Name="Gestos" Click="OnReactionEmojiCategoryClick" Content="👍" FontFamily="{StaticResource WhatsAppEmojiFontFamily}" FontSize="16" Style="{StaticResource TransparentEmojiButtonStyle}" Tag="Gestos" ToolTipService.ToolTip="Gestos" />
+                                <Button Width="32" Height="28" helpers:FluentMotion.HoverEffect="Pop" AutomationProperties.Name="Corazones" Click="OnReactionEmojiCategoryClick" Content="❤️" FontFamily="{StaticResource WhatsAppEmojiFontFamily}" FontSize="16" Style="{StaticResource TransparentEmojiButtonStyle}" Tag="Corazones" ToolTipService.ToolTip="Corazones" />
+                                <Button Width="32" Height="28" helpers:FluentMotion.HoverEffect="Pop" AutomationProperties.Name="Objetos" Click="OnReactionEmojiCategoryClick" Content="🔥" FontFamily="{StaticResource WhatsAppEmojiFontFamily}" FontSize="16" Style="{StaticResource TransparentEmojiButtonStyle}" Tag="Objetos" ToolTipService.ToolTip="Objetos" />
+                                <Button Width="32" Height="28" helpers:FluentMotion.HoverEffect="Pop" AutomationProperties.Name="Comida" Click="OnReactionEmojiCategoryClick" Content="🍕" FontFamily="{StaticResource WhatsAppEmojiFontFamily}" FontSize="16" Style="{StaticResource TransparentEmojiButtonStyle}" Tag="Comida" ToolTipService.ToolTip="Comida" />
+                                <Button Width="32" Height="28" helpers:FluentMotion.HoverEffect="Pop" AutomationProperties.Name="Lugares" Click="OnReactionEmojiCategoryClick" Content="🌍" FontFamily="{StaticResource WhatsAppEmojiFontFamily}" FontSize="16" Style="{StaticResource TransparentEmojiButtonStyle}" Tag="Lugares" ToolTipService.ToolTip="Lugares" />
+                                <Button Width="32" Height="28" helpers:FluentMotion.HoverEffect="Pop" AutomationProperties.Name="Símbolos" Click="OnReactionEmojiCategoryClick" Content="⭐" FontFamily="{StaticResource WhatsAppEmojiFontFamily}" FontSize="16" Style="{StaticResource TransparentEmojiButtonStyle}" Tag="Símbolos" ToolTipService.ToolTip="Símbolos" />
+                            </StackPanel>
+
+                            <ScrollViewer
+                                x:Name="ReactionEmojiScrollViewer"
+                                Grid.Row="2"
+                                VerticalScrollBarVisibility="Auto">
+                                <ItemsRepeater x:Name="ReactionEmojiRepeater" ItemsSource="{x:Bind Vm.ReactionPickerEmojis, Mode=OneWay}">
+                                    <ItemsRepeater.Layout>
+                                        <UniformGridLayout ItemsStretch="None" MinColumnSpacing="2" MinItemHeight="38" MinItemWidth="38" MinRowSpacing="2" />
+                                    </ItemsRepeater.Layout>
+                                    <ItemsRepeater.ItemTemplate>
+                                        <DataTemplate x:DataType="models:EmojiEntry">
+                                            <Button
+                                                Width="38"
+                                                Height="38"
+                                                helpers:FluentMotion.HoverEffect="ReactEmoji"
+                                                AutomationProperties.Name="{x:Bind Name, Mode=OneWay}"
+                                                Click="OnExpandedReactionEmojiClick"
+                                                Content="{x:Bind Glyph, Mode=OneWay}"
+                                                FontFamily="{StaticResource WhatsAppEmojiFontFamily}"
+                                                FontSize="22"
+                                                Style="{StaticResource TransparentEmojiButtonStyle}"
+                                                Tag="{x:Bind Glyph, Mode=OneWay}"
+                                                ToolTipService.ToolTip="{x:Bind Name, Mode=OneWay}" />
+                                        </DataTemplate>
+                                    </ItemsRepeater.ItemTemplate>
+                                </ItemsRepeater>
+                            </ScrollViewer>
+
+                            <Button
+                                x:Name="CtxRemoveReactionButton"
+                                Grid.Row="3"
+                                Click="OnContextRemoveReactionClick"
+                                Style="{StaticResource ContextMenuActionItemStyle}"
+                                Visibility="Collapsed">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <FontIcon FontSize="12" Glyph="&#xE711;" />
+                                    <TextBlock FontSize="12" Text="Quitar mi reacción" />
+                                </StackPanel>
+                            </Button>
+                        </Grid>
+                    </Border>
+                </Grid>
+            </StackPanel>
+        </Popup>
     </Grid>
 </Page>
