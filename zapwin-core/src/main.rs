@@ -164,6 +164,7 @@ enum InternalEvent {
         error: Option<String>,
     },
     RegularLowRecovered(bool),
+    RegularRecovered(bool),
     AvatarFetched {
         chat_id: String,
         path: Option<String>,
@@ -5218,6 +5219,13 @@ impl Worker {
                 self.emit_stickers();
                 self.emit_calls();
             }
+            InternalEvent::RegularRecovered(ok) => {
+                if ok {
+                    let _ = self.archive.set_meta("regular_recovered_v1", "1");
+                }
+                self.emit_calls();
+                self.emit_chats();
+            }
             InternalEvent::AvatarFetched { chat_id, path, retryable } => {
                 if let Some(p) = path {
                     let _ = self.archive.set_chat_avatar(&chat_id, &p);
@@ -5802,7 +5810,7 @@ impl Worker {
                         });
                     }
 
-                    // 5. Replay RegularLow snapshot once to sync archived chats, pins, mutes, call log & favorite stickers from phone
+                    // 5. Replay RegularLow snapshot once to sync archived chats, pins, mutes & favorite stickers from phone
                     if self.archive.get_meta("regular_low_recovered_v2").is_none() {
                         let tx_low = self.internal_tx.clone();
                         let client_low = client.clone();
@@ -5820,7 +5828,25 @@ impl Worker {
                         });
                     }
 
-                    // 6. Emit local stickers & recent statuses and load communities/channels
+                    // 6. Replay Regular snapshot once to sync recent call log (`call_log` / CallLogSync) from phone
+                    if self.archive.get_meta("regular_recovered_v1").is_none() {
+                        let tx_reg = self.internal_tx.clone();
+                        let client_reg = client.clone();
+                        tokio::spawn(async move {
+                            let ok = client_reg
+                                .resync_app_state(
+                                    [WAPatchName::Regular],
+                                    AppStateResyncMode::Snapshot,
+                                )
+                                .await
+                                .map(|r| r.synced.contains(&WAPatchName::Regular))
+                                .unwrap_or(false);
+                            tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+                            let _ = tx_reg.send(InternalEvent::RegularRecovered(ok));
+                        });
+                    }
+
+                    // 7. Emit local stickers & recent statuses and load communities/channels
                     self.emit_stickers();
                     if self.archive.get_meta("animated_stickers_upgraded_v1").is_none() {
                         self.upgrade_existing_animated_stickers();
@@ -6261,8 +6287,8 @@ impl Worker {
                             continue;
                         }
 
-                        // Route WhatsApp Status / Stories (status@broadcast) into dedicated statuses table
-                        if chat_id == "status@broadcast" {
+                        // Route WhatsApp Status / Stories (status@broadcast / status stanzas) into dedicated statuses table
+                        if info.is_status_stanza || chat_id == "status@broadcast" {
                             let canonical_sender = if from_me {
                                 "me".to_owned()
                             } else {
