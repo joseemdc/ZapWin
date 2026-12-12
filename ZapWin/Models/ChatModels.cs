@@ -116,6 +116,12 @@ public sealed partial class StatusStoryItem : ObservableObject
     [ObservableProperty]
     public partial ImageSource? MediaImage { get; set; }
 
+    [ObservableProperty]
+    public partial ImageSource? DocumentPreviewImage { get; set; }
+
+    [ObservableProperty]
+    public partial uint PdfPageCount { get; set; }
+
     public uint? BackgroundArgb { get; init; }
 
     [ObservableProperty]
@@ -823,6 +829,12 @@ public sealed partial class MessageItem : ObservableObject
     public partial ImageSource? MediaImage { get; set; }
 
     [ObservableProperty]
+    public partial ImageSource? DocumentPreviewImage { get; set; }
+
+    [ObservableProperty]
+    public partial uint PdfPageCount { get; set; }
+
+    [ObservableProperty]
     public partial string? SenderAvatarPath { get; set; }
 
     [ObservableProperty]
@@ -984,7 +996,7 @@ public sealed partial class MessageItem : ObservableObject
     public bool ShowBubbleFrame => !IsFramelessSticker;
     public bool IsPhotoWithoutCaption => (IsPhotoWithFile || IsInlineGif) && !ShowBodyText;
     public bool ShowBottomContentArea => !IsPhotoWithoutCaption;
-    public double BubbleMaxWidth => (IsPhotoWithFile || IsInlineGif || IsLocationMessage || HasLinkPreview) ? 330 : 520;
+    public double BubbleMaxWidth => (IsPhotoWithFile || IsInlineGif || IsLocationMessage || HasLinkPreview || HasDocumentPreview) ? 330 : 520;
     public CornerRadius PhotoClipCornerRadius => new(
         ShowSenderHeader || HasQuoted || IsDeleted || IsViewOnce ? 0 : 9,
         ShowSenderHeader || HasQuoted || IsDeleted || IsViewOnce ? 0 : 9,
@@ -995,6 +1007,37 @@ public sealed partial class MessageItem : ObservableObject
     public bool IsVideoMedia => Kind is "video" or "gif";
     public bool IsGifMedia => Kind == "gif";
     public bool IsDocumentOrVideo => Kind is "document" or "video" || (Kind == "gif" && !HasLocalMedia);
+    public bool IsPdfDocument => Kind == "document" && Services.FilePreviewService.IsPdfFile(MediaPath, MediaFilename, MediaMime);
+    public bool HasDocumentPreview => DocumentPreviewImage is not null;
+    public bool HasSharedMediaThumb => IsPhotoWithFile || (IsVideoMedia && DocumentPreviewImage is not null);
+    public ImageSource? SharedMediaThumbImage => IsPhotoWithFile ? MediaImage : DocumentPreviewImage;
+    public string FileExtensionBadge
+    {
+        get
+        {
+            if (Kind == "video") return "VID";
+            if (Kind == "gif") return "GIF";
+            if (Kind is "voice" or "audio") return "AUD";
+            var ext = Path.GetExtension(MediaFilename ?? MediaPath ?? string.Empty).TrimStart('.').ToUpperInvariant();
+            if (string.IsNullOrEmpty(ext))
+            {
+                if (IsPdfDocument) return "PDF";
+                return "DOC";
+            }
+            return ext.Length > 4 ? ext[..4] : ext;
+        }
+    }
+    public SolidColorBrush FileBadgeBrush => FileExtensionBadge switch
+    {
+        "PDF" => new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0xD9, 0x30, 0x25)),
+        "DOC" or "DOCX" or "RTF" or "TXT" => new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0x1A, 0x73, 0xE8)),
+        "XLS" or "XLSX" or "CSV" => new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0x18, 0x80, 0x38)),
+        "PPT" or "PPTX" => new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0xE3, 0x74, 0x00)),
+        "ZIP" or "RAR" or "7Z" => new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0x8D, 0x6E, 0x63)),
+        "AUD" or "MP3" or "OGG" or "WAV" or "M4A" => new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0x8E, 0x24, 0xAA)),
+        "VID" or "MP4" or "MOV" or "MKV" => new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0x00, 0x89, 0x7B)),
+        _ => new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0x45, 0x5A, 0x64))
+    };
     public string DocumentIconGlyph => Kind == "gif" ? "\uE91B" : (Kind == "video" ? "\uE714" : "\uE8A5");
     public bool NeedsMediaDownload => HasDownloadableMedia && !HasLocalMedia;
     public string ViewOnceBadgeText => "Visualización única";
@@ -1055,9 +1098,16 @@ public sealed partial class MessageItem : ObservableObject
     {
         get
         {
+            var parts = new List<string>(3);
+            if (IsPdfDocument && PdfPageCount > 0)
+            {
+                parts.Add(PdfPageCount == 1 ? "1 página" : $"{PdfPageCount} páginas");
+            }
             var size = MediaSize.HasValue ? PendingAttachment.FormatBytes((long)MediaSize.Value) : string.Empty;
+            if (!string.IsNullOrEmpty(size)) parts.Add(size);
             var state = HasLocalMedia ? "Listo para abrir" : (IsDownloadingMedia ? "Descargando…" : "Pulsa para descargar");
-            return string.IsNullOrEmpty(size) ? state : $"{size} · {state}";
+            parts.Add(state);
+            return string.Join(" · ", parts);
         }
     }
 
@@ -1135,6 +1185,7 @@ public sealed partial class MessageItem : ObservableObject
     public void ReleaseVisualResources()
     {
         MediaImage = null;
+        DocumentPreviewImage = null;
         SenderAvatarImage = null;
         LinkThumbImage = null;
         MapImage = null;
@@ -1208,6 +1259,8 @@ public sealed partial class MessageItem : ObservableObject
         OnPropertyChanged(nameof(BubbleMaxWidth));
         OnPropertyChanged(nameof(PhotoClipCornerRadius));
         OnPropertyChanged(nameof(IsImageWithFile));
+        OnPropertyChanged(nameof(HasSharedMediaThumb));
+        OnPropertyChanged(nameof(SharedMediaThumbImage));
         OnPropertyChanged(nameof(NeedsMediaDownload));
         OnPropertyChanged(nameof(ViewOnceBadgeText));
         OnPropertyChanged(nameof(ShowBodyText));
@@ -1218,6 +1271,19 @@ public sealed partial class MessageItem : ObservableObject
     {
         IsDownloadingMedia = false;
         RefreshMediaImage();
+    }
+
+    partial void OnDocumentPreviewImageChanged(ImageSource? value)
+    {
+        OnPropertyChanged(nameof(HasDocumentPreview));
+        OnPropertyChanged(nameof(HasSharedMediaThumb));
+        OnPropertyChanged(nameof(SharedMediaThumbImage));
+        OnPropertyChanged(nameof(BubbleMaxWidth));
+    }
+
+    partial void OnPdfPageCountChanged(uint value)
+    {
+        OnPropertyChanged(nameof(DocumentSubtitle));
     }
 
     partial void OnIsDownloadingMediaChanged(bool value) => OnPropertyChanged(nameof(DocumentSubtitle));

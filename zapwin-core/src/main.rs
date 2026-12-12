@@ -187,7 +187,7 @@ enum InternalEvent {
         phase: String,
         reason: Option<String>,
     },
-    GroupsLoaded(Vec<(String, String)>),
+    GroupsLoaded(Vec<(String, Option<String>, Option<u32>)>),
     LidMappingsResolved(Vec<(String, String)>),
     ContactsResynced(bool),
     StarsRecovered(bool),
@@ -5261,15 +5261,26 @@ impl Worker {
                     .archive
                     .with_transaction(|arch| {
                         let mut changed = false;
-                        for (jid, subject) in &groups {
-                            if arch.upsert_contact_with_priority(jid, subject, 3).unwrap_or(false) {
-                                changed = true;
+                        for (jid, subject, count) in &groups {
+                            if let Some(subj) = subject {
+                                if arch.upsert_contact_with_priority(jid, subj, 3).unwrap_or(false) {
+                                    changed = true;
+                                }
+                            }
+                            if let Some(cnt) = count {
+                                let _ = arch.upsert_group_member_count(jid, *cnt);
                             }
                         }
                         Ok(changed)
                     })
                     .unwrap_or(false);
-                if any {
+                let mut repaired = 0usize;
+                if !groups.is_empty() && self.archive.get_meta("fix_group_read_ticks_v1").is_none() {
+                    let me_jids = self.me_jids();
+                    repaired = self.archive.repair_group_read_statuses(&me_jids).unwrap_or(0);
+                    let _ = self.archive.set_meta("fix_group_read_ticks_v1", "1");
+                }
+                if any || repaired > 0 {
                     self.emit_chats();
                 }
             }
@@ -5311,11 +5322,17 @@ impl Worker {
                 let mut to_fetch = Vec::new();
                 for c in &communities {
                     let _ = self.archive.upsert_contact_with_priority(&c.id, &c.name, 3);
+                    if c.participant_count > 0 {
+                        let _ = self.archive.upsert_group_member_count(&c.id, c.participant_count);
+                    }
                     if c.avatar_path.is_none() {
                         to_fetch.push(c.id.clone());
                     }
                     for sg in &c.subgroups {
                         let _ = self.archive.upsert_contact_with_priority(&sg.id, &sg.name, 3);
+                        if sg.participant_count > 0 {
+                            let _ = self.archive.upsert_group_member_count(&sg.id, sg.participant_count);
+                        }
                         if sg.avatar_path.is_none() {
                             to_fetch.push(sg.id.clone());
                         }
@@ -5361,6 +5378,9 @@ impl Worker {
                 is_announcement,
             } => {
                 let me_jids = self.me_jids();
+                if !participants.is_empty() {
+                    let _ = self.archive.upsert_group_member_count(&chat_id, participants.len() as u32);
+                }
                 let mut is_me_admin = false;
                 let mut members = Vec::with_capacity(participants.len());
                 let mut db_members: Vec<(String, bool)> = Vec::with_capacity(participants.len());
@@ -5724,19 +5744,19 @@ impl Worker {
                 }
 
                 if let Some(client) = self.client.clone() {
-                    // 1. Fetch all participating group names in a single IQ round-trip
+                    // 1. Fetch all participating group names and member counts in a single IQ round-trip
                     let tx_groups = self.internal_tx.clone();
                     let client_groups = client.clone();
                     tokio::spawn(async move {
                         if let Ok(overviews) = client_groups.groups().list_participating().await {
-                            let pairs: Vec<(String, String)> = overviews
+                            let pairs: Vec<(String, Option<String>, Option<u32>)> = overviews
                                 .into_iter()
-                                .filter_map(|g| {
-                                    let subj = g.subject?.trim().to_owned();
-                                    if subj.is_empty() {
-                                        return None;
-                                    }
-                                    Some((g.id.to_non_ad_string(), subj))
+                                .map(|g| {
+                                    let subj = g
+                                        .subject
+                                        .map(|s| s.trim().to_owned())
+                                        .filter(|s| !s.is_empty());
+                                    (g.id.to_non_ad_string(), subj, g.participant_count)
                                 })
                                 .collect();
                             if !pairs.is_empty() {
@@ -6707,11 +6727,18 @@ impl Worker {
                 }
                 let chat_id = self.archive.canonical_chat_id(&raw_chat_id);
                 let r_ts = receipt.timestamp.as_secs();
+                let me_jids = self.me_jids();
                 let record_user = matches!(
                     receipt.r#type,
                     ReceiptType::Delivered | ReceiptType::Read | ReceiptType::Played
                 ) && !sender_jid.is_empty()
-                    && !self.me_jids().iter().any(|m| m == &sender_jid);
+                    && !me_jids.iter().any(|m| m == &sender_jid);
+                let is_group_chat = chat_id.ends_with("@g.us");
+                let group_member_count = if is_group_chat {
+                    self.archive.get_group_member_count(&chat_id)
+                } else {
+                    None
+                };
                 let mut touched_chat: Option<String> = None;
                 for msg_id in &receipt.message_ids {
                     if is_self_read {
@@ -6723,6 +6750,7 @@ impl Worker {
                                 self.pending_read_self.insert((chat_id.clone(), msg_id.to_string()));
                             }
                         }
+                        continue;
                     }
                     if record_user {
                         let (d_ts, rd_ts, pl_ts) = match receipt.r#type {
@@ -6740,8 +6768,26 @@ impl Worker {
                             pl_ts,
                         );
                     }
+                    // In groups, only show blue double-ticks ("read") once EVERY other member has read the message.
+                    let effective_status = if is_group_chat && status == "read" {
+                        if let Some(total_members) = group_member_count.filter(|&n| n >= 2) {
+                            let expected_others = (total_members - 1) as usize;
+                            let read_count = self
+                                .archive
+                                .count_message_read_receipts(&chat_id, msg_id, &me_jids);
+                            if read_count >= expected_others {
+                                "read"
+                            } else {
+                                "delivered"
+                            }
+                        } else {
+                            "delivered"
+                        }
+                    } else {
+                        status
+                    };
                     if let Ok(Some(updated)) =
-                        self.archive.update_message_status(&chat_id, msg_id, status)
+                        self.archive.promote_message_status(&chat_id, msg_id, effective_status)
                     {
                         touched_chat = Some(updated.chat_id.clone());
                         emit(&OutgoingEvent::MessageUpdated { message: updated });
@@ -7441,6 +7487,24 @@ fn parse_history_chunk(compressed: &[u8], data_dir: &Path) -> Result<HistoryBatc
                     ));
                 }
             }
+            let web_msg_is_read = matches!(
+                web_msg.status,
+                Some(wa::web_message_info::Status::READ | wa::web_message_info::Status::PLAYED)
+            );
+            let msg_status = if !from_me {
+                "received"
+            } else if is_group {
+                // Group messages are only blue ("read") if WhatsApp itself marked the aggregate status READ/PLAYED.
+                if web_msg_is_read {
+                    "read"
+                } else {
+                    "delivered"
+                }
+            } else if web_msg_is_read || any_read {
+                "read"
+            } else {
+                "delivered"
+            };
             messages.push((
                 MessageDto {
                     id,
@@ -7451,14 +7515,7 @@ fn parse_history_chunk(compressed: &[u8], data_dir: &Path) -> Result<HistoryBatc
                     timestamp: ts,
                     text: if mask_vo { "Mensaje de visualización única · Ábrelo en tu teléfono".to_owned() } else { ext.text },
                     kind: if mask_vo { "text".to_owned() } else { ext.kind },
-                    status: if !from_me {
-                        "received"
-                    } else if any_read {
-                        "read"
-                    } else {
-                        "delivered"
-                    }
-                    .to_owned(),
+                    status: msg_status.to_owned(),
                     quoted: ext.quoted,
                     reactions: Vec::new(),
                     media_path: None,

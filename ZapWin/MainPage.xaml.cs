@@ -62,6 +62,7 @@ public sealed partial class MainPage : Page
         Vm.ScrollToMessageRequested += OnScrollToMessageRequested;
         Vm.ThemeChangeRequested += OnThemeChangeRequested;
         Vm.WindowMaterialChangeRequested += OnWindowMaterialChangeRequested;
+        Vm.AcrylicOpacityChangeRequested += OnAcrylicOpacityChangeRequested;
         Vm.BringWindowToFrontRequested += OnBringWindowToFrontRequested;
         Vm.ExitApplicationRequested += OnExitApplicationRequested;
         Vm.LightboxVideoSourceChanged += OnLightboxVideoSourceChanged;
@@ -248,9 +249,66 @@ public sealed partial class MainPage : Page
         Vm.UpdateEffectiveDarkTheme(ActualTheme == ElementTheme.Dark);
     }
 
-    private void OnWindowMaterialChangeRequested(string material)
+    private void OnWindowMaterialChangeRequested(string material, double acrylicOpacity)
     {
-        _hostWindow?.ApplyWindowMaterial(material);
+        _hostWindow?.ApplyWindowMaterial(material, acrylicOpacity);
+    }
+
+    private void OnAcrylicOpacityChangeRequested(double opacity)
+    {
+        _hostWindow?.ApplyAcrylicOpacity(opacity);
+    }
+
+    private void OnFloatingHeaderSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (MessagesTopSpacer is not null)
+        {
+            MessagesTopSpacer.Height = Math.Max(78.0, e.NewSize.Height + 20.0);
+        }
+    }
+
+    private void OnFloatingComposerSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (MessagesBottomSpacer is not null)
+        {
+            MessagesBottomSpacer.Height = Math.Max(82.0, e.NewSize.Height + 20.0);
+        }
+    }
+
+    private void OnVoiceWaveformSeekRequested(double normalizedProgress)
+    {
+        Vm.SeekVoicePreview(normalizedProgress);
+    }
+
+    private void OnComposerTextBoxLoaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is Control ctrl)
+        {
+            ctrl.ApplyTemplate();
+            DisablePlaceholderWrapping(ctrl);
+        }
+    }
+
+    private static void DisablePlaceholderWrapping(DependencyObject root)
+    {
+        var stack = new Stack<DependencyObject>();
+        stack.Push(root);
+        while (stack.Count > 0)
+        {
+            var cur = stack.Pop();
+            if (cur is TextBlock tb && string.Equals(tb.Name, "PlaceholderTextContentPresenter", StringComparison.Ordinal))
+            {
+                tb.TextWrapping = TextWrapping.NoWrap;
+                tb.TextTrimming = TextTrimming.CharacterEllipsis;
+                tb.MaxLines = 1;
+                return;
+            }
+            int count = VisualTreeHelper.GetChildrenCount(cur);
+            for (int i = 0; i < count; i++)
+            {
+                stack.Push(VisualTreeHelper.GetChild(cur, i));
+            }
+        }
     }
     private void OnBringWindowToFrontRequested() => _hostWindow?.BringToFront();
     private void OnExitApplicationRequested() => _hostWindow?.RequestExit();
@@ -2991,6 +3049,7 @@ public sealed partial class MainPage : Page
         Vm.ScrollToMessageRequested -= OnScrollToMessageRequested;
         Vm.ThemeChangeRequested -= OnThemeChangeRequested;
         Vm.WindowMaterialChangeRequested -= OnWindowMaterialChangeRequested;
+        Vm.AcrylicOpacityChangeRequested -= OnAcrylicOpacityChangeRequested;
         Vm.BringWindowToFrontRequested -= OnBringWindowToFrontRequested;
         Vm.ExitApplicationRequested -= OnExitApplicationRequested;
         Vm.LightboxVideoSourceChanged -= OnLightboxVideoSourceChanged;

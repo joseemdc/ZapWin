@@ -64,6 +64,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     private int _eventDrainScheduled;
     private bool _deferChatListRefresh;
     private bool _chatListRefreshDirty;
+    private readonly HashSet<string> _autoDownloadRequestedIds = new(StringComparer.Ordinal);
     private CancellationTokenSource? _chatSwitchCts;
     private Microsoft.UI.Dispatching.DispatcherQueue? _dispatcher;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _callTimer;
@@ -84,7 +85,8 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     public event Action<bool>? ScrollToBottomRequested;
     public event Action<MessageItem>? ScrollToMessageRequested;
     public event Action<ElementTheme>? ThemeChangeRequested;
-    public event Action<string>? WindowMaterialChangeRequested;
+    public event Action<string, double>? WindowMaterialChangeRequested;
+    public event Action<double>? AcrylicOpacityChangeRequested;
     public event Action? BringWindowToFrontRequested;
     public event Action? ExitApplicationRequested;
     public event Action<string?>? LightboxVideoSourceChanged;
@@ -236,7 +238,31 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     public partial bool IsRecordingVoice { get; set; }
 
     [ObservableProperty]
+    public partial bool IsVoiceRecorderPaused { get; set; }
+
+    [ObservableProperty]
+    public partial bool IsVoiceRecorderStopped { get; set; }
+
+    [ObservableProperty]
+    public partial bool IsVoicePreviewPlaying { get; set; }
+
+    [ObservableProperty]
+    public partial IReadOnlyList<float>? VoiceWaveformPeaks { get; set; }
+
+    [ObservableProperty]
+    public partial int VoiceWaveformRevision { get; set; }
+
+    [ObservableProperty]
+    public partial double VoicePreviewProgress { get; set; }
+
+    [ObservableProperty]
     public partial string RecordingDurationText { get; set; } = "0:00";
+
+    public bool IsVoiceRecorderLive => IsRecordingVoice && !IsVoiceRecorderPaused && !IsVoiceRecorderStopped;
+    public bool IsVoiceRecorderReview => IsRecordingVoice && (IsVoiceRecorderPaused || IsVoiceRecorderStopped);
+    public bool CanResumeVoiceRecording => IsRecordingVoice && IsVoiceRecorderPaused;
+    public bool CanStopVoiceRecording => IsRecordingVoice && !IsVoiceRecorderStopped;
+    public string VoicePreviewPlayGlyph => IsVoicePreviewPlaying ? "\uE769" : "\uE768";
 
     [ObservableProperty]
     public partial bool IsChatSearchOpen { get; set; }
@@ -516,6 +542,12 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     public partial int SelectedWindowMaterialIndex { get; set; }
 
     [ObservableProperty]
+    public partial double AcrylicOpacityPercent { get; set; } = 72.0;
+
+    public bool IsAcrylicMaterialSelected => SelectedWindowMaterialIndex == 2;
+    public string AcrylicOpacityPercentText => $"{(int)Math.Round(AcrylicOpacityPercent)}%";
+
+    [ObservableProperty]
     public partial Color ActiveWallpaperColor { get; set; } = WallpaperPalette.LightDefaultColor;
 
     [ObservableProperty]
@@ -650,7 +682,32 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
             }
         });
         Messages.CollectionChanged += (_, _) => RefreshMessageDateSeparators();
-        _recorder.DurationTick += d => RunOnUi(() => RecordingDurationText = $"{(int)d.TotalMinutes}:{d.Seconds:D2}");
+        _recorder.DurationTick += d => RunOnUi(() =>
+        {
+            if (!_recorder.IsPlayingPreview)
+            {
+                RecordingDurationText = $"{(int)d.TotalMinutes}:{d.Seconds:D2}";
+            }
+        });
+        _recorder.WaveformUpdated += (peaks, _) => RunOnUi(() =>
+        {
+            VoiceWaveformPeaks = peaks;
+            VoiceWaveformRevision++;
+        });
+        _recorder.PreviewPlaybackUpdated += (playing, progress, pos, total) => RunOnUi(() =>
+        {
+            IsVoicePreviewPlaying = playing;
+            VoicePreviewProgress = progress;
+            var shown = playing || pos > TimeSpan.Zero ? pos : total;
+            RecordingDurationText = $"{(int)shown.TotalMinutes}:{shown.Seconds:D2}";
+        });
+        _recorder.StateChanged += st => RunOnUi(() =>
+        {
+            IsRecordingVoice = st != VoiceRecorderState.Idle;
+            IsVoiceRecorderPaused = st == VoiceRecorderState.Paused;
+            IsVoiceRecorderStopped = st == VoiceRecorderState.Stopped;
+            NotifyVoiceRecorderComputed();
+        });
         _videoCall.LocalFrameReady += (w, h, data) => RunOnUi(() =>
         {
             HasLocalVideoFrame = true;
@@ -673,6 +730,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         SyncAccountsFromStore();
 
         SelectedThemeIndex = _settings.Data.ThemeIndex;
+        AcrylicOpacityPercent = Math.Clamp(Math.Round(_settings.Data.AcrylicOpacity * 100.0), 15.0, 95.0);
         SelectedWindowMaterialIndex = WindowMaterialToIndex(_settings.Data.WindowMaterial);
         NotificationsEnabled = _settings.Data.NotificationsEnabled;
         DirectSoundIndex = SoundModeToIndex(_settings.Data.NotificationSound, fallbackIndex: 0);
@@ -839,6 +897,18 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     }
 
     // --- Voice Recording ---
+    private void NotifyVoiceRecorderComputed()
+    {
+        OnPropertyChanged(nameof(IsVoiceRecorderLive));
+        OnPropertyChanged(nameof(IsVoiceRecorderReview));
+        OnPropertyChanged(nameof(CanResumeVoiceRecording));
+        OnPropertyChanged(nameof(CanStopVoiceRecording));
+        OnPropertyChanged(nameof(VoicePreviewPlayGlyph));
+        OnPropertyChanged(nameof(CanRecordVoice));
+    }
+
+    partial void OnIsVoicePreviewPlayingChanged(bool value) => OnPropertyChanged(nameof(VoicePreviewPlayGlyph));
+
     [RelayCommand]
     public async Task StartVoiceRecordingAsync()
     {
@@ -847,6 +917,11 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         ClearError();
         IsSendViewOnceChecked = false;
         RecordingDurationText = "0:00";
+        VoiceWaveformPeaks = [];
+        VoicePreviewProgress = 0.0;
+        IsVoicePreviewPlaying = false;
+        IsVoiceRecorderPaused = false;
+        IsVoiceRecorderStopped = false;
         var (ok, err) = await _recorder.StartAsync();
         if (!ok)
         {
@@ -854,6 +929,46 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
             return;
         }
         IsRecordingVoice = true;
+        NotifyVoiceRecorderComputed();
+    }
+
+    [RelayCommand]
+    public async Task PauseVoiceRecordingAsync()
+    {
+        if (!IsVoiceRecorderLive) return;
+        await _recorder.PauseAsync();
+    }
+
+    [RelayCommand]
+    public async Task ResumeVoiceRecordingAsync()
+    {
+        if (!IsVoiceRecorderPaused) return;
+        var (ok, err) = await _recorder.ResumeAsync();
+        if (!ok && !string.IsNullOrWhiteSpace(err))
+        {
+            ShowError(err);
+        }
+    }
+
+    [RelayCommand]
+    public async Task StopVoiceRecordingAsync()
+    {
+        if (!IsRecordingVoice || IsVoiceRecorderStopped) return;
+        await _recorder.StopForPreviewAsync();
+    }
+
+    [RelayCommand]
+    public async Task ToggleVoicePreviewAsync()
+    {
+        if (!IsVoiceRecorderReview) return;
+        _audio.Stop();
+        await _recorder.TogglePreviewPlaybackAsync();
+    }
+
+    public void SeekVoicePreview(double normalizedProgress)
+    {
+        if (!IsVoiceRecorderReview) return;
+        _recorder.SeekPreview(normalizedProgress);
     }
 
     [RelayCommand]
@@ -861,8 +976,14 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     {
         await _recorder.CancelAsync();
         IsRecordingVoice = false;
+        IsVoiceRecorderPaused = false;
+        IsVoiceRecorderStopped = false;
+        IsVoicePreviewPlaying = false;
+        VoicePreviewProgress = 0.0;
+        VoiceWaveformPeaks = null;
         IsSendViewOnceChecked = false;
         RecordingDurationText = "0:00";
+        NotifyVoiceRecorderComputed();
     }
 
     [RelayCommand]
@@ -872,8 +993,14 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         var viewOnce = IsSendViewOnceEnabled;
         var (filePath, duration) = await _recorder.StopAndSaveAsync();
         IsRecordingVoice = false;
+        IsVoiceRecorderPaused = false;
+        IsVoiceRecorderStopped = false;
+        IsVoicePreviewPlaying = false;
+        VoicePreviewProgress = 0.0;
+        VoiceWaveformPeaks = null;
         IsSendViewOnceChecked = false;
         RecordingDurationText = "0:00";
+        NotifyVoiceRecorderComputed();
 
         if (chat is null || string.IsNullOrEmpty(filePath) || !File.Exists(filePath))
         {
@@ -3411,11 +3538,28 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
 
     partial void OnSelectedWindowMaterialIndexChanged(int value)
     {
+        OnPropertyChanged(nameof(IsAcrylicMaterialSelected));
         var material = IndexToWindowMaterial(value);
-        WindowMaterialChangeRequested?.Invoke(material);
+        WindowMaterialChangeRequested?.Invoke(material, AcrylicOpacityPercent / 100.0);
         if (_settingsLoaded)
         {
             _settings.Data.WindowMaterial = material;
+            _settings.Save();
+        }
+    }
+
+    partial void OnAcrylicOpacityPercentChanged(double value)
+    {
+        double clamped = Math.Clamp(value, 15.0, 95.0);
+        OnPropertyChanged(nameof(AcrylicOpacityPercentText));
+        double norm = clamped / 100.0;
+        if (IsAcrylicMaterialSelected)
+        {
+            AcrylicOpacityChangeRequested?.Invoke(norm);
+        }
+        if (_settingsLoaded)
+        {
+            _settings.Data.AcrylicOpacity = norm;
             _settings.Save();
         }
     }
@@ -4956,11 +5100,31 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                                 }
                                 else
                                 {
-                                    if (!string.IsNullOrEmpty(ev.Message.MediaPath)) existing.MediaPath = ev.Message.MediaPath;
+                                    if (!string.IsNullOrEmpty(ev.Message.MediaPath))
+                                    {
+                                        existing.MediaPath = ev.Message.MediaPath;
+                                        EnsureDocumentPreviewAsync(existing, _chatSwitchCts?.Token ?? CancellationToken.None, includeGenericDocs: false);
+                                    }
                                     if (!string.IsNullOrEmpty(ev.Message.StickerAudioPath)) existing.StickerAudioPath = ev.Message.StickerAudioPath;
                                     if (ev.Message.Poll is not null) existing.SetPoll(ev.Message.Poll);
                                 }
                                 existing.SetReactions(ev.Message.Reactions);
+                            }
+                        }
+
+                        if (!string.IsNullOrEmpty(ev.Message.MediaPath))
+                        {
+                            var infoDoc = InfoMediaDocs.FirstOrDefault(m => m.Id == ev.Message.Id);
+                            if (infoDoc is not null)
+                            {
+                                infoDoc.MediaPath = ev.Message.MediaPath;
+                                EnsureDocumentPreviewAsync(infoDoc, _chatSwitchCts?.Token ?? CancellationToken.None, includeGenericDocs: true);
+                            }
+                            var infoPhoto = InfoMediaPhotos.FirstOrDefault(m => m.Id == ev.Message.Id);
+                            if (infoPhoto is not null)
+                            {
+                                infoPhoto.MediaPath = ev.Message.MediaPath;
+                                EnsureDocumentPreviewAsync(infoPhoto, _chatSwitchCts?.Token ?? CancellationToken.None, includeGenericDocs: false);
                             }
                         }
 
@@ -5983,6 +6147,46 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                 }, ct);
             }
         }
+
+        // 3. PDF first-page preview (and video thumbnail) for chat bubbles & shared media
+        EnsureDocumentPreviewAsync(item, ct, includeGenericDocs: false);
+    }
+
+    private void EnsureDocumentPreviewAsync(MessageItem item, CancellationToken ct, bool includeGenericDocs)
+    {
+        if (ct.IsCancellationRequested) return;
+        bool wantsPreview = item.IsPdfDocument || item.IsVideoMedia || (includeGenericDocs && item.Kind == "document");
+        if (!wantsPreview) return;
+
+        // Auto-download moderate-size PDFs in open chats so their first-page preview appears automatically
+        if (item.IsPdfDocument && item.NeedsMediaDownload && AutoDownloadMedia && !IsDemoMode &&
+            (item.MediaSize is null or <= 6 * 1024 * 1024) &&
+            _autoDownloadRequestedIds.Add(item.Id))
+        {
+            _ = _core.DownloadMediaAsync(item.ChatId, item.Id);
+            return;
+        }
+
+        if (!item.HasLocalMedia || item.DocumentPreviewImage is not null) return;
+        var path = item.MediaPath;
+        if (string.IsNullOrWhiteSpace(path)) return;
+        bool isPdf = item.IsPdfDocument;
+        bool isVideo = item.IsVideoMedia;
+
+        _ = Task.Run(async () =>
+        {
+            var res = await FilePreviewService.GetOrCreatePreviewAsync(path, isPdf, isVideo);
+            if (res is null || ct.IsCancellationRequested) return;
+            RunOnUi(() =>
+            {
+                if (ct.IsCancellationRequested) return;
+                if (res.PageCount > 0) item.PdfPageCount = res.PageCount;
+                if (!string.IsNullOrWhiteSpace(res.ImagePath))
+                {
+                    item.DocumentPreviewImage = Helpers.ImageCache.GetOrLoad(res.ImagePath, decodePixelWidth: 480, autoPlay: false);
+                }
+            });
+        }, ct);
     }
 
     private void ApplyChatInfo(ChatInfoDto info, bool isGroup)
@@ -6022,13 +6226,17 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         InfoMediaPhotos.Clear();
         foreach (var dto in info.SharedMedia)
         {
-            InfoMediaPhotos.Add(MapMessage(dto, isGroup));
+            var mapped = MapMessage(dto, isGroup);
+            InfoMediaPhotos.Add(mapped);
+            EnsureDocumentPreviewAsync(mapped, _chatSwitchCts?.Token ?? CancellationToken.None, includeGenericDocs: false);
         }
 
         InfoMediaDocs.Clear();
         foreach (var dto in info.SharedDocs)
         {
-            InfoMediaDocs.Add(MapMessage(dto, isGroup));
+            var mapped = MapMessage(dto, isGroup);
+            InfoMediaDocs.Add(mapped);
+            EnsureDocumentPreviewAsync(mapped, _chatSwitchCts?.Token ?? CancellationToken.None, includeGenericDocs: true);
         }
 
         InfoMediaLinks.Clear();

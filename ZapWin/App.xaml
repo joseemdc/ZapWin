@@ -36,6 +36,12 @@
                     <SolidColorBrush x:Key="StarAccentBrush" Color="#D98A00" />
                     <SolidColorBrush x:Key="MentionAccentBrush" Color="#027EB5" />
                     <SolidColorBrush x:Key="CallBannerSurfaceBrush" Color="#F2ECF9F5" />
+                    <AcrylicBrush
+                        x:Key="FloatingBarAcrylicBrush"
+                        FallbackColor="#ECFFFFFF"
+                        TintColor="#F7FAFC"
+                        TintLuminosityOpacity="0.68"
+                        TintOpacity="0.58" />
                 </ResourceDictionary>
 
                 <ResourceDictionary x:Key="Dark">
@@ -63,6 +69,12 @@
                     <SolidColorBrush x:Key="StarAccentBrush" Color="#F5B82E" />
                     <SolidColorBrush x:Key="MentionAccentBrush" Color="#53BDEB" />
                     <SolidColorBrush x:Key="CallBannerSurfaceBrush" Color="#E8142E27" />
+                    <AcrylicBrush
+                        x:Key="FloatingBarAcrylicBrush"
+                        FallbackColor="#EC1E2428"
+                        TintColor="#1A2024"
+                        TintLuminosityOpacity="0.72"
+                        TintOpacity="0.62" />
                 </ResourceDictionary>
 
                 <ResourceDictionary x:Key="HighContrast">
@@ -90,6 +102,7 @@
                     <SolidColorBrush x:Key="CallDangerBrush" Color="{ThemeResource SystemColorHotlightColor}" />
                     <SolidColorBrush x:Key="StarAccentBrush" Color="{ThemeResource SystemColorHotlightColor}" />
                     <SolidColorBrush x:Key="CallBannerSurfaceBrush" Color="{ThemeResource SystemColorWindowColor}" />
+                    <SolidColorBrush x:Key="FloatingBarAcrylicBrush" Color="{ThemeResource SystemColorWindowColor}" />
                 </ResourceDictionary>
             </ResourceDictionary.ThemeDictionaries>
 

@@ -600,39 +600,73 @@
                                     ToolTipService.ToolTip="Velocidad (1x / 1.5x / 2x)" />
                             </Grid>
 
-                            <!-- Document / Video Card -->
+                            <!-- Document / Video Card (with PDF Page 1 preview) -->
                             <Button
                                 x:Name="OutDocumentCard"
                                 x:Load="{x:Bind IsDocumentOrVideo, Mode=OneWay}"
-                                Padding="10,8"
+                                Padding="0"
                                 HorizontalAlignment="Stretch"
                                 HorizontalContentAlignment="Stretch"
                                 Background="{ThemeResource QuotedSurfaceBrush}"
                                 BorderThickness="0"
                                 Click="OnMediaCardClick"
                                 CornerRadius="8">
-                                <Grid ColumnSpacing="10">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="Auto" />
-                                        <ColumnDefinition Width="*" />
-                                    </Grid.ColumnDefinitions>
-                                    <FontIcon
-                                        Grid.Column="0"
-                                        FontSize="22"
-                                        Foreground="{ThemeResource BrandAccentBrush}"
-                                        Glyph="{x:Bind DocumentIconGlyph, Mode=OneWay}" />
-                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
-                                        <TextBlock
-                                            FontSize="13"
-                                            FontWeight="SemiBold"
-                                            Text="{x:Bind DocumentTitle, Mode=OneWay}"
-                                            TextTrimming="CharacterEllipsis" />
-                                        <TextBlock
-                                            FontSize="11"
-                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                            Text="{x:Bind DocumentSubtitle, Mode=OneWay}" />
-                                    </StackPanel>
-                                </Grid>
+                                <StackPanel Spacing="0">
+                                    <Border
+                                        Height="156"
+                                        Background="White"
+                                        CornerRadius="8,8,0,0"
+                                        Visibility="{x:Bind local:MainPage.BoolToVisibility(HasDocumentPreview), Mode=OneWay}">
+                                        <Grid>
+                                            <Image
+                                                VerticalAlignment="Top"
+                                                Source="{x:Bind DocumentPreviewImage, Mode=OneWay}"
+                                                Stretch="UniformToFill" />
+                                            <Border
+                                                Margin="8"
+                                                Padding="6,2"
+                                                HorizontalAlignment="Right"
+                                                VerticalAlignment="Top"
+                                                Background="#D9D93025"
+                                                CornerRadius="4"
+                                                Visibility="{x:Bind local:MainPage.BoolToVisibility(IsPdfDocument), Mode=OneWay}">
+                                                <TextBlock FontSize="10" FontWeight="Bold" Foreground="White" Text="PDF" />
+                                            </Border>
+                                        </Grid>
+                                    </Border>
+                                    <Grid Padding="10,8" ColumnSpacing="10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <Border
+                                            Grid.Column="0"
+                                            Width="34"
+                                            Height="34"
+                                            VerticalAlignment="Center"
+                                            Background="{x:Bind FileBadgeBrush, Mode=OneWay}"
+                                            CornerRadius="8">
+                                            <TextBlock
+                                                HorizontalAlignment="Center"
+                                                VerticalAlignment="Center"
+                                                FontSize="10"
+                                                FontWeight="Bold"
+                                                Foreground="White"
+                                                Text="{x:Bind FileExtensionBadge, Mode=OneWay}" />
+                                        </Border>
+                                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
+                                            <TextBlock
+                                                FontSize="13"
+                                                FontWeight="SemiBold"
+                                                Text="{x:Bind DocumentTitle, Mode=OneWay}"
+                                                TextTrimming="CharacterEllipsis" />
+                                            <TextBlock
+                                                FontSize="11"
+                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                Text="{x:Bind DocumentSubtitle, Mode=OneWay}" />
+                                        </StackPanel>
+                                    </Grid>
+                                </StackPanel>
                             </Button>
 
                             <!-- Download button for undownloaded image -->
@@ -1375,39 +1409,73 @@
                                     ToolTipService.ToolTip="Velocidad (1x / 1.5x / 2x)" />
                             </Grid>
 
-                            <!-- Document / Video Card -->
+                            <!-- Document / Video Card (with PDF Page 1 preview) -->
                             <Button
                                 x:Name="InDocumentCard"
                                 x:Load="{x:Bind IsDocumentOrVideo, Mode=OneWay}"
-                                Padding="10,8"
+                                Padding="0"
                                 HorizontalAlignment="Stretch"
                                 HorizontalContentAlignment="Stretch"
                                 Background="{ThemeResource QuotedSurfaceBrush}"
                                 BorderThickness="0"
                                 Click="OnMediaCardClick"
                                 CornerRadius="8">
-                                <Grid ColumnSpacing="10">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="Auto" />
-                                        <ColumnDefinition Width="*" />
-                                    </Grid.ColumnDefinitions>
-                                    <FontIcon
-                                        Grid.Column="0"
-                                        FontSize="22"
-                                        Foreground="{ThemeResource BrandAccentBrush}"
-                                        Glyph="{x:Bind DocumentIconGlyph, Mode=OneWay}" />
-                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
-                                        <TextBlock
-                                            FontSize="13"
-                                            FontWeight="SemiBold"
-                                            Text="{x:Bind DocumentTitle, Mode=OneWay}"
-                                            TextTrimming="CharacterEllipsis" />
-                                        <TextBlock
-                                            FontSize="11"
-                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                            Text="{x:Bind DocumentSubtitle, Mode=OneWay}" />
-                                    </StackPanel>
-                                </Grid>
+                                <StackPanel Spacing="0">
+                                    <Border
+                                        Height="156"
+                                        Background="White"
+                                        CornerRadius="8,8,0,0"
+                                        Visibility="{x:Bind local:MainPage.BoolToVisibility(HasDocumentPreview), Mode=OneWay}">
+                                        <Grid>
+                                            <Image
+                                                VerticalAlignment="Top"
+                                                Source="{x:Bind DocumentPreviewImage, Mode=OneWay}"
+                                                Stretch="UniformToFill" />
+                                            <Border
+                                                Margin="8"
+                                                Padding="6,2"
+                                                HorizontalAlignment="Right"
+                                                VerticalAlignment="Top"
+                                                Background="#D9D93025"
+                                                CornerRadius="4"
+                                                Visibility="{x:Bind local:MainPage.BoolToVisibility(IsPdfDocument), Mode=OneWay}">
+                                                <TextBlock FontSize="10" FontWeight="Bold" Foreground="White" Text="PDF" />
+                                            </Border>
+                                        </Grid>
+                                    </Border>
+                                    <Grid Padding="10,8" ColumnSpacing="10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <Border
+                                            Grid.Column="0"
+                                            Width="34"
+                                            Height="34"
+                                            VerticalAlignment="Center"
+                                            Background="{x:Bind FileBadgeBrush, Mode=OneWay}"
+                                            CornerRadius="8">
+                                            <TextBlock
+                                                HorizontalAlignment="Center"
+                                                VerticalAlignment="Center"
+                                                FontSize="10"
+                                                FontWeight="Bold"
+                                                Foreground="White"
+                                                Text="{x:Bind FileExtensionBadge, Mode=OneWay}" />
+                                        </Border>
+                                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
+                                            <TextBlock
+                                                FontSize="13"
+                                                FontWeight="SemiBold"
+                                                Text="{x:Bind DocumentTitle, Mode=OneWay}"
+                                                TextTrimming="CharacterEllipsis" />
+                                            <TextBlock
+                                                FontSize="11"
+                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                Text="{x:Bind DocumentSubtitle, Mode=OneWay}" />
+                                        </StackPanel>
+                                    </Grid>
+                                </StackPanel>
                             </Button>
 
                             <!-- Download button for undownloaded image -->
@@ -2187,232 +2255,17 @@
                         </Grid.ColumnDefinitions>
 
                         <Grid Grid.Column="0">
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="*" />
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                            </Grid.RowDefinitions>
-
-                        <!-- Chat Header -->
-                        <Border
-                            Grid.Row="0"
-                            Padding="20,12"
-                            Background="{ThemeResource LayerFillColorDefaultBrush}"
-                            BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
-                            BorderThickness="0,0,0,1">
-                            <Grid ColumnSpacing="12">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto" />
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
-
-                                <PersonPicture
-                                    Grid.Column="0"
-                                    Width="40"
-                                    Height="40"
-                                    DisplayName="{x:Bind Vm.SelectedChat.Name, Mode=OneWay, FallbackValue=''}"
-                                    Initials="{x:Bind Vm.SelectedChat.Initials, Mode=OneWay, FallbackValue=''}"
-                                    ProfilePicture="{x:Bind Vm.SelectedChatAvatarImage, Mode=OneWay}" />
-
-                                <StackPanel
-                                    Grid.Column="1"
-                                    VerticalAlignment="Center"
-                                    Spacing="1">
-                                    <TextBlock
-                                        FontSize="15"
-                                        FontWeight="SemiBold"
-                                        Text="{x:Bind Vm.SelectedChat.Name, Mode=OneWay, FallbackValue=''}" />
-                                    <TextBlock
-                                        FontSize="12"
-                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                        Text="{x:Bind Vm.SelectedChatSubtitle, Mode=OneWay}" />
-                                </StackPanel>
-
-                                <StackPanel
-                                    Grid.Column="2"
-                                    VerticalAlignment="Center"
-                                    Orientation="Horizontal"
-                                    Spacing="4">
-                                    <Button
-                                        AutomationProperties.AutomationId="ToggleInChatSearchButton"
-                                        AutomationProperties.Name="Buscar en la conversación"
-                                        Command="{x:Bind Vm.ToggleChatSearchCommand}"
-                                        Style="{StaticResource SubtleButtonStyle}"
-                                        ToolTipService.ToolTip="Buscar en este chat (Ctrl+F)">
-                                        <FontIcon FontSize="15" Glyph="&#xE721;" />
-                                    </Button>
-
-                                    <Button
-                                        AutomationProperties.AutomationId="StartVideoCallButton"
-                                        AutomationProperties.Name="Videollamada"
-                                        Command="{x:Bind Vm.StartVideoCallCommand}"
-                                        IsEnabled="{x:Bind Vm.CanStartVoiceCall, Mode=OneWay}"
-                                        Style="{StaticResource SubtleButtonStyle}"
-                                        ToolTipService.ToolTip="Videollamada">
-                                        <FontIcon FontSize="15" Glyph="&#xE714;" />
-                                    </Button>
-
-                                    <Button
-                                        AutomationProperties.AutomationId="StartVoiceCallButton"
-                                        AutomationProperties.Name="Llamada de voz"
-                                        Command="{x:Bind Vm.StartVoiceCallCommand}"
-                                        IsEnabled="{x:Bind Vm.CanStartVoiceCall, Mode=OneWay}"
-                                        Style="{StaticResource SubtleButtonStyle}"
-                                        ToolTipService.ToolTip="Llamada de voz">
-                                        <FontIcon FontSize="15" Glyph="&#xE717;" />
-                                    </Button>
-
-                                    <Button
-                                        AutomationProperties.AutomationId="ChatHeaderMoreButton"
-                                        AutomationProperties.Name="Más opciones del chat"
-                                        Style="{StaticResource SubtleButtonStyle}"
-                                        ToolTipService.ToolTip="Más opciones">
-                                        <FontIcon FontSize="15" Glyph="&#xE712;" />
-                                        <Button.Flyout>
-                                            <MenuFlyout Placement="BottomEdgeAlignedRight">
-                                                <MenuFlyoutItem
-                                                    AutomationProperties.AutomationId="ToggleInfoPaneButton"
-                                                    Command="{x:Bind Vm.ToggleInfoPaneCommand}"
-                                                    Text="Info">
-                                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE946;" /></MenuFlyoutItem.Icon>
-                                                </MenuFlyoutItem>
-                                                <MenuFlyoutItem
-                                                    Command="{x:Bind Vm.TogglePinSelectedChatCommand}"
-                                                    Text="{x:Bind Vm.SelectedChatPinButtonText, Mode=OneWay}">
-                                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE718;" /></MenuFlyoutItem.Icon>
-                                                </MenuFlyoutItem>
-                                                <MenuFlyoutItem
-                                                    Command="{x:Bind Vm.ToggleArchiveSelectedChatCommand}"
-                                                    Text="{x:Bind Vm.SelectedChatArchiveButtonText, Mode=OneWay}">
-                                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE7B8;" /></MenuFlyoutItem.Icon>
-                                                </MenuFlyoutItem>
-                                                <MenuFlyoutItem
-                                                    Command="{x:Bind Vm.ToggleMuteSelectedChatCommand}"
-                                                    Text="{x:Bind Vm.SelectedChatMuteButtonText, Mode=OneWay}">
-                                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE74F;" /></MenuFlyoutItem.Icon>
-                                                </MenuFlyoutItem>
-                                                <MenuFlyoutItem
-                                                    AutomationProperties.AutomationId="ExportChatButton"
-                                                    Click="OnExportChatClick"
-                                                    Text="Exportar chat…">
-                                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE896;" /></MenuFlyoutItem.Icon>
-                                                </MenuFlyoutItem>
-                                                <MenuFlyoutItem
-                                                    Command="{x:Bind Vm.ToggleBlockSelectedChatCommand}"
-                                                    Text="{x:Bind Vm.SelectedChatBlockButtonText, Mode=OneWay}"
-                                                    Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.ShowSelectedChatBlockButton), Mode=OneWay}">
-                                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xF140;" /></MenuFlyoutItem.Icon>
-                                                </MenuFlyoutItem>
-                                                <MenuFlyoutItem
-                                                    Click="OnClearChatClick"
-                                                    Text="Vaciar chat">
-                                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE75C;" /></MenuFlyoutItem.Icon>
-                                                </MenuFlyoutItem>
-                                                <MenuFlyoutSeparator />
-                                                <MenuFlyoutItem
-                                                    Click="OnCopySelectedChatPhoneClick"
-                                                    Text="Copiar número"
-                                                    Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.HasSelectedChatPhone), Mode=OneWay}">
-                                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8C8;" /></MenuFlyoutItem.Icon>
-                                                </MenuFlyoutItem>
-                                                <MenuFlyoutItem
-                                                    Command="{x:Bind Vm.CloseSelectedChatCommand}"
-                                                    Text="Cerrar chat">
-                                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE711;" /></MenuFlyoutItem.Icon>
-                                                </MenuFlyoutItem>
-                                            </MenuFlyout>
-                                        </Button.Flyout>
-                                    </Button>
-                                </StackPanel>
-                            </Grid>
-                        </Border>
-
-                        <!-- In-Chat Search Drawer -->
-                        <Border
-                            Grid.Row="1"
-                            Padding="16,10"
-                            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                            BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
-                            BorderThickness="0,0,0,1"
-                            Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.IsChatSearchOpen), Mode=OneWay}">
-                            <StackPanel Spacing="8">
-                                <Grid ColumnSpacing="8">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBox
-                                        x:Name="InChatSearchBox"
-                                        Grid.Column="0"
-                                        AutomationProperties.AutomationId="InChatSearchTextBox"
-                                        AutomationProperties.Name="Buscar mensajes en este chat"
-                                        PlaceholderText="Buscar mensajes en esta conversación…"
-                                        Text="{x:Bind Vm.ChatSearchQuery, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-                                    <Button
-                                        Grid.Column="1"
-                                        AutomationProperties.AutomationId="CloseInChatSearchButton"
-                                        AutomationProperties.Name="Cerrar búsqueda"
-                                        Command="{x:Bind Vm.ToggleChatSearchCommand}"
-                                        Style="{StaticResource SubtleButtonStyle}">
-                                        <FontIcon FontSize="12" Glyph="&#xE711;" />
-                                    </Button>
-                                </Grid>
-
-                                <ListView
-                                    MaxHeight="150"
-                                    AutomationProperties.AutomationId="SearchResultsListView"
-                                    IsItemClickEnabled="True"
-                                    ItemClick="OnSearchResultItemClick"
-                                    ItemsSource="{x:Bind Vm.MessageSearchResults, Mode=OneWay}"
-                                    SelectionMode="None"
-                                    Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.HasSearchResults), Mode=OneWay}">
-                                    <ListView.ItemTemplate>
-                                        <DataTemplate x:DataType="models:SearchResultItem">
-                                            <Grid Padding="4,6" ColumnSpacing="8">
-                                                <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="*" />
-                                                    <ColumnDefinition Width="Auto" />
-                                                </Grid.ColumnDefinitions>
-                                                <StackPanel Spacing="1">
-                                                    <TextBlock FontSize="12" FontWeight="SemiBold" Text="{x:Bind SenderName, Mode=OneWay}" />
-                                                    <TextBlock
-                                                        FontSize="12"
-                                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                                        MaxLines="1"
-                                                        Text="{x:Bind Text, Mode=OneWay}"
-                                                        TextTrimming="CharacterEllipsis" />
-                                                </StackPanel>
-                                                <TextBlock
-                                                    Grid.Column="1"
-                                                    VerticalAlignment="Center"
-                                                    FontSize="11"
-                                                    Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                                                    Text="{x:Bind FormattedTime, Mode=OneWay}" />
-                                            </Grid>
-                                        </DataTemplate>
-                                    </ListView.ItemTemplate>
-                                </ListView>
-                            </StackPanel>
-                        </Border>
-
-                        <!-- Chat Wallpaper Layer (ZapFast default color + adaptive repeating doodles or custom image) -->
+                        <!-- Chat Wallpaper Layer (full bleed behind floating blurred header & composer) -->
                         <controls:ChatWallpaperView
                             x:Name="ConversationWallpaperView"
-                            Grid.Row="2"
-                            Grid.RowSpan="3"
                             CustomImagePath="{x:Bind Vm.CustomWallpaperPath, Mode=OneWay}"
                             ShowDoodles="{x:Bind Vm.ShowWallpaperDoodles, Mode=OneWay}"
                             WallpaperColor="{x:Bind Vm.ActiveWallpaperColor, Mode=OneWay}" />
 
-                        <!-- Message Transcript -->
+                        <!-- Message Transcript (scrolls smoothly behind the floating blurred header and composer) -->
                         <ListView
                             x:Name="MessagesListView"
-                            Grid.Row="2"
-                            Padding="16,12"
+                            Padding="16,0,16,0"
                             AutomationProperties.AutomationId="MessagesListView"
                             AutomationProperties.Name="Mensajes de la conversación"
                             ContainerContentChanging="OnMessagesContainerContentChanging"
@@ -2424,23 +2277,29 @@
                                 <TransitionCollection />
                             </ListView.ItemContainerTransitions>
                             <ListView.Header>
-                                <Button
-                                    Margin="0,0,0,12"
-                                    HorizontalAlignment="Center"
-                                    AutomationProperties.AutomationId="LoadOlderMessagesButton"
-                                    Command="{x:Bind Vm.LoadOlderMessagesCommand}"
-                                    IsEnabled="{x:Bind local:MainPage.InvertBool(Vm.IsLoadingOlderMessages), Mode=OneWay}"
-                                    Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.HasMoreOlderMessages), Mode=OneWay}">
-                                    <StackPanel Orientation="Horizontal" Spacing="8">
-                                        <ProgressRing
-                                            Width="14"
-                                            Height="14"
-                                            IsActive="{x:Bind Vm.IsLoadingOlderMessages, Mode=OneWay}"
-                                            Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.IsLoadingOlderMessages), Mode=OneWay}" />
-                                        <TextBlock Text="{x:Bind Vm.LoadOlderButtonText, Mode=OneWay}" />
-                                    </StackPanel>
-                                </Button>
+                                <StackPanel>
+                                    <Border x:Name="MessagesTopSpacer" Height="82" IsHitTestVisible="False" />
+                                    <Button
+                                        Margin="0,0,0,12"
+                                        HorizontalAlignment="Center"
+                                        AutomationProperties.AutomationId="LoadOlderMessagesButton"
+                                        Command="{x:Bind Vm.LoadOlderMessagesCommand}"
+                                        IsEnabled="{x:Bind local:MainPage.InvertBool(Vm.IsLoadingOlderMessages), Mode=OneWay}"
+                                        Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.HasMoreOlderMessages), Mode=OneWay}">
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <ProgressRing
+                                                Width="14"
+                                                Height="14"
+                                                IsActive="{x:Bind Vm.IsLoadingOlderMessages, Mode=OneWay}"
+                                                Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.IsLoadingOlderMessages), Mode=OneWay}" />
+                                            <TextBlock Text="{x:Bind Vm.LoadOlderButtonText, Mode=OneWay}" />
+                                        </StackPanel>
+                                    </Button>
+                                </StackPanel>
                             </ListView.Header>
+                            <ListView.Footer>
+                                <Border x:Name="MessagesBottomSpacer" Height="84" IsHitTestVisible="False" />
+                            </ListView.Footer>
                             <ListView.ItemsPanel>
                                 <ItemsPanelTemplate>
                                     <ItemsStackPanel
@@ -2459,232 +2318,445 @@
                             </ListView.ItemContainerStyle>
                         </ListView>
 
-                        <!-- Floating Scroll-to-Bottom Button -->
-                        <Button
-                            Grid.Row="2"
-                            Width="40"
-                            Height="40"
-                            Margin="0,0,22,14"
-                            Padding="0"
-                            HorizontalAlignment="Right"
-                            VerticalAlignment="Bottom"
-                            AutomationProperties.AutomationId="ScrollToBottomButton"
-                            AutomationProperties.Name="Ir al último mensaje"
-                            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                            BorderThickness="1"
-                            Click="OnScrollToBottomButtonClick"
-                            CornerRadius="20"
-                            ToolTipService.ToolTip="Ir al último mensaje"
-                            Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.ShowScrollToBottomButton), Mode=OneWay}">
-                            <FontIcon FontSize="14" Glyph="&#xE74B;" />
-                        </Button>
+                        <!-- FLOATING BLURRED CHAT HEADER + IN-CHAT SEARCH DRAWER -->
+                        <StackPanel
+                            x:Name="FloatingHeaderHost"
+                            Margin="14,12,14,0"
+                            VerticalAlignment="Top"
+                            Canvas.ZIndex="10"
+                            SizeChanged="OnFloatingHeaderSizeChanged"
+                            Spacing="8">
+                            <Border
+                                Padding="14,10"
+                                Background="{ThemeResource FloatingBarAcrylicBrush}"
+                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                BorderThickness="1"
+                                CornerRadius="14">
+                                <Grid ColumnSpacing="12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
 
-                        <!-- Floating @Mention Autocomplete Popup (Group Chats) -->
-                        <Border
-                            Grid.Row="2"
-                            Width="320"
-                            MaxHeight="250"
-                            Margin="16,0,16,8"
-                            Padding="4"
-                            HorizontalAlignment="Left"
+                                    <PersonPicture
+                                        Grid.Column="0"
+                                        Width="40"
+                                        Height="40"
+                                        DisplayName="{x:Bind Vm.SelectedChat.Name, Mode=OneWay, FallbackValue=''}"
+                                        Initials="{x:Bind Vm.SelectedChat.Initials, Mode=OneWay, FallbackValue=''}"
+                                        ProfilePicture="{x:Bind Vm.SelectedChatAvatarImage, Mode=OneWay}" />
+
+                                    <StackPanel
+                                        Grid.Column="1"
+                                        VerticalAlignment="Center"
+                                        Spacing="1">
+                                        <TextBlock
+                                            FontSize="15"
+                                            FontWeight="SemiBold"
+                                            Text="{x:Bind Vm.SelectedChat.Name, Mode=OneWay, FallbackValue=''}" />
+                                        <TextBlock
+                                            FontSize="12"
+                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                            Text="{x:Bind Vm.SelectedChatSubtitle, Mode=OneWay}" />
+                                    </StackPanel>
+
+                                    <StackPanel
+                                        Grid.Column="2"
+                                        VerticalAlignment="Center"
+                                        Orientation="Horizontal"
+                                        Spacing="4">
+                                        <Button
+                                            AutomationProperties.AutomationId="ToggleInChatSearchButton"
+                                            AutomationProperties.Name="Buscar en la conversación"
+                                            Command="{x:Bind Vm.ToggleChatSearchCommand}"
+                                            Style="{StaticResource SubtleButtonStyle}"
+                                            ToolTipService.ToolTip="Buscar en este chat (Ctrl+F)">
+                                            <FontIcon FontSize="15" Glyph="&#xE721;" />
+                                        </Button>
+
+                                        <Button
+                                            AutomationProperties.AutomationId="StartVideoCallButton"
+                                            AutomationProperties.Name="Videollamada"
+                                            Command="{x:Bind Vm.StartVideoCallCommand}"
+                                            IsEnabled="{x:Bind Vm.CanStartVoiceCall, Mode=OneWay}"
+                                            Style="{StaticResource SubtleButtonStyle}"
+                                            ToolTipService.ToolTip="Videollamada">
+                                            <FontIcon FontSize="15" Glyph="&#xE714;" />
+                                        </Button>
+
+                                        <Button
+                                            AutomationProperties.AutomationId="StartVoiceCallButton"
+                                            AutomationProperties.Name="Llamada de voz"
+                                            Command="{x:Bind Vm.StartVoiceCallCommand}"
+                                            IsEnabled="{x:Bind Vm.CanStartVoiceCall, Mode=OneWay}"
+                                            Style="{StaticResource SubtleButtonStyle}"
+                                            ToolTipService.ToolTip="Llamada de voz">
+                                            <FontIcon FontSize="15" Glyph="&#xE717;" />
+                                        </Button>
+
+                                        <Button
+                                            AutomationProperties.AutomationId="ChatHeaderMoreButton"
+                                            AutomationProperties.Name="Más opciones del chat"
+                                            Style="{StaticResource SubtleButtonStyle}"
+                                            ToolTipService.ToolTip="Más opciones">
+                                            <FontIcon FontSize="15" Glyph="&#xE712;" />
+                                            <Button.Flyout>
+                                                <MenuFlyout Placement="BottomEdgeAlignedRight">
+                                                    <MenuFlyoutItem
+                                                        AutomationProperties.AutomationId="ToggleInfoPaneButton"
+                                                        Command="{x:Bind Vm.ToggleInfoPaneCommand}"
+                                                        Text="Info">
+                                                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE946;" /></MenuFlyoutItem.Icon>
+                                                    </MenuFlyoutItem>
+                                                    <MenuFlyoutItem
+                                                        Command="{x:Bind Vm.TogglePinSelectedChatCommand}"
+                                                        Text="{x:Bind Vm.SelectedChatPinButtonText, Mode=OneWay}">
+                                                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE718;" /></MenuFlyoutItem.Icon>
+                                                    </MenuFlyoutItem>
+                                                    <MenuFlyoutItem
+                                                        Command="{x:Bind Vm.ToggleArchiveSelectedChatCommand}"
+                                                        Text="{x:Bind Vm.SelectedChatArchiveButtonText, Mode=OneWay}">
+                                                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE7B8;" /></MenuFlyoutItem.Icon>
+                                                    </MenuFlyoutItem>
+                                                    <MenuFlyoutItem
+                                                        Command="{x:Bind Vm.ToggleMuteSelectedChatCommand}"
+                                                        Text="{x:Bind Vm.SelectedChatMuteButtonText, Mode=OneWay}">
+                                                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE74F;" /></MenuFlyoutItem.Icon>
+                                                    </MenuFlyoutItem>
+                                                    <MenuFlyoutItem
+                                                        AutomationProperties.AutomationId="ExportChatButton"
+                                                        Click="OnExportChatClick"
+                                                        Text="Exportar chat…">
+                                                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE896;" /></MenuFlyoutItem.Icon>
+                                                    </MenuFlyoutItem>
+                                                    <MenuFlyoutItem
+                                                        Command="{x:Bind Vm.ToggleBlockSelectedChatCommand}"
+                                                        Text="{x:Bind Vm.SelectedChatBlockButtonText, Mode=OneWay}"
+                                                        Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.ShowSelectedChatBlockButton), Mode=OneWay}">
+                                                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xF140;" /></MenuFlyoutItem.Icon>
+                                                    </MenuFlyoutItem>
+                                                    <MenuFlyoutItem
+                                                        Click="OnClearChatClick"
+                                                        Text="Vaciar chat">
+                                                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE75C;" /></MenuFlyoutItem.Icon>
+                                                    </MenuFlyoutItem>
+                                                    <MenuFlyoutSeparator />
+                                                    <MenuFlyoutItem
+                                                        Click="OnCopySelectedChatPhoneClick"
+                                                        Text="Copiar número"
+                                                        Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.HasSelectedChatPhone), Mode=OneWay}">
+                                                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8C8;" /></MenuFlyoutItem.Icon>
+                                                    </MenuFlyoutItem>
+                                                    <MenuFlyoutItem
+                                                        Command="{x:Bind Vm.CloseSelectedChatCommand}"
+                                                        Text="Cerrar chat">
+                                                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE711;" /></MenuFlyoutItem.Icon>
+                                                    </MenuFlyoutItem>
+                                                </MenuFlyout>
+                                            </Button.Flyout>
+                                        </Button>
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
+
+                            <!-- Floating In-Chat Search Drawer -->
+                            <Border
+                                Padding="14,10"
+                                Background="{ThemeResource FloatingBarAcrylicBrush}"
+                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                BorderThickness="1"
+                                CornerRadius="12"
+                                Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.IsChatSearchOpen), Mode=OneWay}">
+                                <StackPanel Spacing="8">
+                                    <Grid ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBox
+                                            x:Name="InChatSearchBox"
+                                            Grid.Column="0"
+                                            AutomationProperties.AutomationId="InChatSearchTextBox"
+                                            AutomationProperties.Name="Buscar mensajes en este chat"
+                                            PlaceholderText="Buscar mensajes en esta conversación…"
+                                            Text="{x:Bind Vm.ChatSearchQuery, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                        <Button
+                                            Grid.Column="1"
+                                            AutomationProperties.AutomationId="CloseInChatSearchButton"
+                                            AutomationProperties.Name="Cerrar búsqueda"
+                                            Command="{x:Bind Vm.ToggleChatSearchCommand}"
+                                            Style="{StaticResource SubtleButtonStyle}">
+                                            <FontIcon FontSize="12" Glyph="&#xE711;" />
+                                        </Button>
+                                    </Grid>
+
+                                    <ListView
+                                        MaxHeight="150"
+                                        AutomationProperties.AutomationId="SearchResultsListView"
+                                        IsItemClickEnabled="True"
+                                        ItemClick="OnSearchResultItemClick"
+                                        ItemsSource="{x:Bind Vm.MessageSearchResults, Mode=OneWay}"
+                                        SelectionMode="None"
+                                        Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.HasSearchResults), Mode=OneWay}">
+                                        <ListView.ItemTemplate>
+                                            <DataTemplate x:DataType="models:SearchResultItem">
+                                                <Grid Padding="4,6" ColumnSpacing="8">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <StackPanel Spacing="1">
+                                                        <TextBlock FontSize="12" FontWeight="SemiBold" Text="{x:Bind SenderName, Mode=OneWay}" />
+                                                        <TextBlock
+                                                            FontSize="12"
+                                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                            MaxLines="1"
+                                                            Text="{x:Bind Text, Mode=OneWay}"
+                                                            TextTrimming="CharacterEllipsis" />
+                                                    </StackPanel>
+                                                    <TextBlock
+                                                        Grid.Column="1"
+                                                        VerticalAlignment="Center"
+                                                        FontSize="11"
+                                                        Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                                        Text="{x:Bind FormattedTime, Mode=OneWay}" />
+                                                </Grid>
+                                            </DataTemplate>
+                                        </ListView.ItemTemplate>
+                                    </ListView>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+
+                        <!-- FLOATING BLURRED BOTTOM COMPOSER STACK (SCROLL BTN + MENTIONS + BANNERS + COMPOSER/VOICE) -->
+                        <StackPanel
+                            x:Name="FloatingComposerHost"
+                            Margin="14,0,14,12"
                             VerticalAlignment="Bottom"
-                            Background="{ThemeResource SolidBackgroundFillColorSecondaryBrush}"
-                            BorderBrush="{ThemeResource SurfaceStrokeColorFlyoutBrush}"
-                            BorderThickness="1"
-                            CornerRadius="10"
-                            Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.IsMentionPopupOpen), Mode=OneWay}">
-                            <ListView
-                                x:Name="MentionSuggestionsList"
-                                AutomationProperties.AutomationId="MentionSuggestionsList"
-                                IsItemClickEnabled="True"
-                                ItemClick="OnMentionSuggestionClick"
-                                ItemsSource="{x:Bind Vm.MentionSuggestions, Mode=OneWay}"
-                                SelectedIndex="{x:Bind Vm.SelectedMentionIndex, Mode=TwoWay}"
-                                SelectionMode="Single">
-                                <ListView.ItemContainerStyle>
-                                    <Style TargetType="ListViewItem">
-                                        <Setter Property="Padding" Value="8,5" />
-                                        <Setter Property="MinHeight" Value="38" />
-                                        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-                                    </Style>
-                                </ListView.ItemContainerStyle>
-                                <ListView.ItemTemplate>
-                                    <DataTemplate x:DataType="models:GroupMemberItem">
+                            Canvas.ZIndex="10"
+                            SizeChanged="OnFloatingComposerSizeChanged"
+                            Spacing="8">
+                            <Grid>
+                                <!-- Floating @Mention Autocomplete Popup (Group Chats) -->
+                                <Border
+                                    Width="320"
+                                    MaxHeight="250"
+                                    Padding="4"
+                                    HorizontalAlignment="Left"
+                                    VerticalAlignment="Bottom"
+                                    Background="{ThemeResource FloatingBarAcrylicBrush}"
+                                    BorderBrush="{ThemeResource SurfaceStrokeColorFlyoutBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="12"
+                                    Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.IsMentionPopupOpen), Mode=OneWay}">
+                                    <ListView
+                                        x:Name="MentionSuggestionsList"
+                                        AutomationProperties.AutomationId="MentionSuggestionsList"
+                                        IsItemClickEnabled="True"
+                                        ItemClick="OnMentionSuggestionClick"
+                                        ItemsSource="{x:Bind Vm.MentionSuggestions, Mode=OneWay}"
+                                        SelectedIndex="{x:Bind Vm.SelectedMentionIndex, Mode=TwoWay}"
+                                        SelectionMode="Single">
+                                        <ListView.ItemContainerStyle>
+                                            <Style TargetType="ListViewItem">
+                                                <Setter Property="Padding" Value="8,5" />
+                                                <Setter Property="MinHeight" Value="38" />
+                                                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                            </Style>
+                                        </ListView.ItemContainerStyle>
+                                        <ListView.ItemTemplate>
+                                            <DataTemplate x:DataType="models:GroupMemberItem">
+                                                <Grid ColumnSpacing="10">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="*" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <Border
+                                                        Width="28"
+                                                        Height="28"
+                                                        Background="{x:Bind AvatarBrush, Mode=OneWay}"
+                                                        CornerRadius="14">
+                                                        <TextBlock
+                                                            HorizontalAlignment="Center"
+                                                            VerticalAlignment="Center"
+                                                            FontSize="11"
+                                                            FontWeight="SemiBold"
+                                                            Foreground="White"
+                                                            Text="{x:Bind Initials, Mode=OneWay}" />
+                                                    </Border>
+                                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="0">
+                                                        <TextBlock
+                                                            FontSize="13"
+                                                            FontWeight="SemiBold"
+                                                            Text="{x:Bind Name, Mode=OneWay}"
+                                                            TextTrimming="CharacterEllipsis" />
+                                                        <TextBlock
+                                                            FontSize="11"
+                                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                            Text="{x:Bind MentionSubtitle, Mode=OneWay}"
+                                                            TextTrimming="CharacterEllipsis"
+                                                            Visibility="{x:Bind local:MainPage.BoolToVisibility(HasMentionSubtitle), Mode=OneWay}" />
+                                                    </StackPanel>
+                                                </Grid>
+                                            </DataTemplate>
+                                        </ListView.ItemTemplate>
+                                    </ListView>
+                                </Border>
+
+                                <!-- Floating Scroll-to-Bottom Button -->
+                                <Button
+                                    Width="40"
+                                    Height="40"
+                                    Margin="0,0,6,0"
+                                    Padding="0"
+                                    HorizontalAlignment="Right"
+                                    VerticalAlignment="Bottom"
+                                    AutomationProperties.AutomationId="ScrollToBottomButton"
+                                    AutomationProperties.Name="Ir al último mensaje"
+                                    Background="{ThemeResource FloatingBarAcrylicBrush}"
+                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                    BorderThickness="1"
+                                    Click="OnScrollToBottomButtonClick"
+                                    CornerRadius="20"
+                                    ToolTipService.ToolTip="Ir al último mensaje"
+                                    Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.ShowScrollToBottomButton), Mode=OneWay}">
+                                    <FontIcon FontSize="14" Glyph="&#xE74B;" />
+                                </Button>
+                            </Grid>
+
+                            <!-- Floating Unified Blurred Composer Bar -->
+                            <Border
+                                Padding="10,8"
+                                Background="{ThemeResource FloatingBarAcrylicBrush}"
+                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                BorderThickness="1"
+                                CornerRadius="16">
+                                <StackPanel Spacing="8">
+                                    <!-- Reply / Edit Context Banner -->
+                                    <Border
+                                        Padding="10,7"
+                                        Background="{ThemeResource QuotedSurfaceBrush}"
+                                        BorderBrush="{ThemeResource QuotedBarAccentBrush}"
+                                        BorderThickness="3,0,0,0"
+                                        CornerRadius="8"
+                                        Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.ShowComposerContextBanner), Mode=OneWay}">
+                                        <Grid ColumnSpacing="8">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+
+                                            <StackPanel Spacing="1">
+                                                <TextBlock
+                                                    FontSize="12"
+                                                    FontWeight="SemiBold"
+                                                    Foreground="{ThemeResource QuotedBarAccentBrush}"
+                                                    Text="{x:Bind Vm.ReplyBannerTitle, Mode=OneWay}" />
+                                                <TextBlock
+                                                    FontSize="12"
+                                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                    MaxLines="1"
+                                                    Text="{x:Bind Vm.ReplyBannerText, Mode=OneWay}"
+                                                    TextTrimming="CharacterEllipsis" />
+                                            </StackPanel>
+
+                                            <Button
+                                                Grid.Column="1"
+                                                AutomationProperties.AutomationId="CancelReplyButton"
+                                                AutomationProperties.Name="Cancelar respuesta o edición"
+                                                Command="{x:Bind Vm.CancelComposerContextCommand}"
+                                                Style="{StaticResource SubtleButtonStyle}">
+                                                <FontIcon FontSize="12" Glyph="&#xE711;" />
+                                            </Button>
+                                        </Grid>
+                                    </Border>
+
+                                    <!-- Pending Attachment Preview Bar -->
+                                    <Border
+                                        Padding="8,7"
+                                        Background="{ThemeResource QuotedSurfaceBrush}"
+                                        CornerRadius="10"
+                                        Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.HasPendingAttachment), Mode=OneWay}">
                                         <Grid ColumnSpacing="10">
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="Auto" />
                                                 <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="Auto" />
                                             </Grid.ColumnDefinitions>
+
                                             <Border
-                                                Width="28"
-                                                Height="28"
-                                                Background="{x:Bind AvatarBrush, Mode=OneWay}"
-                                                CornerRadius="14">
-                                                <TextBlock
-                                                    HorizontalAlignment="Center"
-                                                    VerticalAlignment="Center"
-                                                    FontSize="11"
-                                                    FontWeight="SemiBold"
-                                                    Foreground="White"
-                                                    Text="{x:Bind Initials, Mode=OneWay}" />
+                                                Width="44"
+                                                Height="44"
+                                                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                                CornerRadius="6">
+                                                <Grid>
+                                                    <FontIcon
+                                                        HorizontalAlignment="Center"
+                                                        VerticalAlignment="Center"
+                                                        FontSize="20"
+                                                        Foreground="{ThemeResource BrandAccentBrush}"
+                                                        Glyph="&#xE8A5;" />
+                                                    <Image
+                                                        Source="{x:Bind Vm.PendingAttachmentThumbnail, Mode=OneWay}"
+                                                        Stretch="UniformToFill" />
+                                                </Grid>
                                             </Border>
-                                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="0">
+
+                                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
                                                 <TextBlock
                                                     FontSize="13"
                                                     FontWeight="SemiBold"
-                                                    Text="{x:Bind Name, Mode=OneWay}"
+                                                    Text="{x:Bind Vm.PendingAttachment.FileName, Mode=OneWay, FallbackValue=''}"
                                                     TextTrimming="CharacterEllipsis" />
                                                 <TextBlock
                                                     FontSize="11"
                                                     Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                                    Text="{x:Bind MentionSubtitle, Mode=OneWay}"
-                                                    TextTrimming="CharacterEllipsis"
-                                                    Visibility="{x:Bind local:MainPage.BoolToVisibility(HasMentionSubtitle), Mode=OneWay}" />
+                                                    Text="{x:Bind Vm.PendingAttachment.FormattedSize, Mode=OneWay, FallbackValue=''}" />
                                             </StackPanel>
-                                        </Grid>
-                                    </DataTemplate>
-                                </ListView.ItemTemplate>
-                            </ListView>
-                        </Border>
 
-                        <!-- Reply / Edit Context Banner -->
-                        <Border
-                            Grid.Row="3"
-                            Margin="16,0,16,6"
-                            Padding="12,8"
-                            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                            BorderBrush="{ThemeResource QuotedBarAccentBrush}"
-                            BorderThickness="3,1,1,1"
-                            CornerRadius="8"
-                            Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.ShowComposerContextBanner), Mode=OneWay}">
-                            <Grid ColumnSpacing="8">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
-
-                                <StackPanel Spacing="1">
-                                    <TextBlock
-                                        FontSize="12"
-                                        FontWeight="SemiBold"
-                                        Foreground="{ThemeResource QuotedBarAccentBrush}"
-                                        Text="{x:Bind Vm.ReplyBannerTitle, Mode=OneWay}" />
-                                    <TextBlock
-                                        FontSize="12"
-                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                        MaxLines="1"
-                                        Text="{x:Bind Vm.ReplyBannerText, Mode=OneWay}"
-                                        TextTrimming="CharacterEllipsis" />
-                                </StackPanel>
-
-                                <Button
-                                    Grid.Column="1"
-                                    AutomationProperties.AutomationId="CancelReplyButton"
-                                    AutomationProperties.Name="Cancelar respuesta o edición"
-                                    Command="{x:Bind Vm.CancelComposerContextCommand}"
-                                    Style="{StaticResource SubtleButtonStyle}">
-                                    <FontIcon FontSize="12" Glyph="&#xE711;" />
-                                </Button>
-                            </Grid>
-                        </Border>
-
-                        <!-- Pending Attachment Preview Bar -->
-                        <Border
-                            Grid.Row="4"
-                            Margin="16,0,16,6"
-                            Padding="10,8"
-                            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                            BorderThickness="1"
-                            CornerRadius="8"
-                            Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.HasPendingAttachment), Mode=OneWay}">
-                            <Grid ColumnSpacing="10">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto" />
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                    <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
-
-                                <Border
-                                    Width="44"
-                                    Height="44"
-                                    Background="{ThemeResource QuotedSurfaceBrush}"
-                                    CornerRadius="6">
-                                    <Grid>
-                                        <FontIcon
-                                            HorizontalAlignment="Center"
-                                            VerticalAlignment="Center"
-                                            FontSize="20"
-                                            Foreground="{ThemeResource BrandAccentBrush}"
-                                            Glyph="&#xE8A5;" />
-                                        <Image
-                                            Source="{x:Bind Vm.PendingAttachmentThumbnail, Mode=OneWay}"
-                                            Stretch="UniformToFill" />
-                                    </Grid>
-                                </Border>
-
-                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
-                                    <TextBlock
-                                        FontSize="13"
-                                        FontWeight="SemiBold"
-                                        Text="{x:Bind Vm.PendingAttachment.FileName, Mode=OneWay, FallbackValue=''}"
-                                        TextTrimming="CharacterEllipsis" />
-                                    <TextBlock
-                                        FontSize="11"
-                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                        Text="{x:Bind Vm.PendingAttachment.FormattedSize, Mode=OneWay, FallbackValue=''}" />
-                                </StackPanel>
-
-                                <ToggleButton
-                                    Grid.Column="2"
-                                    Padding="10,6"
-                                    VerticalAlignment="Center"
-                                    AutomationProperties.AutomationId="AttachmentViewOnceToggle"
-                                    AutomationProperties.Name="Enviar como visualización única"
-                                    CornerRadius="16"
-                                    IsChecked="{x:Bind Vm.IsSendViewOnceChecked, Mode=TwoWay}"
-                                    IsThreeState="False"
-                                    ToolTipService.ToolTip="Enviar como visualización única (solo se puede ver una vez en el dispositivo del destinatario)"
-                                    Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.ShowAttachmentViewOnceToggle), Mode=OneWay}">
-                                    <StackPanel Orientation="Horizontal" Spacing="6">
-                                        <Border
-                                            Width="16"
-                                            Height="16"
-                                            BorderBrush="{ThemeResource TextFillColorPrimaryBrush}"
-                                            BorderThickness="1.3"
-                                            CornerRadius="8">
-                                            <TextBlock
-                                                HorizontalAlignment="Center"
+                                            <ToggleButton
+                                                Grid.Column="2"
+                                                Padding="10,6"
                                                 VerticalAlignment="Center"
-                                                FontSize="10"
-                                                FontWeight="Bold"
-                                                Text="1" />
-                                        </Border>
-                                        <TextBlock FontSize="12" Text="Ver una vez" />
-                                    </StackPanel>
-                                </ToggleButton>
+                                                AutomationProperties.AutomationId="AttachmentViewOnceToggle"
+                                                AutomationProperties.Name="Enviar como visualización única"
+                                                CornerRadius="16"
+                                                IsChecked="{x:Bind Vm.IsSendViewOnceChecked, Mode=TwoWay}"
+                                                IsThreeState="False"
+                                                ToolTipService.ToolTip="Enviar como visualización única (solo se puede ver una vez en el dispositivo del destinatario)"
+                                                Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.ShowAttachmentViewOnceToggle), Mode=OneWay}">
+                                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                                    <Border
+                                                        Width="16"
+                                                        Height="16"
+                                                        BorderBrush="{ThemeResource TextFillColorPrimaryBrush}"
+                                                        BorderThickness="1.3"
+                                                        CornerRadius="8">
+                                                        <TextBlock
+                                                            HorizontalAlignment="Center"
+                                                            VerticalAlignment="Center"
+                                                            FontSize="10"
+                                                            FontWeight="Bold"
+                                                            Text="1" />
+                                                    </Border>
+                                                    <TextBlock FontSize="12" Text="Ver una vez" />
+                                                </StackPanel>
+                                            </ToggleButton>
 
-                                <Button
-                                    Grid.Column="3"
-                                    AutomationProperties.AutomationId="ClearAttachmentButton"
-                                    AutomationProperties.Name="Quitar adjunto"
-                                    Command="{x:Bind Vm.ClearPendingAttachmentCommand}"
-                                    Style="{StaticResource SubtleButtonStyle}">
-                                    <FontIcon FontSize="12" Glyph="&#xE711;" />
-                                </Button>
-                            </Grid>
-                        </Border>
+                                            <Button
+                                                Grid.Column="3"
+                                                AutomationProperties.AutomationId="ClearAttachmentButton"
+                                                AutomationProperties.Name="Quitar adjunto"
+                                                Command="{x:Bind Vm.ClearPendingAttachmentCommand}"
+                                                Style="{StaticResource SubtleButtonStyle}">
+                                                <FontIcon FontSize="12" Glyph="&#xE711;" />
+                                            </Button>
+                                        </Grid>
+                                    </Border>
 
-                        <!-- Message Composer -->
-                        <Border
-                            Grid.Row="5"
-                            Padding="16,10,16,14"
-                            Background="{ThemeResource LayerFillColorDefaultBrush}"
-                            BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
-                            BorderThickness="0,1,0,0">
-                            <Grid>
+                                    <Grid>
                                 <!-- Normal Text & Media Composer -->
                                 <Grid
                                     ColumnSpacing="6"
@@ -2973,9 +3045,12 @@
                                         AcceptsReturn="True"
                                         AutomationProperties.AutomationId="MessageComposerTextBox"
                                         AutomationProperties.Name="Escribir un mensaje"
+                                        Background="Transparent"
+                                        BorderThickness="0"
                                         FontFamily="Segoe UI, Segoe UI Emoji"
+                                        Loaded="OnComposerTextBoxLoaded"
                                         Paste="OnComposerPaste"
-                                        PlaceholderText="Escribe un mensaje o @ para mencionar (Enter para enviar)…"
+                                        PlaceholderText="Escribe un mensaje o @ para mencionar…"
                                         PreviewKeyDown="OnComposerPreviewKeyDown"
                                         ScrollViewer.VerticalScrollBarVisibility="Auto"
                                         SelectionChanged="OnComposerSelectionChanged"
@@ -3009,76 +3084,171 @@
                                     </Button>
                                 </Grid>
 
-                                <!-- Active Voice Recording Bar -->
+                                <!-- Active Voice Recording & Waveform Preview Bar -->
                                 <Grid
-                                    ColumnSpacing="10"
+                                    ColumnSpacing="8"
                                     Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.IsRecordingVoice), Mode=OneWay}">
                                     <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
                                         <ColumnDefinition Width="Auto" />
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" />
                                         <ColumnDefinition Width="Auto" />
                                         <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
 
-                                    <Ellipse
+                                    <!-- Discard / Delete Recording -->
+                                    <Button
                                         Grid.Column="0"
-                                        Width="10"
-                                        Height="10"
                                         VerticalAlignment="Center"
-                                        Fill="#E81123" />
+                                        AutomationProperties.AutomationId="CancelVoiceRecordButton"
+                                        AutomationProperties.Name="Descartar grabación"
+                                        Command="{x:Bind Vm.CancelVoiceRecordingCommand}"
+                                        Style="{StaticResource SubtleButtonStyle}"
+                                        ToolTipService.ToolTip="Descartar grabación">
+                                        <FontIcon FontSize="16" Foreground="{ThemeResource CallDangerBrush}" Glyph="&#xE74D;" />
+                                    </Button>
 
-                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Orientation="Horizontal" Spacing="10">
-                                        <TextBlock FontWeight="SemiBold" Text="Grabando nota de voz…" />
-                                        <TextBlock
-                                            FontFamily="Cascadia Mono, Consolas"
-                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                            Text="{x:Bind Vm.RecordingDurationText, Mode=OneWay}" />
-                                    </StackPanel>
+                                    <!-- Live Red Indicator OR Preview Play/Pause Button -->
+                                    <Grid Grid.Column="1" VerticalAlignment="Center">
+                                        <Ellipse
+                                            Width="10"
+                                            Height="10"
+                                            Margin="4,0"
+                                            VerticalAlignment="Center"
+                                            Fill="#E81123"
+                                            Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.IsVoiceRecorderLive), Mode=OneWay}" />
+                                        <Button
+                                            Width="34"
+                                            Height="34"
+                                            Padding="0"
+                                            AutomationProperties.AutomationId="PlayPauseVoicePreviewButton"
+                                            AutomationProperties.Name="Reproducir o pausar vista previa"
+                                            Command="{x:Bind Vm.ToggleVoicePreviewCommand}"
+                                            CornerRadius="17"
+                                            Style="{StaticResource SubtleButtonStyle}"
+                                            ToolTipService.ToolTip="Escuchar antes de enviar"
+                                            Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.IsVoiceRecorderReview), Mode=OneWay}">
+                                            <FontIcon FontSize="15" Foreground="{ThemeResource BrandAccentBrush}" Glyph="{x:Bind Vm.VoicePreviewPlayGlyph, Mode=OneWay}" />
+                                        </Button>
+                                    </Grid>
 
-                                    <ToggleButton
+                                    <!-- Interactive Live / Playback Waveform -->
+                                    <controls:VoiceWaveformView
+                                        x:Name="VoiceRecorderWaveform"
                                         Grid.Column="2"
-                                        Padding="10,6"
+                                        Height="34"
+                                        VerticalAlignment="Center"
+                                        IsLiveRecording="{x:Bind Vm.IsVoiceRecorderLive, Mode=OneWay}"
+                                        Peaks="{x:Bind Vm.VoiceWaveformPeaks, Mode=OneWay}"
+                                        Progress="{x:Bind Vm.VoicePreviewProgress, Mode=OneWay}"
+                                        Revision="{x:Bind Vm.VoiceWaveformRevision, Mode=OneWay}"
+                                        SeekRequested="OnVoiceWaveformSeekRequested" />
+
+                                    <!-- Elapsed / Playback Time -->
+                                    <TextBlock
+                                        Grid.Column="3"
+                                        MinWidth="38"
+                                        VerticalAlignment="Center"
+                                        FontFamily="Cascadia Mono, Consolas"
+                                        FontSize="12"
+                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                        Text="{x:Bind Vm.RecordingDurationText, Mode=OneWay}"
+                                        TextAlignment="Right" />
+
+                                    <!-- View Once Toggle -->
+                                    <ToggleButton
+                                        Grid.Column="4"
+                                        Width="34"
+                                        Height="34"
+                                        Padding="0"
                                         VerticalAlignment="Center"
                                         AutomationProperties.AutomationId="VoiceViewOnceToggle"
                                         AutomationProperties.Name="Enviar nota de voz como visualización única"
-                                        CornerRadius="16"
+                                        CornerRadius="17"
                                         IsChecked="{x:Bind Vm.IsSendViewOnceChecked, Mode=TwoWay}"
                                         IsThreeState="False"
-                                        ToolTipService.ToolTip="Enviar nota de voz como visualización única">
-                                        <StackPanel Orientation="Horizontal" Spacing="5">
-                                            <Border
-                                                Width="16"
-                                                Height="16"
-                                                BorderBrush="{ThemeResource TextFillColorPrimaryBrush}"
-                                                BorderThickness="1.3"
-                                                CornerRadius="8">
-                                                <TextBlock
-                                                    HorizontalAlignment="Center"
-                                                    VerticalAlignment="Center"
-                                                    FontSize="10"
-                                                    FontWeight="Bold"
-                                                    Text="1" />
-                                            </Border>
-                                            <TextBlock FontSize="12" Text="Ver una vez" />
-                                        </StackPanel>
+                                        ToolTipService.ToolTip="Ver una vez">
+                                        <Border
+                                            Width="18"
+                                            Height="18"
+                                            BorderBrush="{ThemeResource TextFillColorPrimaryBrush}"
+                                            BorderThickness="1.4"
+                                            CornerRadius="9">
+                                            <TextBlock
+                                                HorizontalAlignment="Center"
+                                                VerticalAlignment="Center"
+                                                FontSize="10"
+                                                FontWeight="Bold"
+                                                Text="1" />
+                                        </Border>
                                     </ToggleButton>
 
-                                    <Button
-                                        Grid.Column="3"
-                                        AutomationProperties.AutomationId="CancelVoiceRecordButton"
-                                        Command="{x:Bind Vm.CancelVoiceRecordingCommand}"
-                                        Content="Cancelar" />
+                                    <!-- Pause (while live) / Resume Mic (while paused) -->
+                                    <Grid Grid.Column="5" VerticalAlignment="Center">
+                                        <Button
+                                            Width="34"
+                                            Height="34"
+                                            Padding="0"
+                                            AutomationProperties.AutomationId="PauseVoiceRecordButton"
+                                            AutomationProperties.Name="Pausar grabación"
+                                            Command="{x:Bind Vm.PauseVoiceRecordingCommand}"
+                                            CornerRadius="17"
+                                            Style="{StaticResource SubtleButtonStyle}"
+                                            ToolTipService.ToolTip="Pausar grabación (escucha antes de enviar)"
+                                            Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.IsVoiceRecorderLive), Mode=OneWay}">
+                                            <FontIcon FontSize="15" Foreground="#E81123" Glyph="&#xE769;" />
+                                        </Button>
+                                        <Button
+                                            Width="34"
+                                            Height="34"
+                                            Padding="0"
+                                            AutomationProperties.AutomationId="ResumeVoiceRecordButton"
+                                            AutomationProperties.Name="Continuar grabando"
+                                            Command="{x:Bind Vm.ResumeVoiceRecordingCommand}"
+                                            CornerRadius="17"
+                                            Style="{StaticResource SubtleButtonStyle}"
+                                            ToolTipService.ToolTip="Continuar grabando"
+                                            Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.CanResumeVoiceRecording), Mode=OneWay}">
+                                            <FontIcon FontSize="15" Foreground="#E81123" Glyph="&#xE720;" />
+                                        </Button>
+                                    </Grid>
 
+                                    <!-- Stop Recording (keeps preview open) -->
                                     <Button
-                                        Grid.Column="4"
+                                        Grid.Column="6"
+                                        Width="34"
+                                        Height="34"
+                                        Padding="0"
+                                        VerticalAlignment="Center"
+                                        AutomationProperties.AutomationId="StopVoiceRecordButton"
+                                        AutomationProperties.Name="Detener grabación"
+                                        Command="{x:Bind Vm.StopVoiceRecordingCommand}"
+                                        CornerRadius="17"
+                                        Style="{StaticResource SubtleButtonStyle}"
+                                        ToolTipService.ToolTip="Detener grabación"
+                                        Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.CanStopVoiceRecording), Mode=OneWay}">
+                                        <FontIcon FontSize="14" Glyph="&#xE71A;" />
+                                    </Button>
+
+                                    <!-- Send Voice Note -->
+                                    <Button
+                                        Grid.Column="7"
+                                        VerticalAlignment="Center"
                                         AutomationProperties.AutomationId="SendVoiceRecordButton"
+                                        AutomationProperties.Name="Enviar nota de voz"
                                         Command="{x:Bind Vm.StopAndSendVoiceCommand}"
-                                        Content="Enviar nota"
-                                        Style="{StaticResource AccentButtonStyle}" />
+                                        Style="{StaticResource AccentButtonStyle}"
+                                        ToolTipService.ToolTip="Enviar nota de voz">
+                                        <FontIcon FontSize="16" Glyph="&#xE724;" />
+                                    </Button>
                                 </Grid>
-                            </Grid>
-                        </Border>
+                                </Grid>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
                         </Grid>
 
                         <!-- RIGHT-HAND CHAT INFO DRAWER -->
@@ -3292,16 +3462,16 @@
                                                                     Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
                                                                     CornerRadius="6">
                                                                     <Image
-                                                                        Source="{x:Bind MediaImage, Mode=OneWay}"
+                                                                        Source="{x:Bind SharedMediaThumbImage, Mode=OneWay}"
                                                                         Stretch="UniformToFill"
-                                                                        Visibility="{x:Bind local:MainPage.BoolToVisibility(IsPhotoWithFile), Mode=OneWay}" />
+                                                                        Visibility="{x:Bind local:MainPage.BoolToVisibility(HasSharedMediaThumb), Mode=OneWay}" />
                                                                     <FontIcon
                                                                         HorizontalAlignment="Center"
                                                                         VerticalAlignment="Center"
                                                                         FontSize="20"
                                                                         Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                                                         Glyph="{x:Bind DocumentIconGlyph, Mode=OneWay}"
-                                                                        Visibility="{x:Bind local:MainPage.InvertBoolToVisibility(IsPhotoWithFile), Mode=OneWay}" />
+                                                                        Visibility="{x:Bind local:MainPage.InvertBoolToVisibility(HasSharedMediaThumb), Mode=OneWay}" />
                                                                     <Border
                                                                         Padding="4,2"
                                                                         HorizontalAlignment="Right"
@@ -3344,24 +3514,52 @@
                                                                 Click="OnMediaCardClick"
                                                                 CornerRadius="6"
                                                                 Style="{StaticResource SubtleButtonStyle}">
-                                                                <Grid ColumnSpacing="8">
+                                                                <Grid ColumnSpacing="10">
                                                                     <Grid.ColumnDefinitions>
                                                                         <ColumnDefinition Width="Auto" />
                                                                         <ColumnDefinition Width="*" />
                                                                     </Grid.ColumnDefinitions>
-                                                                    <FontIcon
-                                                                        FontSize="15"
-                                                                        Foreground="{ThemeResource BrandAccentBrush}"
-                                                                        Glyph="{x:Bind DocumentIconGlyph, Mode=OneWay}" />
-                                                                    <StackPanel Grid.Column="1" Spacing="1">
+                                                                    <Grid Width="44" Height="52">
+                                                                        <Border
+                                                                            Background="{x:Bind FileBadgeBrush, Mode=OneWay}"
+                                                                            CornerRadius="6"
+                                                                            Visibility="{x:Bind local:MainPage.InvertBoolToVisibility(HasDocumentPreview), Mode=OneWay}">
+                                                                            <TextBlock
+                                                                                HorizontalAlignment="Center"
+                                                                                VerticalAlignment="Center"
+                                                                                FontSize="10"
+                                                                                FontWeight="Bold"
+                                                                                Foreground="White"
+                                                                                Text="{x:Bind FileExtensionBadge, Mode=OneWay}" />
+                                                                        </Border>
+                                                                        <Border
+                                                                            Background="White"
+                                                                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                                                            BorderThickness="1"
+                                                                            CornerRadius="6"
+                                                                            Visibility="{x:Bind local:MainPage.BoolToVisibility(HasDocumentPreview), Mode=OneWay}">
+                                                                            <Image
+                                                                                VerticalAlignment="Top"
+                                                                                Source="{x:Bind DocumentPreviewImage, Mode=OneWay}"
+                                                                                Stretch="UniformToFill" />
+                                                                        </Border>
+                                                                    </Grid>
+                                                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
                                                                         <TextBlock
                                                                             FontSize="12"
                                                                             FontWeight="SemiBold"
+                                                                            MaxLines="1"
                                                                             Text="{x:Bind DocumentTitle, Mode=OneWay}"
                                                                             TextTrimming="CharacterEllipsis" />
                                                                         <TextBlock
                                                                             FontSize="11"
                                                                             Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                                            MaxLines="1"
+                                                                            Text="{x:Bind DocumentSubtitle, Mode=OneWay}"
+                                                                            TextTrimming="CharacterEllipsis" />
+                                                                        <TextBlock
+                                                                            FontSize="10"
+                                                                            Foreground="{ThemeResource TextFillColorTertiaryBrush}"
                                                                             Text="{x:Bind FormattedTime, Mode=OneWay}" />
                                                                     </StackPanel>
                                                                 </Grid>
@@ -4687,6 +4885,44 @@
                                             <ComboBoxItem Content="Acrylic (translúcido)" />
                                         </ComboBox>
                                     </Grid>
+
+                                    <!-- Acrylic Opacity Slider (only visible in Acrylic mode) -->
+                                    <StackPanel
+                                        Spacing="8"
+                                        Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.IsAcrylicMaterialSelected), Mode=OneWay}">
+                                        <MenuFlyoutSeparator />
+                                        <Grid ColumnSpacing="16">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Spacing="2">
+                                                <TextBlock FontWeight="SemiBold" Text="Opacidad de Acrylic" />
+                                                <TextBlock
+                                                    FontSize="12"
+                                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                    Text="Controla la densidad del efecto cristal translúcido (valores bajos dejan ver más el fondo)."
+                                                    TextWrapping="Wrap" />
+                                            </StackPanel>
+                                            <TextBlock
+                                                Grid.Column="1"
+                                                VerticalAlignment="Center"
+                                                FontFamily="Cascadia Mono, Consolas"
+                                                FontSize="13"
+                                                FontWeight="SemiBold"
+                                                Foreground="{ThemeResource BrandAccentBrush}"
+                                                Text="{x:Bind Vm.AcrylicOpacityPercentText, Mode=OneWay}" />
+                                        </Grid>
+                                        <Slider
+                                            AutomationProperties.AutomationId="AcrylicOpacitySlider"
+                                            AutomationProperties.Name="Opacidad del material Acrylic"
+                                            Maximum="95"
+                                            Minimum="15"
+                                            StepFrequency="1"
+                                            TickFrequency="10"
+                                            TickPlacement="None"
+                                            Value="{x:Bind Vm.AcrylicOpacityPercent, Mode=TwoWay}" />
+                                    </StackPanel>
                                 </StackPanel>
                             </Border>
 

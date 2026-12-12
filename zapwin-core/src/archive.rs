@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use anyhow::{Context, Result};
@@ -203,6 +203,10 @@ impl Archive {
                 PRIMARY KEY (chat_id, member_jid)
             );
             CREATE INDEX IF NOT EXISTS idx_group_members_member ON group_members(member_jid);
+            CREATE TABLE IF NOT EXISTS group_meta (
+                chat_id TEXT PRIMARY KEY,
+                member_count INTEGER NOT NULL DEFAULT 0
+            );
             ",
         )?;
 
@@ -370,6 +374,7 @@ impl Archive {
             DELETE FROM jid_aliases;
             DELETE FROM stickers;
             DELETE FROM group_members;
+            DELETE FROM group_meta;
             DELETE FROM meta WHERE key != 'schema_ver';
             COMMIT;
             ",
@@ -1902,6 +1907,153 @@ impl Archive {
             params![chat_id, avatar_path],
         )?;
         self.get_chat(chat_id)
+    }
+
+    pub fn upsert_group_member_count(&self, chat_id: &str, member_count: u32) -> Result<()> {
+        if chat_id.is_empty() || member_count == 0 {
+            return Ok(());
+        }
+        let cid = self.canonical_chat_id(chat_id);
+        self.conn.execute(
+            "INSERT INTO group_meta (chat_id, member_count) VALUES (?1, ?2)
+             ON CONFLICT(chat_id) DO UPDATE SET member_count = excluded.member_count",
+            params![cid, member_count as i64],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_group_member_count(&self, chat_id: &str) -> Option<u32> {
+        let cid = self.canonical_chat_id(chat_id);
+        if let Ok(cnt) = self.conn.query_row(
+            "SELECT member_count FROM group_meta WHERE chat_id = ?1",
+            params![cid],
+            |r| r.get::<_, i64>(0),
+        ) {
+            if cnt > 0 {
+                return Some(cnt as u32);
+            }
+        }
+        if let Ok(cnt) = self.conn.query_row(
+            "SELECT COUNT(*) FROM group_members WHERE chat_id = ?1",
+            params![cid],
+            |r| r.get::<_, i64>(0),
+        ) {
+            if cnt >= 2 {
+                return Some(cnt as u32);
+            }
+        }
+        None
+    }
+
+    pub fn count_message_read_receipts(&self, chat_id: &str, message_id: &str, me_jids: &[String]) -> usize {
+        let ids = self.related_chat_ids(chat_id);
+        let mut unique_readers: HashSet<String> = HashSet::new();
+        for cid in ids {
+            let Ok(mut stmt) = self.conn.prepare(
+                "SELECT user_jid FROM message_receipts
+                 WHERE chat_id = ?1 AND message_id = ?2
+                   AND (read_ts IS NOT NULL OR played_ts IS NOT NULL)",
+            ) else {
+                continue;
+            };
+            let Ok(rows) = stmt.query_map(params![cid, message_id], |r| r.get::<_, String>(0)) else {
+                continue;
+            };
+            for uid in rows.flatten() {
+                if me_jids.iter().any(|m| m == &uid) {
+                    continue;
+                }
+                let canonical = if uid.ends_with("@lid") {
+                    self.related_jids(&uid)
+                        .into_iter()
+                        .find(|a| a.ends_with("@s.whatsapp.net"))
+                        .unwrap_or(uid)
+                } else {
+                    uid
+                };
+                if !me_jids.iter().any(|m| m == &canonical) {
+                    unique_readers.insert(canonical);
+                }
+            }
+        }
+        unique_readers.len()
+    }
+
+    pub fn promote_message_status(&self, chat_id: &str, id: &str, status: &str) -> Result<Option<MessageDto>> {
+        fn rank(s: &str) -> i32 {
+            match s {
+                "read" => 3,
+                "delivered" => 2,
+                "sent" => 1,
+                _ => 0,
+            }
+        }
+        let target_rank = rank(status);
+        let existing = self.get_message(chat_id, id)?;
+        if let Some(ref msg) = existing {
+            if rank(&msg.status) >= target_rank {
+                return Ok(None);
+            }
+        }
+        self.update_message_status(chat_id, id, status)
+    }
+
+    pub fn repair_group_read_statuses(&self, me_jids: &[String]) -> Result<usize> {
+        let candidates: Vec<(String, String)> = {
+            let mut stmt = self.conn.prepare(
+                "SELECT m.chat_id, m.id
+                 FROM messages m
+                 WHERE m.from_me = 1
+                   AND m.status = 'read'
+                   AND m.chat_id LIKE '%@g.us'
+                   AND EXISTS (
+                       SELECT 1 FROM message_receipts r
+                       WHERE r.chat_id = m.chat_id AND r.message_id = m.id
+                   )",
+            )?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            rows.flatten().collect()
+        };
+
+        let mut fixed = 0usize;
+        let mut touched_chats: HashSet<String> = HashSet::new();
+        for (chat_id, msg_id) in candidates {
+            let Some(member_count) = self.get_group_member_count(&chat_id) else {
+                continue;
+            };
+            if member_count < 2 {
+                continue;
+            }
+            let expected_others = (member_count - 1) as usize;
+            let read_count = self.count_message_read_receipts(&chat_id, &msg_id, me_jids);
+            if read_count < expected_others {
+                let _ = self.conn.execute(
+                    "UPDATE messages SET status = 'delivered' WHERE chat_id = ?1 AND id = ?2",
+                    params![chat_id, msg_id],
+                );
+                touched_chats.insert(chat_id);
+                fixed += 1;
+            }
+        }
+
+        for cid in touched_chats {
+            let latest_status: Option<String> = self
+                .conn
+                .query_row(
+                    "SELECT status FROM messages WHERE chat_id = ?1 ORDER BY timestamp DESC, rowid DESC LIMIT 1",
+                    params![cid],
+                    |r| r.get(0),
+                )
+                .ok();
+            if let Some(st) = latest_status {
+                let _ = self.conn.execute(
+                    "UPDATE chats SET last_status = ?2 WHERE id = ?1 AND last_from_me = 1",
+                    params![cid, st],
+                );
+            }
+        }
+
+        Ok(fixed)
     }
 
     pub fn update_message_status(&self, chat_id: &str, id: &str, status: &str) -> Result<Option<MessageDto>> {
