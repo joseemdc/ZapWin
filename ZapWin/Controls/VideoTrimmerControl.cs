@@ -53,6 +53,7 @@ public sealed class VideoTrimmerControl : StackPanel, IDisposable
     private readonly Border _rightHandle;
     private readonly Border _playheadNeedle;
 
+    private readonly DispatcherQueue _dispatcher = DispatcherQueue.GetForCurrentThread();
     private MediaPlayer? _player;
     private OpenedMediaSource? _openedSource;
     private DispatcherQueueTimer? _playheadTimer;
@@ -504,10 +505,13 @@ public sealed class VideoTrimmerControl : StackPanel, IDisposable
             player.MediaFailed += OnMediaFailed;
             player.Source = opened.Source;
 
-            _playheadTimer = DispatcherQueue.CreateTimer();
+            _playheadTimer = _dispatcher.CreateTimer();
             _playheadTimer.Interval = TimeSpan.FromMilliseconds(50);
             _playheadTimer.Tick += OnPlayheadTick;
             _playheadTimer.Start();
+
+            // Safety watchdog: if a broken container/codec neither opens nor fails within 8s, trigger FFmpeg fallback
+            _ = WatchdogOpenAsync(player, ct);
         }
         catch (OperationCanceledException)
         {
@@ -519,9 +523,24 @@ public sealed class VideoTrimmerControl : StackPanel, IDisposable
         }
     }
 
+    private async Task WatchdogOpenAsync(MediaPlayer expectedPlayer, CancellationToken ct)
+    {
+        try
+        {
+            await Task.Delay(8000, ct);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        if (_disposed || _hasVideoFrames || !ReferenceEquals(_player, expectedPlayer)) return;
+        App.LogCrash("VideoTrimmer.OpenTimeout", null, $"MediaOpened no disparó en 8s: {_sourceFilePath}");
+        await TriggerFfmpegPreviewFallbackAsync("Tiempo de espera agotado al abrir el vídeo", ct);
+    }
+
     private void OnMediaOpened(MediaPlayer sender, object args)
     {
-        DispatcherQueue?.TryEnqueue(async () =>
+        _dispatcher.TryEnqueue(async () =>
         {
             if (_disposed || !ReferenceEquals(_player, sender)) return;
             var ct = _loadCts?.Token ?? CancellationToken.None;
@@ -572,7 +591,7 @@ public sealed class VideoTrimmerControl : StackPanel, IDisposable
 
     private void OnMediaFailed(MediaPlayer sender, MediaPlayerFailedEventArgs args)
     {
-        DispatcherQueue?.TryEnqueue(async () =>
+        _dispatcher.TryEnqueue(async () =>
         {
             if (_disposed || !ReferenceEquals(_player, sender)) return;
             var ct = _loadCts?.Token ?? CancellationToken.None;

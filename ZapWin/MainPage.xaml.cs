@@ -42,6 +42,7 @@ public sealed class MessageBubbleTemplateSelector : DataTemplateSelector
 
 public sealed partial class MainPage : Page
 {
+    private readonly Microsoft.UI.Dispatching.DispatcherQueue _dispatcher = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
     private MainWindow? _hostWindow;
     private WriteableBitmap? _remoteVideoBitmap;
     private WriteableBitmap? _localVideoBitmap;
@@ -196,7 +197,7 @@ public sealed partial class MainPage : Page
         SetLightboxVideoStatus("Cargando vídeo…", showSpinner: true);
 
         // Defer one UI frame so LightboxVideoPlayer becomes Visible and creates its MediaPlayerPresenter
-        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Normal, () =>
+        _dispatcher.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Normal, () =>
         {
             if (ct.IsCancellationRequested || !Vm.IsLightboxOpen || !Vm.IsLightboxVideo) return;
             _ = OpenLightboxVideoAsync(filePath, ct);
@@ -241,7 +242,7 @@ public sealed partial class MainPage : Page
 
     private void OnLightboxMediaOpened(MediaPlayer sender, object args)
     {
-        DispatcherQueue.TryEnqueue(async () =>
+        _dispatcher.TryEnqueue(async () =>
         {
             if (!ReferenceEquals(_lightboxPlayer, sender)) return;
             var ct = _lightboxCts?.Token ?? CancellationToken.None;
@@ -273,7 +274,7 @@ public sealed partial class MainPage : Page
 
     private void OnLightboxMediaFailed(MediaPlayer sender, MediaPlayerFailedEventArgs args)
     {
-        DispatcherQueue.TryEnqueue(async () =>
+        _dispatcher.TryEnqueue(async () =>
         {
             if (!ReferenceEquals(_lightboxPlayer, sender)) return;
             var ct = _lightboxCts?.Token ?? CancellationToken.None;
@@ -902,7 +903,7 @@ public sealed partial class MainPage : Page
 
                 var progress = new Progress<double>(pct =>
                 {
-                    DispatcherQueue.TryEnqueue(() =>
+                    _dispatcher.TryEnqueue(() =>
                     {
                         progressBar.Value = Math.Clamp(pct, 0, 100);
                         statusLabel.Text = $"Recortando vídeo… {pct:0}%";

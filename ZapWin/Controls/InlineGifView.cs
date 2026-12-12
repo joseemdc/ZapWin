@@ -1,3 +1,4 @@
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
@@ -29,6 +30,7 @@ public sealed class InlineGifView : Grid
     private const int MaxActivePlayers = 6;
     private static int _activePlayers;
 
+    private readonly DispatcherQueue _dispatcher = DispatcherQueue.GetForCurrentThread();
     private MediaPlayerElement? _playerElement;
     private MediaPlayer? _player;
     private OpenedMediaSource? _openedSource;
@@ -169,7 +171,7 @@ public sealed class InlineGifView : Grid
 
     private void OnMediaOpened(MediaPlayer sender, object args)
     {
-        DispatcherQueue?.TryEnqueue(() =>
+        _dispatcher.TryEnqueue(() =>
         {
             if (!_isLoaded || !ReferenceEquals(_player, sender)) return;
             try { sender.Play(); } catch { }
