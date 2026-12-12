@@ -80,8 +80,12 @@ public sealed class StickerPackItem : ObservableObject
     public string? SendPath { get; init; }
     public string? AudioPath { get; init; }
     public bool IsFavorite { get; init; }
+    public bool IsRecent { get; init; }
+    public bool IsReceived { get; init; }
     public ImageSource? Preview { get; init; }
     public bool HasAudio => !string.IsNullOrWhiteSpace(AudioPath) && File.Exists(AudioPath);
+    public string FavoriteMenuText => IsFavorite ? "Quitar de favoritos" : "Añadir a favoritos";
+    public string FavoriteMenuGlyph => IsFavorite ? "\uE735" : "\uE734";
 }
 
 public sealed class EmojiEntry : ObservableObject
@@ -1535,6 +1539,8 @@ public sealed class StickerDto
     [JsonPropertyName("send_path")] public string? SendPath { get; set; }
     [JsonPropertyName("audio_path")] public string? AudioPath { get; set; }
     [JsonPropertyName("is_favorite")] public bool IsFavorite { get; set; }
+    [JsonPropertyName("is_recent")] public bool IsRecent { get; set; }
+    [JsonPropertyName("is_received")] public bool IsReceived { get; set; }
     [JsonPropertyName("timestamp")] public long Timestamp { get; set; }
 }
 

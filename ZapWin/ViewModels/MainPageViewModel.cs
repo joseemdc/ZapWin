@@ -110,7 +110,10 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     public ObservableCollection<StorageCategoryItem> StorageCategories { get; } = [];
     public ObservableCollection<StickerPackItem> StickerPack { get; } = [];
     public ObservableCollection<StickerPackItem> SyncedStickers { get; } = [];
+    public ObservableCollection<StickerPackItem> ActiveCategoryStickers { get; } = [];
+    public ObservableCollection<EmojiEntry> RecentEmojis { get; } = [];
     public ObservableCollection<EmojiEntry> EmojiEntries { get; } = [];
+    public ObservableCollection<EmojiEntry> ReactionPickerEmojis { get; } = [];
     public ObservableCollection<GifPickerItem> GifResults { get; } = [];
     public ObservableCollection<StatusStoryItem> StatusStories { get; } = [];
     public ObservableCollection<ContactItem> Contacts { get; } = [];
@@ -346,6 +349,12 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
 
     [ObservableProperty]
     public partial string EmojiSearchQuery { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial string ReactionEmojiSearchQuery { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial int SelectedStickerSubTabIndex { get; set; } = 0;
 
     [ObservableProperty]
     public partial string GifSearchQuery { get; set; } = string.Empty;
@@ -652,6 +661,15 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     public bool ShowWallpaperView => ActiveSection == NavSection.Wallpaper;
     public bool HasCustomWallpaper => !string.IsNullOrWhiteSpace(CustomWallpaperPath) && File.Exists(CustomWallpaperPath);
     public bool HasSyncedStickers => SyncedStickers.Count > 0 || _rawSyncedStickers.Count > 0;
+    public bool HasActiveCategoryStickers => ActiveCategoryStickers.Count > 0;
+    public string ActiveStickerEmptyMessage => SelectedStickerSubTabIndex switch
+    {
+        1 => "Aún no tienes stickers favoritos. Haz clic derecho en cualquier sticker para añadirlo a favoritos o sincronízalos desde el móvil.",
+        2 => "Todavía no has recibido stickers en tus chats. Los que te envíen aparecerán aquí automáticamente.",
+        _ => "Aquí aparecerán tus stickers recientes (enviados y sincronizados desde tu móvil)."
+    };
+    public bool HasRecentEmojis => RecentEmojis.Count > 0;
+    public bool ShowRecentEmojisSection => RecentEmojis.Count > 0 && string.IsNullOrWhiteSpace(EmojiSearchQuery);
     public bool HasGifResults => GifResults.Count > 0;
     public bool HasStatuses => StatusStories.Count > 0;
     public bool IsStatusViewerOpen => ActiveStatusStory is not null;
@@ -757,7 +775,9 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         SelectedWindowMaterialIndex = WindowMaterialToIndex(_settings.Data.WindowMaterial);
         NotificationsEnabled = _settings.Data.NotificationsEnabled;
         DirectSoundIndex = SoundModeToIndex(_settings.Data.NotificationSound, fallbackIndex: 0);
-        GroupSoundIndex = SoundModeToIndex(_settings.Data.GroupNotificationSound, fallbackIndex: 1);
+        GroupSoundIndex = SoundModeToIndex(_settings.Data.GroupNotificationSound, fallbackIndex: 3);
+        LoadRecentEmojisFromSettings();
+        RefreshReactionEmojiCatalog();
         NotificationVolumePercent = Math.Clamp(_settings.Data.NotificationSoundVolume * 100.0, 0.0, 100.0);
         var customSound = _settings.Data.CustomNotificationSoundPath;
         if (!string.IsNullOrWhiteSpace(customSound) && File.Exists(customSound))
@@ -1391,9 +1411,99 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                 EmojiEntries.Add(new EmojiEntry { Glyph = glyph, Name = name, Category = cat });
             }
         }
+        OnPropertyChanged(nameof(ShowRecentEmojisSection));
+    }
+
+    public void RefreshReactionEmojiCatalog()
+    {
+        var q = ReactionEmojiSearchQuery.Trim();
+        ReactionPickerEmojis.Clear();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        if (string.IsNullOrEmpty(q))
+        {
+            foreach (var r in RecentEmojis)
+            {
+                if (seen.Add(r.Glyph))
+                {
+                    ReactionPickerEmojis.Add(r);
+                }
+            }
+        }
+
+        foreach (var (glyph, name, cat) in FullEmojiCatalog)
+        {
+            if (!seen.Contains(glyph) &&
+                (string.IsNullOrEmpty(q) ||
+                 name.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                 cat.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                 glyph == q))
+            {
+                seen.Add(glyph);
+                ReactionPickerEmojis.Add(new EmojiEntry { Glyph = glyph, Name = name, Category = cat });
+            }
+        }
+    }
+
+    private void LoadRecentEmojisFromSettings()
+    {
+        RecentEmojis.Clear();
+        var saved = _settings.Data.RecentEmojis;
+        if (saved is { Count: > 0 })
+        {
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var g in saved)
+            {
+                if (string.IsNullOrWhiteSpace(g) || !seen.Add(g)) continue;
+                var meta = FullEmojiCatalog.FirstOrDefault(e => e.Glyph == g);
+                RecentEmojis.Add(new EmojiEntry
+                {
+                    Glyph = g,
+                    Name = string.IsNullOrEmpty(meta.Name) ? "Reciente" : meta.Name,
+                    Category = "Recientes"
+                });
+                if (RecentEmojis.Count >= 24) break;
+            }
+        }
+        OnPropertyChanged(nameof(HasRecentEmojis));
+        OnPropertyChanged(nameof(ShowRecentEmojisSection));
+    }
+
+    public void RecordRecentEmoji(string? glyph)
+    {
+        if (string.IsNullOrWhiteSpace(glyph)) return;
+        var clean = glyph.Trim();
+        var existing = RecentEmojis.FirstOrDefault(e => e.Glyph == clean);
+        if (existing is not null)
+        {
+            int idx = RecentEmojis.IndexOf(existing);
+            if (idx > 0) RecentEmojis.Move(idx, 0);
+        }
+        else
+        {
+            var meta = FullEmojiCatalog.FirstOrDefault(e => e.Glyph == clean);
+            RecentEmojis.Insert(0, new EmojiEntry
+            {
+                Glyph = clean,
+                Name = string.IsNullOrEmpty(meta.Name) ? "Reciente" : meta.Name,
+                Category = "Recientes"
+            });
+            while (RecentEmojis.Count > 24)
+            {
+                RecentEmojis.RemoveAt(RecentEmojis.Count - 1);
+            }
+        }
+
+        _settings.Data.RecentEmojis = RecentEmojis.Select(e => e.Glyph).ToList();
+        _settings.Save();
+        OnPropertyChanged(nameof(HasRecentEmojis));
+        OnPropertyChanged(nameof(ShowRecentEmojisSection));
+        RefreshReactionEmojiCatalog();
     }
 
     partial void OnEmojiSearchQueryChanged(string value) => RefreshEmojiCatalog();
+    partial void OnReactionEmojiSearchQueryChanged(string value) => RefreshReactionEmojiCatalog();
+    partial void OnSelectedStickerSubTabIndexChanged(int value) => RebuildActiveStickerCategory();
 
     partial void OnActiveStatusStoryChanged(StatusStoryItem? value)
     {
@@ -1621,6 +1731,15 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     {
         if (IsDemoMode || string.IsNullOrWhiteSpace(stickerId)) return;
         await _core.RemoveStickerAsync(stickerId);
+    }
+
+    public async Task ToggleFavoriteStickerAsync(string stickerId)
+    {
+        if (IsDemoMode || string.IsNullOrWhiteSpace(stickerId)) return;
+        var item = SyncedStickers.FirstOrDefault(s => s.Id == stickerId);
+        var raw = _rawSyncedStickers.FirstOrDefault(s => s.Id == stickerId);
+        bool currentlyFav = item?.IsFavorite ?? raw?.IsFavorite ?? false;
+        await _core.ToggleFavoriteStickerAsync(stickerId, !currentlyFav);
     }
 
     public string LastStickerPackName
@@ -3261,6 +3380,10 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
 
     public async Task ReactInternalAsync(MessageItem msg, string emoji)
     {
+        if (!string.IsNullOrWhiteSpace(emoji))
+        {
+            RecordRecentEmoji(emoji);
+        }
         if (IsDemoMode)
         {
             if (_demoMessages.TryGetValue(msg.ChatId, out var list))
@@ -3788,9 +3911,9 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         CustomSoundFileName = Path.GetFileName(imported);
         HasCustomSoundFile = true;
 
-        if (DirectSoundIndex != 4 && GroupSoundIndex != 4)
+        if (DirectSoundIndex != 9 && GroupSoundIndex != 9)
         {
-            DirectSoundIndex = 4;
+            DirectSoundIndex = 9;
         }
         _notifications.PreviewSound("custom");
     }
@@ -3802,30 +3925,40 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         _notifications.CustomSoundPath = null;
         CustomSoundFileName = "Ningún archivo elegido";
         HasCustomSoundFile = false;
-        if (DirectSoundIndex == 4) DirectSoundIndex = 0;
-        if (GroupSoundIndex == 4) GroupSoundIndex = 1;
+        if (DirectSoundIndex == 9) DirectSoundIndex = 0;
+        if (GroupSoundIndex == 9) GroupSoundIndex = 3;
         _settings.Save();
     }
 
     private static int SoundModeToIndex(string? mode, int fallbackIndex) =>
         (mode ?? string.Empty).Trim().ToLowerInvariant() switch
         {
-            "receive" => 0,
-            "alert" => 1,
-            "system" => 2,
-            "none" => 3,
-            "custom" => 4,
+            "fluent_crystal" => 0,
+            "fluent_bloom" => 1,
+            "fluent_pulse" => 2,
+            "fluent_droplet" => 3,
+            "fluent_aurora" => 4,
+            "receive" => 5,
+            "alert" => 6,
+            "system" => 7,
+            "none" => 8,
+            "custom" => 9,
             _ => fallbackIndex
         };
 
     private static string SoundIndexToMode(int index) => index switch
     {
-        0 => "receive",
-        1 => "alert",
-        2 => "system",
-        3 => "none",
-        4 => "custom",
-        _ => "receive"
+        0 => "fluent_crystal",
+        1 => "fluent_bloom",
+        2 => "fluent_pulse",
+        3 => "fluent_droplet",
+        4 => "fluent_aurora",
+        5 => "receive",
+        6 => "alert",
+        7 => "system",
+        8 => "none",
+        9 => "custom",
+        _ => "fluent_crystal"
     };
 
     partial void OnMinimizeToTrayOnCloseChanged(bool value)
@@ -5603,9 +5736,10 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                 case "stickers":
                     _rawSyncedStickers = ev.Stickers?.ToList() ?? [];
                     // Keep SyncedStickers decoded only if already open; otherwise decode lazily when picker opens!
-                    if (SyncedStickers.Count > 0)
+                    if (SyncedStickers.Count > 0 || ActiveCategoryStickers.Count > 0)
                     {
                         SyncedStickers.Clear();
+                        ActiveCategoryStickers.Clear();
                         EnsureSyncedStickersLoaded();
                     }
                     else
@@ -5799,25 +5933,47 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
 
     public void EnsureSyncedStickersLoaded()
     {
-        if (SyncedStickers.Count > 0 || _rawSyncedStickers.Count == 0) return;
-        foreach (var s in _rawSyncedStickers)
+        if (SyncedStickers.Count == 0 && _rawSyncedStickers.Count > 0)
         {
-            if (!File.Exists(s.Path)) continue;
-            var bmp = Helpers.ImageCache.GetOrLoad(s.Path, decodePixelWidth: 96, autoPlay: true);
-            SyncedStickers.Add(new StickerPackItem
+            foreach (var s in _rawSyncedStickers)
             {
-                Id = s.Id,
-                Name = !string.IsNullOrWhiteSpace(s.AudioPath)
-                    ? "🔊 Sticker con audio"
-                    : (s.IsFavorite ? "Sticker favorito" : "Sticker reciente"),
-                FilePath = s.Path,
-                SendPath = s.SendPath ?? s.Path,
-                AudioPath = s.AudioPath,
-                IsFavorite = s.IsFavorite,
-                Preview = bmp
-            });
+                if (!File.Exists(s.Path)) continue;
+                var bmp = Helpers.ImageCache.GetOrLoad(s.Path, decodePixelWidth: 96, autoPlay: true);
+                SyncedStickers.Add(new StickerPackItem
+                {
+                    Id = s.Id,
+                    Name = !string.IsNullOrWhiteSpace(s.AudioPath)
+                        ? "🔊 Sticker con audio"
+                        : (s.IsFavorite ? "Sticker favorito" : (s.IsReceived && !s.IsRecent ? "Sticker recibido" : "Sticker reciente")),
+                    FilePath = s.Path,
+                    SendPath = s.SendPath ?? s.Path,
+                    AudioPath = s.AudioPath,
+                    IsFavorite = s.IsFavorite,
+                    IsRecent = s.IsRecent || (!s.IsFavorite && !s.IsReceived),
+                    IsReceived = s.IsReceived,
+                    Preview = bmp
+                });
+            }
         }
+        RebuildActiveStickerCategory();
         OnPropertyChanged(nameof(HasSyncedStickers));
+    }
+
+    public void RebuildActiveStickerCategory()
+    {
+        ActiveCategoryStickers.Clear();
+        IEnumerable<StickerPackItem> filtered = SelectedStickerSubTabIndex switch
+        {
+            1 => SyncedStickers.Where(s => s.IsFavorite),
+            2 => SyncedStickers.Where(s => s.IsReceived),
+            _ => SyncedStickers.Where(s => s.IsRecent || (!s.IsFavorite && !s.IsReceived))
+        };
+        foreach (var item in filtered)
+        {
+            ActiveCategoryStickers.Add(item);
+        }
+        OnPropertyChanged(nameof(HasActiveCategoryStickers));
+        OnPropertyChanged(nameof(ActiveStickerEmptyMessage));
     }
 
     public void ReleasePickerMedia()
@@ -5827,10 +5983,12 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
             GifResults.Clear();
             OnPropertyChanged(nameof(HasGifResults));
         }
-        if (SyncedStickers.Count > 0)
+        if (SyncedStickers.Count > 0 || ActiveCategoryStickers.Count > 0)
         {
             SyncedStickers.Clear();
+            ActiveCategoryStickers.Clear();
             OnPropertyChanged(nameof(HasSyncedStickers));
+            OnPropertyChanged(nameof(HasActiveCategoryStickers));
         }
         Helpers.ImageCache.PruneDeadEntries();
     }

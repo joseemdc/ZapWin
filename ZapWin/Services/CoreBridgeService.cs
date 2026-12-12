@@ -267,6 +267,9 @@ public sealed class CoreBridgeService : IDisposable
     public Task SaveStickerAsync(string path, string? audioPath = null) =>
         SendCommandAsync(new { type = "save_sticker", path, audio_path = audioPath });
 
+    public Task ToggleFavoriteStickerAsync(string id, bool isFavorite) =>
+        SendCommandAsync(new { type = "toggle_favorite_sticker", id, is_favorite = isFavorite });
+
     public Task RemoveStickerAsync(string id) =>
         SendCommandAsync(new { type = "remove_sticker", id });
 

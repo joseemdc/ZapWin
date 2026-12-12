@@ -467,9 +467,14 @@ public sealed class NotificationService
         {
             "receive" => Path.Combine(soundsDir, "receive.wav"),
             "alert" => Path.Combine(soundsDir, "alert.wav"),
+            "fluent_crystal" => Path.Combine(soundsDir, "fluent_crystal.wav"),
+            "fluent_bloom" => Path.Combine(soundsDir, "fluent_bloom.wav"),
+            "fluent_pulse" => Path.Combine(soundsDir, "fluent_pulse.wav"),
+            "fluent_droplet" => Path.Combine(soundsDir, "fluent_droplet.wav"),
+            "fluent_aurora" => Path.Combine(soundsDir, "fluent_aurora.wav"),
             "custom" => !string.IsNullOrWhiteSpace(CustomSoundPath) && File.Exists(CustomSoundPath)
                 ? CustomSoundPath
-                : Path.Combine(soundsDir, "receive.wav"),
+                : Path.Combine(soundsDir, "fluent_crystal.wav"),
             _ => null
         };
     }

@@ -35,6 +35,7 @@ public sealed class VoiceRecorderService : IDisposable
     private readonly object _sync = new();
     private readonly MemoryStream _pcmStream = new();
     private readonly List<float> _peaks = [];
+    private double _rollingPeak = 0.04;
 
     private DispatcherQueue? _dispatcher;
     private DispatcherQueueTimer? _uiTimer;
@@ -138,6 +139,7 @@ public sealed class VoiceRecorderService : IDisposable
         {
             _pcmStream.SetLength(0);
             _peaks.Clear();
+            _rollingPeak = 0.04;
         }
 
         var (ok, err) = BeginWaveCapture();
@@ -435,6 +437,7 @@ public sealed class VoiceRecorderService : IDisposable
         {
             _pcmStream.SetLength(0);
             _peaks.Clear();
+            _rollingPeak = 0.04;
         }
 
         DeleteTempFile(ref _previewWavPath);
@@ -648,21 +651,46 @@ public sealed class VoiceRecorderService : IDisposable
         _waveEvent = null;
     }
 
-    private static float ComputeNormalizedLevel(byte[] pcm, int length)
+    private float ComputeNormalizedLevel(byte[] pcm, int length)
     {
         int sampleCount = length / 2;
         if (sampleCount <= 0) return 0.08f;
 
         double sumSq = 0;
+        double maxAbs = 0;
         for (int i = 0; i + 1 < length; i += 2)
         {
             short sample = (short)(pcm[i] | (pcm[i + 1] << 8));
             double norm = sample / 32768.0;
             sumSq += norm * norm;
+            double abs = Math.Abs(norm);
+            if (abs > maxAbs) maxAbs = abs;
         }
 
         double rms = Math.Sqrt(sumSq / sampleCount);
-        double visual = Math.Pow(Math.Min(1.0, rms * 5.2), 0.72);
+        double energy = rms * 0.62 + maxAbs * 0.38;
+
+        // Clean room-noise floor gate so silence stays crisp while quiet speech pops immediately
+        if (energy < 0.0022)
+        {
+            _rollingPeak = Math.Max(0.035, _rollingPeak * 0.992);
+            return 0.08f;
+        }
+
+        if (energy > _rollingPeak)
+        {
+            _rollingPeak = _rollingPeak * 0.45 + energy * 0.55;
+        }
+        else
+        {
+            _rollingPeak = Math.Max(0.035, _rollingPeak * 0.992);
+        }
+
+        // Perceptual dB scale (-46 dB .. -8 dB) blended with adaptive soft auto-gain
+        double db = 20.0 * Math.Log10(Math.Max(energy, 1e-5));
+        double dbNorm = Math.Clamp((db + 46.0) / 38.0, 0.0, 1.0);
+        double agcNorm = Math.Clamp(energy / Math.Max(0.045, _rollingPeak * 1.12), 0.0, 1.0);
+        double visual = 0.08 + 0.92 * Math.Pow(Math.Clamp(dbNorm * 0.62 + agcNorm * 0.52, 0.0, 1.0), 0.78);
         return (float)Math.Clamp(visual, 0.08, 1.0);
     }
 

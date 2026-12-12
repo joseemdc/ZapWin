@@ -78,6 +78,7 @@ public sealed class AppSettingsData
     [JsonPropertyName("send_read_receipts")] public bool SendReadReceipts { get; set; } = true;
     [JsonPropertyName("send_typing_indicator")] public bool SendTypingIndicator { get; set; } = true;
     [JsonPropertyName("show_notification_preview")] public bool ShowNotificationPreview { get; set; } = true;
+    [JsonPropertyName("recent_emojis")] public List<string> RecentEmojis { get; set; } = [];
 }
 
 public sealed class AccountAndSettingsService

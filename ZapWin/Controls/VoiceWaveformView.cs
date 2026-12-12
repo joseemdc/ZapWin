@@ -155,8 +155,8 @@ public sealed class VoiceWaveformView : Grid
 
         var peaks = Peaks;
         int count = peaks?.Count ?? 0;
-        double maxBarH = Math.Max(6.0, h - 6.0);
-        double minBarH = 4.0;
+        double maxBarH = Math.Max(8.0, h - 4.0);
+        double minBarH = 3.5;
         double startX = (w - (barCount * step - barGap)) / 2.0;
 
         if (IsLiveRecording)

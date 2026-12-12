@@ -18,6 +18,7 @@ using Windows.UI;
 using Windows.UI.Core;
 using WinRT.Interop;
 using ZapWin.Controls;
+using ZapWin.Helpers;
 using ZapWin.Models;
 using ZapWin.Services;
 using ZapWin.ViewModels;
@@ -50,6 +51,9 @@ public sealed partial class MainPage : Page
     private WriteableBitmap? _localVideoBitmap;
     private bool _railIndicatorInitialized;
     private float _railIndicatorY;
+    private MessageItem? _contextMenuMessage;
+    private string? _contextSelectedText;
+    private bool _reactionPickerExpanded;
 
     public MainPageViewModel Vm { get; } = new();
 
@@ -243,11 +247,33 @@ public sealed partial class MainPage : Page
         {
             EmojiStickerFlyout.Hide();
             UpdateRailSelectionIndicator(animate: true);
+            if (MainWorkspaceContentGrid is not null)
+            {
+                FluentMotion.AnimateTabCrossFade(MainWorkspaceContentGrid, slideY: 10f, durationMs: 190);
+            }
         }
         else if (e.PropertyName is nameof(MainPageViewModel.IsInfoPaneOpen) or nameof(MainPageViewModel.ShowConversationView))
         {
             UpdateInfoPaneCompactLayout();
             ApplySurfaceMaterialOpacity();
+            if (e.PropertyName == nameof(MainPageViewModel.IsInfoPaneOpen) && Vm.IsInfoPaneOpen && ChatInfoDrawer is not null)
+            {
+                FluentMotion.AnimateSlideInFromRight(ChatInfoDrawer, distance: 34f, durationMs: 240);
+            }
+        }
+        else if (e.PropertyName == nameof(MainPageViewModel.IsChatSearchOpen))
+        {
+            if (Vm.IsChatSearchOpen && InChatSearchBorder is not null)
+            {
+                FluentMotion.AnimateSlideInFromTop(InChatSearchBorder, distance: 14f, durationMs: 200);
+            }
+        }
+        else if (e.PropertyName == nameof(MainPageViewModel.ShowScrollToBottomButton))
+        {
+            if (Vm.ShowScrollToBottomButton && ScrollToBottomButton is not null)
+            {
+                FluentMotion.AnimatePopIn(ScrollToBottomButton, startScale: 0.72f, durationMs: 210, offsetY: 10f);
+            }
         }
     }
 
@@ -1641,6 +1667,10 @@ public sealed partial class MainPage : Page
         }
         Vm.EnsureQuickStickersLoaded();
         Vm.EnsureSyncedStickersLoaded();
+        if (EmojiStickerFlyoutRoot is not null)
+        {
+            FluentMotion.AnimateTabCrossFade(EmojiStickerFlyoutRoot, slideY: 10f, durationMs: 190);
+        }
     }
 
     private void OnEmojiStickerFlyoutClosed(object sender, object e)
@@ -1654,6 +1684,7 @@ public sealed partial class MainPage : Page
             ?? (sender as Button)?.Content as string;
         if (!string.IsNullOrEmpty(emoji))
         {
+            Vm.RecordRecentEmoji(emoji);
             int pos = ComposerTextBox.SelectionStart;
             var current = Vm.ComposerText ?? string.Empty;
             if (pos >= 0 && pos <= current.Length)
@@ -1675,9 +1706,44 @@ public sealed partial class MainPage : Page
         GifTabPanel.Visibility = tag == "gifs" ? Visibility.Visible : Visibility.Collapsed;
         StickerTabPanel.Visibility = tag == "stickers" ? Visibility.Visible : Visibility.Collapsed;
 
-        if (tag == "gifs" && Vm.HasKlipyApiKey && Vm.GifResults.Count == 0 && !Vm.IsSearchingGifs)
+        UIElement activePanel = tag switch
+        {
+            "gifs" => GifTabPanel,
+            "stickers" => StickerTabPanel,
+            _ => EmojiTabPanel
+        };
+        FluentMotion.AnimateTabCrossFade(activePanel, slideY: 8f, durationMs: 175);
+
+        if (tag == "stickers")
+        {
+            Vm.EnsureSyncedStickersLoaded();
+        }
+        else if (tag == "gifs" && Vm.HasKlipyApiKey && Vm.GifResults.Count == 0 && !Vm.IsSearchingGifs)
         {
             await Vm.SearchGifsAsync();
+        }
+    }
+
+    private void OnStickerSubTabChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
+    {
+        var tag = sender.SelectedItem?.Tag as string ?? "recent";
+        Vm.SelectedStickerSubTabIndex = tag switch
+        {
+            "favorites" => 1,
+            "received" => 2,
+            _ => 0
+        };
+        if (StickerCategoryGridHost is not null)
+        {
+            FluentMotion.AnimateTabCrossFade(StickerCategoryGridHost, slideY: 8f, durationMs: 165);
+        }
+    }
+
+    private async void OnToggleFavoriteStickerClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.Tag is string stickerId && !string.IsNullOrWhiteSpace(stickerId))
+        {
+            await Vm.ToggleFavoriteStickerAsync(stickerId);
         }
     }
 
@@ -2338,6 +2404,11 @@ public sealed partial class MainPage : Page
     private async void OnForwardMenuClick(object sender, RoutedEventArgs e)
     {
         if (sender is not FrameworkElement fe || fe.DataContext is not MessageItem msg) return;
+        await ForwardMessageDialogAsync(msg);
+    }
+
+    private async Task ForwardMessageDialogAsync(MessageItem msg)
+    {
         var candidates = Vm.GetForwardCandidateChats();
         if (candidates.Count == 0) return;
 
@@ -2380,6 +2451,11 @@ public sealed partial class MainPage : Page
     private async void OnMessageInfoMenuClick(object sender, RoutedEventArgs e)
     {
         if (sender is not FrameworkElement fe || fe.DataContext is not MessageItem msg) return;
+        await ShowMessageInfoDialogAsync(msg);
+    }
+
+    private async Task ShowMessageInfoDialogAsync(MessageItem msg)
+    {
 
         var receipts = msg.FromMe
             ? await Vm.GetMessageReceiptsAsync(msg)
@@ -2628,6 +2704,173 @@ public sealed partial class MainPage : Page
         }
     }
 
+    private void OnMessageContextRequested(UIElement sender, ContextRequestedEventArgs args)
+    {
+        if (sender is not FrameworkElement fe || fe.DataContext is not MessageItem msg) return;
+
+        args.Handled = true;
+        _contextMenuMessage = msg;
+        _contextSelectedText = sender is RichTextBlock rtb && !string.IsNullOrWhiteSpace(rtb.SelectedText)
+            ? rtb.SelectedText
+            : null;
+
+        _reactionPickerExpanded = false;
+        Vm.ReactionEmojiSearchQuery = string.Empty;
+        Vm.RefreshReactionEmojiCatalog();
+
+        ExpandedReactionPanel.Visibility = Visibility.Collapsed;
+        ContextActionsBorder.Visibility = Visibility.Visible;
+        FluentMotion.AnimateChevronRotation(ReactionExpandChevron, expanded: false);
+
+        CtxStarText.Text = msg.StarMenuText;
+        CtxEditButton.Visibility = msg.CanEdit ? Visibility.Visible : Visibility.Collapsed;
+        CtxCopyButton.Visibility = (!string.IsNullOrWhiteSpace(_contextSelectedText) || !string.IsNullOrWhiteSpace(msg.Text))
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        CtxCopyText.Text = !string.IsNullOrWhiteSpace(_contextSelectedText) ? "Copiar selección" : "Copiar";
+        CtxSaveStickerButton.Visibility = msg.IsStickerMedia ? Visibility.Visible : Visibility.Collapsed;
+        CtxDeleteText.Text = msg.FromMe ? "Eliminar" : "Eliminar para mí";
+        CtxRemoveReactionButton.Visibility = msg.Reactions.Any(r => r.FromMe) ? Visibility.Visible : Visibility.Collapsed;
+
+        var showOptions = new Microsoft.UI.Xaml.Controls.Primitives.FlyoutShowOptions
+        {
+            Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedLeft
+        };
+        if (args.TryGetPosition(sender, out var pos))
+        {
+            showOptions.Position = pos;
+        }
+        MessageContextFlyout.ShowAt(fe, showOptions);
+    }
+
+    private void OnMessageContextFlyoutOpened(object sender, object e)
+    {
+        FluentMotion.AnimateContextMenuOpen(ReactionPillBorder, ContextActionsBorder);
+    }
+
+    private void OnMessageContextFlyoutClosed(object sender, object e)
+    {
+        _reactionPickerExpanded = false;
+        Vm.ReactionEmojiSearchQuery = string.Empty;
+    }
+
+    private async void OnReactionPillEmojiClick(object sender, RoutedEventArgs e)
+    {
+        if (_contextMenuMessage is not { } msg) return;
+        string? emoji = (sender as FrameworkElement)?.Tag as string;
+        if (string.IsNullOrEmpty(emoji)) return;
+        MessageContextFlyout.Hide();
+        await Vm.ReactInternalAsync(msg, emoji);
+    }
+
+    private void OnReactionExpandToggleClick(object sender, RoutedEventArgs e)
+    {
+        _reactionPickerExpanded = !_reactionPickerExpanded;
+        FluentMotion.AnimateChevronRotation(ReactionExpandChevron, _reactionPickerExpanded);
+
+        if (_reactionPickerExpanded)
+        {
+            Vm.ReactionEmojiSearchQuery = string.Empty;
+            Vm.RefreshReactionEmojiCatalog();
+            ContextActionsBorder.Visibility = Visibility.Collapsed;
+            ExpandedReactionPanel.Visibility = Visibility.Visible;
+            FluentMotion.AnimatePopIn(ExpandedReactionPanel, startScale: 0.90f, durationMs: 210, offsetY: -10f);
+            ReactionEmojiSearchBox.Focus(FocusState.Programmatic);
+        }
+        else
+        {
+            ExpandedReactionPanel.Visibility = Visibility.Collapsed;
+            ContextActionsBorder.Visibility = Visibility.Visible;
+            FluentMotion.AnimatePopIn(ContextActionsBorder, startScale: 0.93f, durationMs: 190, offsetY: -8f);
+        }
+    }
+
+    private async void OnExpandedReactionEmojiClick(object sender, RoutedEventArgs e)
+    {
+        if (_contextMenuMessage is not { } msg) return;
+        string? emoji = (sender as FrameworkElement)?.Tag as string
+            ?? (sender as Button)?.Content as string;
+        if (string.IsNullOrEmpty(emoji)) return;
+        MessageContextFlyout.Hide();
+        await Vm.ReactInternalAsync(msg, emoji);
+    }
+
+    private async void OnContextRemoveReactionClick(object sender, RoutedEventArgs e)
+    {
+        if (_contextMenuMessage is not { } msg) return;
+        MessageContextFlyout.Hide();
+        await Vm.ReactInternalAsync(msg, string.Empty);
+    }
+
+    private void OnContextReplyClick(object sender, RoutedEventArgs e)
+    {
+        if (_contextMenuMessage is not { } msg) return;
+        MessageContextFlyout.Hide();
+        Vm.StartReply(msg);
+        ComposerTextBox.Focus(FocusState.Programmatic);
+    }
+
+    private async void OnContextStarClick(object sender, RoutedEventArgs e)
+    {
+        if (_contextMenuMessage is not { } msg) return;
+        MessageContextFlyout.Hide();
+        await Vm.ToggleStarMessageAsync(msg);
+    }
+
+    private async void OnContextForwardClick(object sender, RoutedEventArgs e)
+    {
+        if (_contextMenuMessage is not { } msg) return;
+        MessageContextFlyout.Hide();
+        await ForwardMessageDialogAsync(msg);
+    }
+
+    private void OnContextEditClick(object sender, RoutedEventArgs e)
+    {
+        if (_contextMenuMessage is not { } msg) return;
+        MessageContextFlyout.Hide();
+        Vm.StartEdit(msg);
+        ComposerTextBox.Focus(FocusState.Programmatic);
+        ComposerTextBox.SelectionStart = ComposerTextBox.Text.Length;
+    }
+
+    private void OnContextCopyClick(object sender, RoutedEventArgs e)
+    {
+        if (_contextMenuMessage is not { } msg) return;
+        var selected = _contextSelectedText;
+        MessageContextFlyout.Hide();
+        if (!string.IsNullOrWhiteSpace(selected))
+        {
+            var dp = new DataPackage();
+            dp.SetText(selected);
+            Clipboard.SetContent(dp);
+        }
+        else
+        {
+            Vm.CopyMessageText(msg);
+        }
+    }
+
+    private async void OnContextSaveStickerClick(object sender, RoutedEventArgs e)
+    {
+        if (_contextMenuMessage is not { } msg) return;
+        MessageContextFlyout.Hide();
+        await Vm.SaveStickerFromMessageAsync(msg);
+    }
+
+    private async void OnContextInfoClick(object sender, RoutedEventArgs e)
+    {
+        if (_contextMenuMessage is not { } msg) return;
+        MessageContextFlyout.Hide();
+        await ShowMessageInfoDialogAsync(msg);
+    }
+
+    private async void OnContextDeleteClick(object sender, RoutedEventArgs e)
+    {
+        if (_contextMenuMessage is not { } msg) return;
+        MessageContextFlyout.Hide();
+        await ConfirmDeleteMessageAsync(msg);
+    }
+
     private void OnReplyMenuClick(object sender, RoutedEventArgs e)
     {
         if (sender is FrameworkElement fe && fe.DataContext is MessageItem msg)
@@ -2650,6 +2893,11 @@ public sealed partial class MainPage : Page
     private async void OnDeleteMenuClick(object sender, RoutedEventArgs e)
     {
         if (sender is not FrameworkElement fe || fe.DataContext is not MessageItem msg) return;
+        await ConfirmDeleteMessageAsync(msg);
+    }
+
+    private async Task ConfirmDeleteMessageAsync(MessageItem msg)
+    {
 
         var dialog = new ContentDialog
         {

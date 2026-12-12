@@ -134,6 +134,10 @@ pub enum IncomingCommand {
         #[serde(default)]
         audio_path: Option<String>,
     },
+    ToggleFavoriteSticker {
+        id: String,
+        is_favorite: bool,
+    },
     RemoveSticker {
         id: String,
     },
@@ -672,6 +676,10 @@ pub struct StickerDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub audio_path: Option<String>,
     pub is_favorite: bool,
+    #[serde(default)]
+    pub is_recent: bool,
+    #[serde(default)]
+    pub is_received: bool,
     pub timestamp: i64,
 }
 

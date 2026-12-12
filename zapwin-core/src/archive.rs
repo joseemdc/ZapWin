@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -213,7 +213,7 @@ impl Archive {
 
         let archive = Self { conn };
 
-        if archive.get_meta("schema_ver").as_deref() != Some("3") {
+        if archive.get_meta("schema_ver").as_deref() != Some("4") {
             let migrations = [
                 "ALTER TABLE contacts ADD COLUMN priority INTEGER NOT NULL DEFAULT 1",
                 "ALTER TABLE chats ADD COLUMN is_muted INTEGER NOT NULL DEFAULT 0",
@@ -247,6 +247,10 @@ impl Archive {
                 "ALTER TABLE messages ADD COLUMN is_view_once INTEGER NOT NULL DEFAULT 0",
                 "ALTER TABLE messages ADD COLUMN sticker_audio_path TEXT",
                 "ALTER TABLE stickers ADD COLUMN audio_path TEXT",
+                "ALTER TABLE stickers ADD COLUMN is_recent INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE stickers ADD COLUMN is_received INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE stickers ADD COLUMN wa_filehash TEXT",
+                "ALTER TABLE stickers ADD COLUMN wa_meta_json TEXT",
             ];
             for sql in migrations {
                 let _ = archive.conn.execute(sql, []);
@@ -254,7 +258,15 @@ impl Archive {
             let _ = archive.conn.execute_batch(
                 "DELETE FROM chats WHERE id LIKE '%@newsletter' OR id LIKE '%@broadcast';",
             );
-            let _ = archive.set_meta("schema_ver", "3");
+            let _ = archive.set_meta("schema_ver", "4");
+        }
+
+        if archive.get_meta("sticker_categories_v1").is_none() {
+            let _ = archive.conn.execute(
+                "UPDATE stickers SET is_recent = 1 WHERE is_favorite = 0 AND is_recent = 0 AND is_received = 0",
+                [],
+            );
+            let _ = archive.set_meta("sticker_categories_v1", "1");
         }
 
         // Run one-time legacy sticker cleanup & chat status backfill only once per archive
@@ -2980,6 +2992,7 @@ impl Archive {
         Ok(out)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn upsert_sticker(
         &self,
         id: &str,
@@ -2987,20 +3000,118 @@ impl Archive {
         send_path: Option<&str>,
         audio_path: Option<&str>,
         is_favorite: bool,
+        is_recent: bool,
+        is_received: bool,
         timestamp: i64,
     ) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO stickers (id, path, send_path, audio_path, is_favorite, timestamp)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            "INSERT INTO stickers (id, path, send_path, audio_path, is_favorite, is_recent, is_received, timestamp)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT(id) DO UPDATE SET
                 path = excluded.path,
                 send_path = COALESCE(excluded.send_path, stickers.send_path),
                 audio_path = COALESCE(excluded.audio_path, stickers.audio_path),
                 is_favorite = MAX(stickers.is_favorite, excluded.is_favorite),
+                is_recent = MAX(stickers.is_recent, excluded.is_recent),
+                is_received = MAX(stickers.is_received, excluded.is_received),
                 timestamp = MAX(stickers.timestamp, excluded.timestamp)",
-            params![id, path, send_path, audio_path, is_favorite as i32, timestamp],
+            params![
+                id,
+                path,
+                send_path,
+                audio_path,
+                is_favorite as i32,
+                is_recent as i32,
+                is_received as i32,
+                timestamp
+            ],
         )?;
         Ok(())
+    }
+
+    pub fn set_sticker_wa_meta(
+        &self,
+        id: &str,
+        wa_filehash: Option<&str>,
+        wa_meta_json: Option<&str>,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE stickers
+             SET wa_filehash = COALESCE(?2, wa_filehash),
+                 wa_meta_json = COALESCE(?3, wa_meta_json)
+             WHERE id = ?1",
+            params![id, wa_filehash, wa_meta_json],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_sticker_favorite(
+        &self,
+        id: &str,
+        is_favorite: bool,
+    ) -> Result<Option<(Option<String>, Option<String>)>> {
+        let meta: Option<(Option<String>, Option<String>)> = self
+            .conn
+            .query_row(
+                "SELECT wa_filehash, wa_meta_json FROM stickers WHERE id = ?1",
+                params![id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        if is_favorite {
+            self.conn.execute(
+                "UPDATE stickers SET is_favorite = 1 WHERE id = ?1",
+                params![id],
+            )?;
+        } else {
+            self.conn.execute(
+                "UPDATE stickers SET is_favorite = 0 WHERE id = ?1",
+                params![id],
+            )?;
+            self.conn.execute(
+                "DELETE FROM stickers WHERE id = ?1 AND is_favorite = 0 AND is_recent = 0 AND is_received = 0",
+                params![id],
+            )?;
+        }
+        Ok(meta)
+    }
+
+    pub fn unmark_recent_sticker(&self, id: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE stickers SET is_recent = 0 WHERE id = ?1",
+            params![id],
+        )?;
+        self.conn.execute(
+            "DELETE FROM stickers WHERE id = ?1 AND is_favorite = 0 AND is_recent = 0 AND is_received = 0",
+            params![id],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_downloaded_sticker_messages(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<(String, Option<String>, bool, i64)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT media_path, sticker_audio_path, from_me, timestamp
+             FROM messages
+             WHERE kind = 'sticker' AND media_path IS NOT NULL AND media_path != ''
+             ORDER BY timestamp DESC
+             LIMIT ?1",
+        )?;
+        let iter = stmt.query_map(params![limit as i64], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1).unwrap_or(None),
+                row.get::<_, i32>(2)? != 0,
+                row.get::<_, i64>(3)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for item in iter {
+            out.push(item?);
+        }
+        Ok(out)
     }
 
     pub fn remove_favorite_sticker(&self, id: &str) -> Result<()> {
@@ -3010,9 +3121,9 @@ impl Archive {
 
     pub fn list_stickers(&self, limit: usize) -> Result<Vec<StickerDto>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, path, send_path, audio_path, is_favorite, timestamp
+            "SELECT id, path, send_path, audio_path, is_favorite, is_recent, is_received, timestamp
              FROM stickers
-             ORDER BY is_favorite DESC, timestamp DESC
+             ORDER BY timestamp DESC, is_favorite DESC
              LIMIT ?1",
         )?;
         let iter = stmt.query_map(params![limit as i64], |row| {
@@ -3022,7 +3133,9 @@ impl Archive {
                 send_path: row.get(2)?,
                 audio_path: row.get(3).unwrap_or(None),
                 is_favorite: row.get::<_, i32>(4)? != 0,
-                timestamp: row.get(5)?,
+                is_recent: row.get::<_, i32>(5).unwrap_or(0) != 0,
+                is_received: row.get::<_, i32>(6).unwrap_or(0) != 0,
+                timestamp: row.get(7)?,
             })
         })?;
         let mut out = Vec::new();

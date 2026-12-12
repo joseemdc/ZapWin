@@ -149,7 +149,11 @@ enum InternalEvent {
         png_path: String,
         webp_path: String,
         is_favorite: bool,
+        is_recent: bool,
+        is_received: bool,
         timestamp: i64,
+        wa_filehash: Option<String>,
+        wa_meta_json: Option<String>,
     },
     AnimatedStickersUpgraded {
         stickers: Vec<(String, String)>,
@@ -1995,8 +1999,41 @@ impl Worker {
     }
 
     fn emit_stickers(&self) {
-        if let Ok(stickers) = self.archive.list_stickers(80) {
+        if let Ok(stickers) = self.archive.list_stickers(240) {
             emit(&OutgoingEvent::Stickers { stickers });
+        }
+    }
+
+    fn backfill_stickers_from_messages(&self) {
+        if let Ok(rows) = self.archive.list_downloaded_sticker_messages(180) {
+            for (media_path, audio_path, from_me, ts) in rows {
+                let p = Path::new(&media_path);
+                if !p.exists() {
+                    continue;
+                }
+                let webp_cand = p.with_extension("webp");
+                let send_path = if webp_cand.exists() {
+                    Some(webp_cand.to_string_lossy().into_owned())
+                } else {
+                    None
+                };
+                let sid = send_path
+                    .as_deref()
+                    .and_then(|wp| std::fs::read(wp).ok())
+                    .or_else(|| std::fs::read(p).ok())
+                    .map(|b| sticker_content_id(&b))
+                    .unwrap_or_else(|| short_hash(&media_path));
+                let _ = self.archive.upsert_sticker(
+                    &sid,
+                    &media_path,
+                    send_path.as_deref(),
+                    audio_path.as_deref(),
+                    false,
+                    from_me,
+                    !from_me,
+                    ts,
+                );
+            }
         }
     }
 
@@ -2479,6 +2516,8 @@ impl Worker {
             &preview_path,
             Some(&webp_str),
             saved_audio_str.as_deref(),
+            false,
+            true,
             false,
             now_unix(),
         );
@@ -3641,6 +3680,8 @@ impl Worker {
                             Some(&webp_str),
                             saved_audio.as_deref(),
                             true,
+                            false,
+                            false,
                             now_unix(),
                         );
                         self.emit_stickers();
@@ -3649,6 +3690,40 @@ impl Worker {
                         emit(&OutgoingEvent::Error {
                             message: format!("No se pudo guardar el sticker: {err}"),
                         });
+                    }
+                }
+            }
+            IncomingCommand::ToggleFavoriteSticker { id, is_favorite } => {
+                if let Ok(meta_opt) = self.archive.set_sticker_favorite(&id, is_favorite) {
+                    self.emit_stickers();
+                    // Two-way sync favorite/unfavorite sticker back to phone via AppState RegularLow when CDN metadata is known
+                    if let (Some(client), Some((Some(filehash), Some(meta_json)))) =
+                        (self.client.clone(), meta_opt)
+                    {
+                        if let Ok(meta) = serde_json::from_str::<StoredStickerWaMeta>(&meta_json) {
+                            tokio::spawn(async move {
+                                let mut act = wa::sync_action_value::StickerAction::default();
+                                act.url = meta.url;
+                                act.direct_path = meta.direct_path;
+                                act.media_key = meta.media_key.as_deref().and_then(decode_base64_std);
+                                act.file_enc_sha256 = meta.file_enc_sha256.as_deref().and_then(decode_base64_std);
+                                act.mimetype = meta.mimetype;
+                                act.width = meta.width;
+                                act.height = meta.height;
+                                act.file_length = meta.file_length;
+                                act.is_favorite = Some(is_favorite);
+                                let mut val = wa::SyncActionValue::default();
+                                val.timestamp = Some(now_unix().saturating_mul(1000));
+                                val.sticker_action = MessageField::some(act);
+                                let _ = client
+                                    .send_app_state_action(
+                                        &whatsapp_rust::schemas::FAVORITE_STICKER,
+                                        &[filehash.as_str()],
+                                        &val,
+                                    )
+                                    .await;
+                            });
+                        }
                     }
                 }
             }
@@ -5243,12 +5318,13 @@ impl Worker {
                             sticker_audio_path.as_deref(),
                         ) {
                             let is_from_me = updated.from_me;
+                            let msg_ts = updated.timestamp;
                             emit(&OutgoingEvent::MessageUpdated { message: updated });
-                            // Only add stickers that the user themselves sent (never incoming stickers from groups/chats)
-                            if is_sticker && is_from_me {
+                            if is_sticker {
                                 let sid = send_path
                                     .as_deref()
                                     .and_then(|p| std::fs::read(p).ok())
+                                    .or_else(|| std::fs::read(&path).ok())
                                     .map(|b| sticker_content_id(&b))
                                     .unwrap_or_else(|| short_hash(&format!("{chat_id}:{message_id}")));
                                 let _ = self.archive.upsert_sticker(
@@ -5257,7 +5333,9 @@ impl Worker {
                                     send_path.as_deref(),
                                     sticker_audio_path.as_deref(),
                                     false,
-                                    now_unix(),
+                                    is_from_me,
+                                    !is_from_me,
+                                    if msg_ts > 0 { msg_ts } else { now_unix() },
                                 );
                                 self.emit_stickers();
                             }
@@ -5306,9 +5384,29 @@ impl Worker {
                 png_path,
                 webp_path,
                 is_favorite,
+                is_recent,
+                is_received,
                 timestamp,
+                wa_filehash,
+                wa_meta_json,
             } => {
-                let _ = self.archive.upsert_sticker(&id, &png_path, Some(&webp_path), None, is_favorite, timestamp);
+                let _ = self.archive.upsert_sticker(
+                    &id,
+                    &png_path,
+                    Some(&webp_path),
+                    None,
+                    is_favorite,
+                    is_recent,
+                    is_received,
+                    timestamp,
+                );
+                if wa_filehash.is_some() || wa_meta_json.is_some() {
+                    let _ = self.archive.set_sticker_wa_meta(
+                        &id,
+                        wa_filehash.as_deref(),
+                        wa_meta_json.as_deref(),
+                    );
+                }
                 self.emit_stickers();
             }
             InternalEvent::AnimatedStickersUpgraded { stickers, messages } => {
@@ -6063,7 +6161,11 @@ impl Worker {
                         });
                     }
 
-                    // 7. Emit local stickers & recent statuses and load communities/channels
+                    // 7. Backfill received/sent stickers once, then emit local stickers & recent statuses and load communities/channels
+                    if self.archive.get_meta("stickers_backfilled_v1").is_none() {
+                        self.backfill_stickers_from_messages();
+                        let _ = self.archive.set_meta("stickers_backfilled_v1", "1");
+                    }
                     self.emit_stickers();
                     if self.archive.get_meta("animated_stickers_upgraded_v1").is_none() {
                         self.upgrade_existing_animated_stickers();
@@ -6077,8 +6179,9 @@ impl Worker {
             E::FavoriteStickerUpdate(update) => {
                 let hash_key = short_hash(&update.filehash);
                 let is_fav = update.action.is_favorite.unwrap_or(false);
+                let meta_json = serde_json::to_string(&StoredStickerWaMeta::from_action(&update.action)).ok();
                 if !is_fav {
-                    let _ = self.archive.remove_favorite_sticker(&hash_key);
+                    let _ = self.archive.set_sticker_favorite(&hash_key, false);
                     if !update.from_full_sync {
                         self.emit_stickers();
                     }
@@ -6105,7 +6208,14 @@ impl Worker {
                             Some(&webp_path.to_string_lossy()),
                             None,
                             true,
+                            false,
+                            false,
                             ts,
+                        );
+                        let _ = self.archive.set_sticker_wa_meta(
+                            &hash_key,
+                            Some(&filehash),
+                            meta_json.as_deref(),
                         );
                         if !update.from_full_sync {
                             self.emit_stickers();
@@ -6114,6 +6224,8 @@ impl Worker {
                         let tx = self.internal_tx.clone();
                         let wp_c = webp_path.clone();
                         let pb_c = preview_base.clone();
+                        let fh_c = filehash.clone();
+                        let mj_c = meta_json.clone();
                         tokio::spawn(async move {
                             if let Ok(Ok(rendered)) = tokio::task::spawn_blocking(move || render_sticker_preview(&wp_c, &pb_c)).await {
                                 let _ = tx.send(InternalEvent::StickerSynced {
@@ -6121,12 +6233,18 @@ impl Worker {
                                     png_path: rendered,
                                     webp_path: webp_path.to_string_lossy().into_owned(),
                                     is_favorite: true,
+                                    is_recent: false,
+                                    is_received: false,
                                     timestamp: ts,
+                                    wa_filehash: Some(fh_c),
+                                    wa_meta_json: mj_c,
                                 });
                             }
                         });
                     } else if act.direct_path.is_some() && act.media_key.is_some() {
                         let tx = self.internal_tx.clone();
+                        let fh_c = filehash.clone();
+                        let mj_c = meta_json.clone();
                         tokio::spawn(async move {
                             let mut st = wa::message::StickerMessage::default();
                             st.direct_path = act.direct_path.clone();
@@ -6156,11 +6274,22 @@ impl Worker {
                                     png_path: rendered,
                                     webp_path: webp_path.to_string_lossy().into_owned(),
                                     is_favorite: true,
+                                    is_recent: false,
+                                    is_received: false,
                                     timestamp: ts,
+                                    wa_filehash: Some(fh_c),
+                                    wa_meta_json: mj_c,
                                 });
                             }
                         });
                     }
+                }
+            }
+            E::RemoveRecentStickerUpdate(update) => {
+                let hash_key = short_hash(&update.filehash);
+                let _ = self.archive.unmark_recent_sticker(&hash_key);
+                if !update.from_full_sync {
+                    self.emit_stickers();
                 }
             }
             E::StarUpdate(update) => {
@@ -7246,7 +7375,7 @@ impl Worker {
                 let compressed = lazy.compressed_bytes().clone();
                 let data_dir_h = self.data_dir.clone();
                 let parsed = tokio::task::spawn_blocking(move || parse_history_chunk(&compressed, &data_dir_h)).await;
-                if let Ok(Ok((lid_pns, contacts, chats, messages, statuses, history_receipts, call_records, status_img_dls))) = parsed {
+                if let Ok(Ok((lid_pns, contacts, chats, messages, statuses, history_receipts, call_records, status_img_dls, recent_stickers))) = parsed {
                     let me_jids = self.me_jids();
                     let open_chat_id = self.open_chat_id.clone();
                     let mut open_chat_new_msgs: Vec<MessageDto> = Vec::new();
@@ -7392,6 +7521,95 @@ impl Worker {
                         self.emit_calls();
                     }
 
+                    if !recent_stickers.is_empty() {
+                        if let Some(client) = self.client.clone() {
+                            let stickers_dir = self.data_dir.join("stickers");
+                            let tx = self.internal_tx.clone();
+                            let sem = self.media_dl_sem.clone();
+                            for rs in recent_stickers.into_iter().take(40) {
+                                if rs.direct_path.is_none() || rs.media_key.is_none() {
+                                    continue;
+                                }
+                                let filehash = rs
+                                    .file_sha256
+                                    .as_deref()
+                                    .map(encode_base64_std)
+                                    .or_else(|| rs.image_hash.clone())
+                                    .unwrap_or_default();
+                                if filehash.is_empty() {
+                                    continue;
+                                }
+                                let hash_key = short_hash(&filehash);
+                                let ts = rs.last_sticker_sent_ts.unwrap_or_else(now_unix);
+                                let meta_json = serde_json::to_string(&StoredStickerWaMeta::from_metadata(&rs)).ok();
+                                let webp_path = stickers_dir.join(format!("rec_{hash_key}.webp"));
+                                let preview_base = stickers_dir.join(format!("rec_{hash_key}"));
+                                let gif_path = preview_base.with_extension("gif");
+                                let png_path = preview_base.with_extension("png");
+                                if gif_path.exists() || png_path.exists() {
+                                    let prev = if gif_path.exists() { gif_path } else { png_path };
+                                    let _ = self.archive.upsert_sticker(
+                                        &hash_key,
+                                        &prev.to_string_lossy(),
+                                        Some(&webp_path.to_string_lossy()),
+                                        None,
+                                        false,
+                                        true,
+                                        false,
+                                        ts,
+                                    );
+                                    let _ = self.archive.set_sticker_wa_meta(
+                                        &hash_key,
+                                        Some(&filehash),
+                                        meta_json.as_deref(),
+                                    );
+                                    continue;
+                                }
+                                let client_c = client.clone();
+                                let stickers_dir_c = stickers_dir.clone();
+                                let tx_c = tx.clone();
+                                let sem_c = sem.clone();
+                                tokio::spawn(async move {
+                                    let _permit = sem_c.acquire_owned().await.ok();
+                                    let mut st = wa::message::StickerMessage::default();
+                                    st.direct_path = rs.direct_path.clone();
+                                    st.url = rs.url.clone();
+                                    st.media_key = rs.media_key.clone();
+                                    st.file_enc_sha256 = rs.file_enc_sha256.clone();
+                                    st.file_sha256 = rs.file_sha256.clone();
+                                    st.mimetype = rs.mimetype.clone().or_else(|| Some("image/webp".to_owned()));
+                                    st.width = rs.width;
+                                    st.height = rs.height;
+                                    if tokio::fs::create_dir_all(&stickers_dir_c).await.is_err() {
+                                        return;
+                                    }
+                                    let Ok(file) = std::fs::File::create(&webp_path) else {
+                                        return;
+                                    };
+                                    if client_c.download_to_writer(&st, file, Default::default()).await.is_err() {
+                                        let _ = std::fs::remove_file(&webp_path);
+                                        return;
+                                    }
+                                    let wp_c = webp_path.clone();
+                                    let pb_c = preview_base.clone();
+                                    if let Ok(Ok(rendered)) = tokio::task::spawn_blocking(move || render_sticker_preview(&wp_c, &pb_c)).await {
+                                        let _ = tx_c.send(InternalEvent::StickerSynced {
+                                            id: hash_key,
+                                            png_path: rendered,
+                                            webp_path: webp_path.to_string_lossy().into_owned(),
+                                            is_favorite: false,
+                                            is_recent: true,
+                                            is_received: false,
+                                            timestamp: ts,
+                                            wa_filehash: Some(filehash),
+                                            wa_meta_json: meta_json,
+                                        });
+                                    }
+                                });
+                            }
+                        }
+                    }
+
                     if !status_img_dls.is_empty() {
                         if let Some(client) = self.client.clone() {
                             let status_dir = self.data_dir.join("statuses");
@@ -7453,6 +7671,46 @@ type HistoryChatItem = (String, Option<String>, bool, i64, bool, bool, bool, Opt
 
 type HistoryReceiptItem = (String, String, String, Option<i64>, Option<i64>, Option<i64>);
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct StoredStickerWaMeta {
+    url: Option<String>,
+    direct_path: Option<String>,
+    media_key: Option<String>,
+    file_enc_sha256: Option<String>,
+    mimetype: Option<String>,
+    width: Option<u32>,
+    height: Option<u32>,
+    file_length: Option<u64>,
+}
+
+impl StoredStickerWaMeta {
+    fn from_action(act: &wa::sync_action_value::StickerAction) -> Self {
+        Self {
+            url: act.url.clone(),
+            direct_path: act.direct_path.clone(),
+            media_key: act.media_key.as_deref().map(encode_base64_std),
+            file_enc_sha256: act.file_enc_sha256.as_deref().map(encode_base64_std),
+            mimetype: act.mimetype.clone(),
+            width: act.width,
+            height: act.height,
+            file_length: act.file_length,
+        }
+    }
+
+    fn from_metadata(m: &wa::StickerMetadata) -> Self {
+        Self {
+            url: m.url.clone(),
+            direct_path: m.direct_path.clone(),
+            media_key: m.media_key.as_deref().map(encode_base64_std),
+            file_enc_sha256: m.file_enc_sha256.as_deref().map(encode_base64_std),
+            mimetype: m.mimetype.clone(),
+            width: m.width,
+            height: m.height,
+            file_length: m.file_length,
+        }
+    }
+}
+
 type HistoryBatch = (
     Vec<(String, String)>,
     Vec<(String, String)>,
@@ -7462,6 +7720,7 @@ type HistoryBatch = (
     Vec<HistoryReceiptItem>,
     Vec<wa::CallLogRecord>,
     Vec<(String, wa::message::ImageMessage)>,
+    Vec<wa::StickerMetadata>,
 );
 
 fn cached_avatar_on_disk(avatar_dir: &Path, jid: &str) -> Option<String> {
@@ -7856,8 +8115,9 @@ fn parse_history_chunk(compressed: &[u8], data_dir: &Path) -> Result<HistoryBatc
         }
     }
     let call_records = remainder.call_log_records;
+    let recent_stickers = remainder.recent_stickers;
 
-    Ok((lid_pns, contacts, chats, messages, statuses, history_receipts, call_records, status_img_dls))
+    Ok((lid_pns, contacts, chats, messages, statuses, history_receipts, call_records, status_img_dls, recent_stickers))
 }
 
 async fn fetch_privacy_into_channel(

@@ -43,6 +43,12 @@
                         FallbackColor="#F0F7FAFC"
                         TintColor="#F7FAFC"
                         TintOpacity="0.72" />
+                    <helpers:SmoothGlassBrush
+                        x:Key="ContextMenuGlassBrush"
+                        BlurAmount="28"
+                        FallbackColor="#F6FFFFFF"
+                        TintColor="#F9FBFC"
+                        TintOpacity="0.88" />
                 </ResourceDictionary>
 
                 <ResourceDictionary x:Key="Dark">
@@ -76,6 +82,12 @@
                         FallbackColor="#F01D2327"
                         TintColor="#1D2327"
                         TintOpacity="0.74" />
+                    <helpers:SmoothGlassBrush
+                        x:Key="ContextMenuGlassBrush"
+                        BlurAmount="28"
+                        FallbackColor="#F61F2429"
+                        TintColor="#1F2429"
+                        TintOpacity="0.88" />
                 </ResourceDictionary>
 
                 <ResourceDictionary x:Key="HighContrast">
@@ -104,6 +116,7 @@
                     <SolidColorBrush x:Key="StarAccentBrush" Color="{ThemeResource SystemColorHotlightColor}" />
                     <SolidColorBrush x:Key="CallBannerSurfaceBrush" Color="{ThemeResource SystemColorWindowColor}" />
                     <SolidColorBrush x:Key="FloatingBarAcrylicBrush" Color="{ThemeResource SystemColorWindowColor}" />
+                    <SolidColorBrush x:Key="ContextMenuGlassBrush" Color="{ThemeResource SystemColorWindowColor}" />
                 </ResourceDictionary>
             </ResourceDictionary.ThemeDictionaries>
 
