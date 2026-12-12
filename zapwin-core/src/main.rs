@@ -2043,10 +2043,6 @@ impl Worker {
         }
     }
 
-    fn start_media_download(&mut self, chat_id: String, message_id: String) {
-        self.start_media_download_inner(chat_id, message_id, false);
-    }
-
     fn start_media_download_silent(&mut self, chat_id: String, message_id: String) {
         self.start_media_download_inner(chat_id, message_id, true);
     }
@@ -4311,8 +4307,12 @@ impl Worker {
                     });
                 }
             }
-            IncomingCommand::DownloadMedia { chat_id, message_id } => {
-                self.start_media_download(chat_id, message_id);
+            IncomingCommand::DownloadMedia {
+                chat_id,
+                message_id,
+                silent,
+            } => {
+                self.start_media_download_inner(chat_id, message_id, silent);
             }
             IncomingCommand::FetchAvatar { chat_id } => {
                 self.start_avatar_fetch(chat_id);
@@ -5139,9 +5139,12 @@ impl Worker {
                     }
                     Err(err) => {
                         if !silent {
-                            emit(&OutgoingEvent::Error {
-                                message: format!("Error descargando archivo: {err}"),
-                            });
+                            let friendly = if err.contains("410") || err.contains("404") || err.contains("CDN rejected") {
+                                "Este archivo ya expiró en los servidores de WhatsApp y no está disponible para descargar.".to_owned()
+                            } else {
+                                format!("Error descargando archivo: {err}")
+                            };
+                            emit(&OutgoingEvent::Error { message: friendly });
                         }
                     }
                 }

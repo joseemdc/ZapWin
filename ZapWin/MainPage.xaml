@@ -2327,39 +2327,75 @@
                             SizeChanged="OnFloatingHeaderSizeChanged"
                             Spacing="8">
                             <Border
-                                Padding="14,10"
+                                Padding="10,8,14,8"
                                 Background="{ThemeResource FloatingBarAcrylicBrush}"
                                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                                 BorderThickness="1"
                                 CornerRadius="14">
-                                <Grid ColumnSpacing="12">
+                                <Grid ColumnSpacing="8">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="Auto" />
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
 
-                                    <PersonPicture
+                                    <!-- Back Arrow to close current chat (returns to empty view so incoming messages aren't read accidentally) -->
+                                    <Button
                                         Grid.Column="0"
-                                        Width="40"
-                                        Height="40"
-                                        DisplayName="{x:Bind Vm.SelectedChat.Name, Mode=OneWay, FallbackValue=''}"
-                                        Initials="{x:Bind Vm.SelectedChat.Initials, Mode=OneWay, FallbackValue=''}"
-                                        ProfilePicture="{x:Bind Vm.SelectedChatAvatarImage, Mode=OneWay}" />
-
-                                    <StackPanel
-                                        Grid.Column="1"
                                         VerticalAlignment="Center"
-                                        Spacing="1">
-                                        <TextBlock
-                                            FontSize="15"
-                                            FontWeight="SemiBold"
-                                            Text="{x:Bind Vm.SelectedChat.Name, Mode=OneWay, FallbackValue=''}" />
-                                        <TextBlock
-                                            FontSize="12"
-                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                            Text="{x:Bind Vm.SelectedChatSubtitle, Mode=OneWay}" />
-                                    </StackPanel>
+                                        AutomationProperties.AutomationId="CloseChatBackButton"
+                                        AutomationProperties.Name="Cerrar chat"
+                                        Command="{x:Bind Vm.CloseSelectedChatCommand}"
+                                        Style="{StaticResource SubtleButtonStyle}"
+                                        ToolTipService.ToolTip="Cerrar chat">
+                                        <FontIcon FontSize="15" Glyph="&#xE72B;" />
+                                    </Button>
+
+                                    <!-- Clickable Chat Avatar + Title Area -> toggles Chat Info Drawer -->
+                                    <Button
+                                        Grid.Column="1"
+                                        Padding="6,4"
+                                        HorizontalAlignment="Stretch"
+                                        HorizontalContentAlignment="Stretch"
+                                        AutomationProperties.AutomationId="ChatHeaderInfoButton"
+                                        AutomationProperties.Name="Ver información del chat"
+                                        Command="{x:Bind Vm.ToggleInfoPaneCommand}"
+                                        CornerRadius="10"
+                                        Style="{StaticResource SubtleButtonStyle}"
+                                        ToolTipService.ToolTip="Pulsa para ver información del chat">
+                                        <Grid ColumnSpacing="12">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+
+                                            <PersonPicture
+                                                Grid.Column="0"
+                                                Width="40"
+                                                Height="40"
+                                                DisplayName="{x:Bind Vm.SelectedChat.Name, Mode=OneWay, FallbackValue=''}"
+                                                Initials="{x:Bind Vm.SelectedChat.Initials, Mode=OneWay, FallbackValue=''}"
+                                                ProfilePicture="{x:Bind Vm.SelectedChatAvatarImage, Mode=OneWay}" />
+
+                                            <StackPanel
+                                                Grid.Column="1"
+                                                VerticalAlignment="Center"
+                                                Spacing="1">
+                                                <TextBlock
+                                                    FontSize="15"
+                                                    FontWeight="SemiBold"
+                                                    MaxLines="1"
+                                                    Text="{x:Bind Vm.SelectedChat.Name, Mode=OneWay, FallbackValue=''}"
+                                                    TextTrimming="CharacterEllipsis" />
+                                                <TextBlock
+                                                    FontSize="12"
+                                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                    MaxLines="1"
+                                                    Text="{x:Bind Vm.SelectedChatSubtitle, Mode=OneWay}"
+                                                    TextTrimming="CharacterEllipsis" />
+                                            </StackPanel>
+                                        </Grid>
+                                    </Button>
 
                                     <StackPanel
                                         Grid.Column="2"
@@ -2869,53 +2905,88 @@
                                                         </ScrollViewer>
                                                     </StackPanel>
 
-                                                    <!-- TAB 2: GIFS (TENOR SEARCH + LOCAL GIF/MP4) -->
+                                                    <!-- TAB 2: GIFS (KLIPY API + LOCAL GIF/MP4) -->
                                                     <StackPanel x:Name="GifTabPanel" Spacing="8" Visibility="Collapsed">
-                                                        <Grid ColumnSpacing="6">
-                                                            <Grid.ColumnDefinitions>
-                                                                <ColumnDefinition Width="*" />
-                                                                <ColumnDefinition Width="Auto" />
-                                                            </Grid.ColumnDefinitions>
-                                                            <TextBox
-                                                                x:Name="GifSearchBox"
-                                                                Grid.Column="0"
-                                                                AutomationProperties.AutomationId="GifSearchBox"
-                                                                KeyDown="OnGifSearchKeyDown"
-                                                                PlaceholderText="Buscar GIFs en Tenor…"
-                                                                Text="{x:Bind Vm.GifSearchQuery, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-                                                            <Button
-                                                                Grid.Column="1"
-                                                                AutomationProperties.AutomationId="GifSearchButton"
-                                                                Click="OnSearchGifsClick"
-                                                                Content="Buscar" />
-                                                        </Grid>
+                                                        <!-- Setup prompt when user has not entered a KLIPY API key -->
+                                                        <Border
+                                                            Padding="14"
+                                                            Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
+                                                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                                            BorderThickness="1"
+                                                            CornerRadius="8"
+                                                            Visibility="{x:Bind local:MainPage.InvertBoolToVisibility(Vm.HasKlipyApiKey), Mode=OneWay}">
+                                                            <StackPanel Spacing="8">
+                                                                <TextBlock FontWeight="SemiBold" Text="GIFs con KLIPY" />
+                                                                <TextBlock
+                                                                    FontSize="12"
+                                                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                                    Text="Para buscar y enviar GIFs online, pega tu propia API key gratuita de KLIPY en Ajustes."
+                                                                    TextWrapping="Wrap" />
+                                                                <Button
+                                                                    HorizontalAlignment="Stretch"
+                                                                    AutomationProperties.AutomationId="ConfigureKlipyButton"
+                                                                    Click="OnOpenKlipySettingsClick"
+                                                                    Content="Configurar API key en Ajustes"
+                                                                    Style="{StaticResource AccentButtonStyle}" />
+                                                            </StackPanel>
+                                                        </Border>
 
-                                                        <ProgressBar
-                                                            IsIndeterminate="{x:Bind Vm.IsSearchingGifs, Mode=OneWay}"
-                                                            Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.IsSearchingGifs), Mode=OneWay}" />
+                                                        <StackPanel
+                                                            Spacing="8"
+                                                            Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.HasKlipyApiKey), Mode=OneWay}">
+                                                            <Grid ColumnSpacing="6">
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="*" />
+                                                                    <ColumnDefinition Width="Auto" />
+                                                                </Grid.ColumnDefinitions>
+                                                                <TextBox
+                                                                    x:Name="GifSearchBox"
+                                                                    Grid.Column="0"
+                                                                    AutomationProperties.AutomationId="GifSearchBox"
+                                                                    KeyDown="OnGifSearchKeyDown"
+                                                                    PlaceholderText="Buscar GIFs en KLIPY…"
+                                                                    Text="{x:Bind Vm.GifSearchQuery, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                                                <Button
+                                                                    Grid.Column="1"
+                                                                    AutomationProperties.AutomationId="GifSearchButton"
+                                                                    Click="OnSearchGifsClick"
+                                                                    Content="Buscar" />
+                                                            </Grid>
 
-                                                        <ScrollViewer MaxHeight="220" VerticalScrollBarVisibility="Auto">
-                                                            <ItemsRepeater ItemsSource="{x:Bind Vm.GifResults, Mode=OneWay}">
-                                                                <ItemsRepeater.Layout>
-                                                                    <UniformGridLayout ItemsStretch="Fill" MinColumnSpacing="6" MinItemHeight="84" MinItemWidth="98" MinRowSpacing="6" />
-                                                                </ItemsRepeater.Layout>
-                                                                <ItemsRepeater.ItemTemplate>
-                                                                    <DataTemplate x:DataType="models:GifPickerItem">
-                                                                        <Button
-                                                                            Padding="0"
-                                                                            Click="OnGifItemClick"
-                                                                            CornerRadius="6"
-                                                                            Style="{StaticResource SubtleButtonStyle}"
-                                                                            Tag="{x:Bind Id, Mode=OneWay}"
-                                                                            ToolTipService.ToolTip="{x:Bind Title, Mode=OneWay}">
-                                                                            <Border CornerRadius="6">
-                                                                                <Image Source="{x:Bind PreviewImage, Mode=OneWay}" Stretch="UniformToFill" />
-                                                                            </Border>
-                                                                        </Button>
-                                                                    </DataTemplate>
-                                                                </ItemsRepeater.ItemTemplate>
-                                                            </ItemsRepeater>
-                                                        </ScrollViewer>
+                                                            <ProgressBar
+                                                                IsIndeterminate="{x:Bind Vm.IsSearchingGifs, Mode=OneWay}"
+                                                                Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.IsSearchingGifs), Mode=OneWay}" />
+
+                                                            <TextBlock
+                                                                FontSize="12"
+                                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                                Text="{x:Bind Vm.GifStatusMessage, Mode=OneWay}"
+                                                                TextWrapping="Wrap"
+                                                                Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.HasGifStatusMessage), Mode=OneWay}" />
+
+                                                            <ScrollViewer MaxHeight="220" VerticalScrollBarVisibility="Auto">
+                                                                <ItemsRepeater ItemsSource="{x:Bind Vm.GifResults, Mode=OneWay}">
+                                                                    <ItemsRepeater.Layout>
+                                                                        <UniformGridLayout ItemsStretch="Fill" MinColumnSpacing="6" MinItemHeight="84" MinItemWidth="98" MinRowSpacing="6" />
+                                                                    </ItemsRepeater.Layout>
+                                                                    <ItemsRepeater.ItemTemplate>
+                                                                        <DataTemplate x:DataType="models:GifPickerItem">
+                                                                            <Button
+                                                                                Padding="0"
+                                                                                Click="OnGifItemClick"
+                                                                                CornerRadius="6"
+                                                                                Style="{StaticResource SubtleButtonStyle}"
+                                                                                Tag="{x:Bind Id, Mode=OneWay}"
+                                                                                ToolTipService.ToolTip="{x:Bind Title, Mode=OneWay}">
+                                                                                <Border CornerRadius="6">
+                                                                                    <Image Source="{x:Bind PreviewImage, Mode=OneWay}" Stretch="UniformToFill" />
+                                                                                </Border>
+                                                                            </Button>
+                                                                        </DataTemplate>
+                                                                    </ItemsRepeater.ItemTemplate>
+                                                                </ItemsRepeater>
+                                                            </ScrollViewer>
+                                                        </StackPanel>
 
                                                         <Button
                                                             HorizontalAlignment="Stretch"
@@ -3042,10 +3113,13 @@
                                         x:Name="ComposerTextBox"
                                         Grid.Column="2"
                                         MaxHeight="120"
+                                        Padding="4,6,4,6"
+                                        VerticalAlignment="Center"
                                         AcceptsReturn="True"
                                         AutomationProperties.AutomationId="MessageComposerTextBox"
                                         AutomationProperties.Name="Escribir un mensaje"
                                         Background="Transparent"
+                                        BorderBrush="Transparent"
                                         BorderThickness="0"
                                         FontFamily="Segoe UI, Segoe UI Emoji"
                                         Loaded="OnComposerTextBoxLoaded"
@@ -3056,7 +3130,20 @@
                                         SelectionChanged="OnComposerSelectionChanged"
                                         Text="{x:Bind Vm.ComposerText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                         TextChanged="OnComposerTextChanged"
-                                        TextWrapping="Wrap" />
+                                        TextWrapping="Wrap">
+                                        <TextBox.Resources>
+                                            <SolidColorBrush x:Key="TextControlBackground" Color="Transparent" />
+                                            <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="Transparent" />
+                                            <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="Transparent" />
+                                            <SolidColorBrush x:Key="TextControlBackgroundDisabled" Color="Transparent" />
+                                            <SolidColorBrush x:Key="TextControlBorderBrush" Color="Transparent" />
+                                            <SolidColorBrush x:Key="TextControlBorderBrushPointerOver" Color="Transparent" />
+                                            <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="Transparent" />
+                                            <SolidColorBrush x:Key="TextControlBorderBrushDisabled" Color="Transparent" />
+                                            <Thickness x:Key="TextControlBorderThemeThickness">0</Thickness>
+                                            <Thickness x:Key="TextControlBorderThemeThicknessFocused">0</Thickness>
+                                        </TextBox.Resources>
+                                    </TextBox>
 
                                     <!-- Microphone Voice Recorder Button -->
                                     <Button
@@ -4191,6 +4278,37 @@
                                             OffContent="Desarchivar"
                                             OnContent="Mantener" />
                                     </Grid>
+
+                                    <MenuFlyoutSeparator />
+
+                                    <StackPanel Spacing="8">
+                                        <Grid ColumnSpacing="12">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Spacing="2">
+                                                <TextBlock FontWeight="SemiBold" Text="API key de KLIPY (GIFs)" />
+                                                <TextBlock
+                                                    FontSize="12"
+                                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                    Text="Introduce tu propia clave de KLIPY para activar la búsqueda y envío de GIFs."
+                                                    TextWrapping="Wrap" />
+                                            </StackPanel>
+                                            <HyperlinkButton
+                                                Grid.Column="1"
+                                                Padding="4,2"
+                                                VerticalAlignment="Center"
+                                                Content="Obtener API key"
+                                                NavigateUri="https://partner.klipy.com/" />
+                                        </Grid>
+                                        <PasswordBox
+                                            AutomationProperties.AutomationId="KlipyApiKeyBox"
+                                            AutomationProperties.Name="API key de KLIPY"
+                                            Password="{x:Bind Vm.KlipyApiKey, Mode=TwoWay}"
+                                            PasswordRevealMode="Peek"
+                                            PlaceholderText="Pega aquí tu API key de KLIPY…" />
+                                    </StackPanel>
                                 </StackPanel>
                             </Border>
 

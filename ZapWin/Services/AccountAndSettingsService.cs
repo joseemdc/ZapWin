@@ -50,6 +50,8 @@ public sealed class AppSettingsData
     [JsonPropertyName("theme_index")] public int ThemeIndex { get; set; }
     [JsonPropertyName("window_material")] public string WindowMaterial { get; set; } = "mica";
     [JsonPropertyName("acrylic_opacity")] public double AcrylicOpacity { get; set; } = 0.72;
+    [JsonPropertyName("klipy_api_key")] public string KlipyApiKey { get; set; } = string.Empty;
+    [JsonPropertyName("klipy_customer_id")] public string? KlipyCustomerId { get; set; }
     [JsonPropertyName("notifications_enabled")] public bool NotificationsEnabled { get; set; } = true;
     [JsonPropertyName("minimize_to_tray")] public bool MinimizeToTray { get; set; } = true;
     [JsonPropertyName("pin_salt")] public string? PinSalt { get; set; }

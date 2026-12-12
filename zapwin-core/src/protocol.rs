@@ -205,6 +205,8 @@ pub enum IncomingCommand {
     DownloadMedia {
         chat_id: String,
         message_id: String,
+        #[serde(default)]
+        silent: bool,
     },
     FetchAvatar {
         chat_id: String,

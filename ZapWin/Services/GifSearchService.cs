@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http;
 using System.Text.Json;
 
@@ -11,54 +12,115 @@ public sealed class GifResultDto
     public required string Mp4Url { get; init; }
 }
 
+public sealed record GifSearchResponse(List<GifResultDto> Items, string? ErrorMessage);
+
 /// <summary>
-/// Fetches trending and searched GIFs via Tenor's public API and downloads lightweight MP4 clips
-/// for native WhatsApp gif_playback sending.
+/// Fetches trending and searched GIFs via the user's own KLIPY API key (api.klipy.com)
+/// and downloads lightweight MP4 clips for native WhatsApp gif_playback sending.
 /// </summary>
 public sealed class GifSearchService
 {
-    private const string PublicKey = "LIVDSRZULELA";
     private static readonly HttpClient Http = CreateClient();
 
     private static HttpClient CreateClient()
     {
-        var c = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+        var c = new HttpClient { Timeout = TimeSpan.FromSeconds(12) };
         c.DefaultRequestHeaders.UserAgent.ParseAdd("ZapWin/1.0");
         return c;
     }
 
-    public async Task<List<GifResultDto>> SearchAsync(string? query, int limit = 18)
+    public async Task<GifSearchResponse> SearchAsync(string? apiKey, string? query, string customerId, int limit = 24)
     {
+        var key = apiKey?.Trim();
+        if (string.IsNullOrEmpty(key))
+        {
+            return new GifSearchResponse([], "Configura tu API key de KLIPY en Ajustes para buscar GIFs.");
+        }
+
         var results = new List<GifResultDto>();
         try
         {
             var q = query?.Trim();
-            var url = string.IsNullOrEmpty(q)
-                ? $"https://g.tenor.com/v1/trending?key={PublicKey}&limit={limit}&media_filter=minimal"
-                : $"https://g.tenor.com/v1/search?key={PublicKey}&q={Uri.EscapeDataString(q)}&limit={limit}&media_filter=minimal";
+            var safeKey = Uri.EscapeDataString(key);
+            var safeCustomer = Uri.EscapeDataString(string.IsNullOrWhiteSpace(customerId) ? "zapwin-user" : customerId);
+            var perPage = Math.Clamp(limit, 8, 50);
 
-            var json = await Http.GetStringAsync(url);
-            using var doc = JsonDocument.Parse(json);
-            if (!doc.RootElement.TryGetProperty("results", out var arr) || arr.ValueKind != JsonValueKind.Array)
+            var url = string.IsNullOrEmpty(q)
+                ? $"https://api.klipy.com/api/v1/{safeKey}/gifs/trending?page=1&per_page={perPage}&customer_id={safeCustomer}"
+                : $"https://api.klipy.com/api/v1/{safeKey}/gifs/search?q={Uri.EscapeDataString(q)}&page=1&per_page={perPage}&customer_id={safeCustomer}";
+
+            using var resp = await Http.GetAsync(url);
+            if (resp.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
             {
-                return results;
+                return new GifSearchResponse([], "API key de KLIPY no válida o sin permisos. Revísala en Ajustes.");
+            }
+            if (!resp.IsSuccessStatusCode)
+            {
+                return new GifSearchResponse([], $"KLIPY devolvió error HTTP {(int)resp.StatusCode}.");
+            }
+
+            var json = await resp.Content.ReadAsStringAsync();
+            using var doc = JsonDocument.Parse(json);
+
+            JsonElement arr = default;
+            bool foundArray = false;
+            if (doc.RootElement.TryGetProperty("data", out var dataEl))
+            {
+                if (dataEl.ValueKind == JsonValueKind.Object &&
+                    dataEl.TryGetProperty("data", out var innerArr) &&
+                    innerArr.ValueKind == JsonValueKind.Array)
+                {
+                    arr = innerArr;
+                    foundArray = true;
+                }
+                else if (dataEl.ValueKind == JsonValueKind.Array)
+                {
+                    arr = dataEl;
+                    foundArray = true;
+                }
+            }
+
+            if (!foundArray)
+            {
+                return new GifSearchResponse(results, null);
             }
 
             foreach (var item in arr.EnumerateArray())
             {
-                var id = item.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? Guid.NewGuid().ToString("N") : Guid.NewGuid().ToString("N");
-                var title = item.TryGetProperty("content_description", out var tEl) ? tEl.GetString() ?? "GIF" : "GIF";
-                if (!item.TryGetProperty("media", out var mediaArr) || mediaArr.ValueKind != JsonValueKind.Array || mediaArr.GetArrayLength() == 0)
+                string id = item.TryGetProperty("id", out var idEl)
+                    ? (idEl.ValueKind == JsonValueKind.String ? idEl.GetString() : idEl.GetRawText()) ?? Guid.NewGuid().ToString("N")
+                    : Guid.NewGuid().ToString("N");
+
+                string? title = item.TryGetProperty("title", out var tEl) && tEl.ValueKind == JsonValueKind.String
+                    ? tEl.GetString()
+                    : null;
+                if (string.IsNullOrWhiteSpace(title) && item.TryGetProperty("slug", out var slugEl) && slugEl.ValueKind == JsonValueKind.String)
+                {
+                    title = slugEl.GetString();
+                }
+
+                if (!item.TryGetProperty("file", out var fileEl) || fileEl.ValueKind != JsonValueKind.Object)
                 {
                     continue;
                 }
-                var media = mediaArr[0];
-                string? preview = TryMediaUrl(media, "tinygif", "preview")
-                    ?? TryMediaUrl(media, "tinygif", "url")
-                    ?? TryMediaUrl(media, "gif", "preview");
-                string? mp4 = TryMediaUrl(media, "tinymp4", "url")
-                    ?? TryMediaUrl(media, "mp4", "url")
-                    ?? TryMediaUrl(media, "tinygif", "url");
+
+                // Prefer compact animated GIFs for crisp picker preview and medium MP4 for WhatsApp gif_playback
+                string? preview = TryKlipyUrl(fileEl, "sm", "gif")
+                    ?? TryKlipyUrl(fileEl, "xs", "gif")
+                    ?? TryKlipyUrl(fileEl, "md", "gif")
+                    ?? TryKlipyUrl(fileEl, "hd", "gif")
+                    ?? TryKlipyUrl(fileEl, "sm", "webp")
+                    ?? TryKlipyUrl(fileEl, "md", "webp")
+                    ?? TryKlipyUrl(fileEl, "hd", "webp")
+                    ?? TryKlipyUrl(fileEl, "sm", "jpg")
+                    ?? TryKlipyUrl(fileEl, "hd", "jpg");
+
+                string? mp4 = TryKlipyUrl(fileEl, "md", "mp4")
+                    ?? TryKlipyUrl(fileEl, "sm", "mp4")
+                    ?? TryKlipyUrl(fileEl, "hd", "mp4")
+                    ?? TryKlipyUrl(fileEl, "xs", "mp4")
+                    ?? TryKlipyUrl(fileEl, "md", "gif")
+                    ?? TryKlipyUrl(fileEl, "hd", "gif");
 
                 if (!string.IsNullOrEmpty(preview) && !string.IsNullOrEmpty(mp4))
                 {
@@ -71,11 +133,17 @@ public sealed class GifSearchService
                     });
                 }
             }
+
+            return new GifSearchResponse(results, results.Count == 0 ? "Sin resultados en KLIPY." : null);
         }
-        catch
+        catch (TaskCanceledException)
         {
+            return new GifSearchResponse(results, "Tiempo de espera agotado al contactar con KLIPY.");
         }
-        return results;
+        catch (Exception ex)
+        {
+            return new GifSearchResponse(results, $"No se pudo conectar con KLIPY: {ex.Message}");
+        }
     }
 
     public async Task<string?> DownloadToTempAsync(GifResultDto gif)
@@ -101,11 +169,17 @@ public sealed class GifSearchService
         }
     }
 
-    private static string? TryMediaUrl(JsonElement media, string formatKey, string prop)
+    private static string? TryKlipyUrl(JsonElement fileEl, string sizeKey, string formatKey)
     {
-        if (media.TryGetProperty(formatKey, out var fmt) && fmt.TryGetProperty(prop, out var val))
+        if (fileEl.TryGetProperty(sizeKey, out var sizeObj) &&
+            sizeObj.ValueKind == JsonValueKind.Object &&
+            sizeObj.TryGetProperty(formatKey, out var fmtObj) &&
+            fmtObj.ValueKind == JsonValueKind.Object &&
+            fmtObj.TryGetProperty("url", out var urlEl) &&
+            urlEl.ValueKind == JsonValueKind.String)
         {
-            return val.GetString();
+            var u = urlEl.GetString();
+            return string.IsNullOrWhiteSpace(u) ? null : u;
         }
         return null;
     }

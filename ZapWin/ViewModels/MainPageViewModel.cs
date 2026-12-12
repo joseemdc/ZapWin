@@ -342,6 +342,15 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     public partial string GifSearchQuery { get; set; } = string.Empty;
 
     [ObservableProperty]
+    public partial string GifStatusMessage { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial string KlipyApiKey { get; set; } = string.Empty;
+
+    public bool HasKlipyApiKey => !string.IsNullOrWhiteSpace(KlipyApiKey);
+    public bool HasGifStatusMessage => !string.IsNullOrWhiteSpace(GifStatusMessage);
+
+    [ObservableProperty]
     public partial bool IsSearchingGifs { get; set; }
 
     [ObservableProperty]
@@ -490,7 +499,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
 
     public bool ShowSettingsConnectionCard => MatchesSettingsFilter("cuenta conexion motor whatsapp perfil nombre telefono bio cerrar sesion reconectar");
     public bool ShowSettingsAppearanceCard => MatchesSettingsFilter("apariencia tema claro oscuro sistema fondo pantalla chat wallpaper");
-    public bool ShowSettingsChatsCard => MatchesSettingsFilter("chats enter envia descarga automatica archivos mantener archivados");
+    public bool ShowSettingsChatsCard => MatchesSettingsFilter("chats enter envia descarga automatica archivos mantener archivados gif gifs klipy api key");
     public bool ShowSettingsNotificationsCard => MatchesSettingsFilter("notificaciones windows sonido tono volumen bandeja iniciar sistema contenido vista previa");
     public bool ShowSettingsPrivacyCard => MatchesSettingsFilter("privacidad pin bloqueo lectura confirmaciones tick escribiendo ultima vez linea foto info grupos bloqueados");
     public bool ShowSettingsFilesCard => MatchesSettingsFilter("archivos almacenamiento espacio descargas carpeta cache multimedia imagenes videos stickers documentos base de datos registro log");
@@ -754,6 +763,12 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         SendReadReceipts = _settings.Data.SendReadReceipts;
         SendTypingIndicator = _settings.Data.SendTypingIndicator;
         ShowNotificationPreview = _settings.Data.ShowNotificationPreview;
+        KlipyApiKey = _settings.Data.KlipyApiKey ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(_settings.Data.KlipyCustomerId))
+        {
+            _settings.Data.KlipyCustomerId = $"zapwin_{Guid.NewGuid():N}"[..20];
+            _settings.Save();
+        }
         RefreshFilePathDisplays();
         ShowWallpaperDoodles = _settings.Data.ShowWallpaperDoodles;
         CustomWallpaperPath = !string.IsNullOrWhiteSpace(_settings.Data.CustomWallpaperPath) && File.Exists(_settings.Data.CustomWallpaperPath)
@@ -1367,15 +1382,48 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(ActiveStatusHasCaption));
     }
 
+    partial void OnKlipyApiKeyChanged(string value)
+    {
+        OnPropertyChanged(nameof(HasKlipyApiKey));
+        GifStatusMessage = string.Empty;
+        GifResults.Clear();
+        OnPropertyChanged(nameof(HasGifResults));
+        if (_settingsLoaded)
+        {
+            _settings.Data.KlipyApiKey = (value ?? string.Empty).Trim();
+            _settings.Save();
+        }
+    }
+
+    partial void OnGifStatusMessageChanged(string value) => OnPropertyChanged(nameof(HasGifStatusMessage));
+
+    [RelayCommand]
+    public void OpenKlipySettings()
+    {
+        ActiveSection = NavSection.Settings;
+        SettingsSearchQuery = "KLIPY";
+        NotifyViewVisibility();
+    }
+
     public async Task SearchGifsAsync(string? query = null)
     {
+        if (!HasKlipyApiKey)
+        {
+            GifResults.Clear();
+            GifStatusMessage = string.Empty;
+            OnPropertyChanged(nameof(HasGifResults));
+            return;
+        }
+
         var q = query ?? GifSearchQuery;
         IsSearchingGifs = true;
+        GifStatusMessage = string.Empty;
         try
         {
-            var items = await _gifs.SearchAsync(q, 18);
+            var customerId = _settings.Data.KlipyCustomerId ?? "zapwin-user";
+            var resp = await _gifs.SearchAsync(KlipyApiKey, q, customerId, 24);
             GifResults.Clear();
-            foreach (var g in items)
+            foreach (var g in resp.Items)
             {
                 BitmapImage? img = null;
                 try { img = new BitmapImage { AutoPlay = true, UriSource = new Uri(g.PreviewUrl) }; } catch { }
@@ -1388,6 +1436,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                     PreviewImage = img
                 });
             }
+            GifStatusMessage = resp.ErrorMessage ?? string.Empty;
             OnPropertyChanged(nameof(HasGifResults));
         }
         finally
@@ -5103,7 +5152,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                                     if (!string.IsNullOrEmpty(ev.Message.MediaPath))
                                     {
                                         existing.MediaPath = ev.Message.MediaPath;
-                                        EnsureDocumentPreviewAsync(existing, _chatSwitchCts?.Token ?? CancellationToken.None, includeGenericDocs: false);
+                                        EnsureDocumentPreviewAsync(existing, _chatSwitchCts?.Token ?? CancellationToken.None, includeGenericDocs: false, allowAutoDownload: false);
                                     }
                                     if (!string.IsNullOrEmpty(ev.Message.StickerAudioPath)) existing.StickerAudioPath = ev.Message.StickerAudioPath;
                                     if (ev.Message.Poll is not null) existing.SetPoll(ev.Message.Poll);
@@ -5118,13 +5167,13 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                             if (infoDoc is not null)
                             {
                                 infoDoc.MediaPath = ev.Message.MediaPath;
-                                EnsureDocumentPreviewAsync(infoDoc, _chatSwitchCts?.Token ?? CancellationToken.None, includeGenericDocs: true);
+                                EnsureDocumentPreviewAsync(infoDoc, _chatSwitchCts?.Token ?? CancellationToken.None, includeGenericDocs: true, allowAutoDownload: false);
                             }
                             var infoPhoto = InfoMediaPhotos.FirstOrDefault(m => m.Id == ev.Message.Id);
                             if (infoPhoto is not null)
                             {
                                 infoPhoto.MediaPath = ev.Message.MediaPath;
-                                EnsureDocumentPreviewAsync(infoPhoto, _chatSwitchCts?.Token ?? CancellationToken.None, includeGenericDocs: false);
+                                EnsureDocumentPreviewAsync(infoPhoto, _chatSwitchCts?.Token ?? CancellationToken.None, includeGenericDocs: false, allowAutoDownload: false);
                             }
                         }
 
@@ -6042,7 +6091,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         }
     }
 
-    private MessageItem MapMessage(MessageDto dto, bool isGroup)
+    private MessageItem MapMessage(MessageDto dto, bool isGroup, bool allowAutoDownload = true)
     {
         var item = new MessageItem
         {
@@ -6086,11 +6135,11 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         item.RefreshLinkThumbImage();
         item.SetPoll(dto.Poll);
         item.SetReactions(dto.Reactions);
-        EnrichMessagePreviewsAsync(item, _chatSwitchCts?.Token ?? CancellationToken.None);
+        EnrichMessagePreviewsAsync(item, _chatSwitchCts?.Token ?? CancellationToken.None, allowAutoDownload);
         return item;
     }
 
-    private void EnrichMessagePreviewsAsync(MessageItem item, CancellationToken ct)
+    private void EnrichMessagePreviewsAsync(MessageItem item, CancellationToken ct, bool allowAutoDownload = true)
     {
         if (ct.IsCancellationRequested) return;
         var dataDir = _settings.GetActiveAccountDataDir();
@@ -6149,21 +6198,23 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         }
 
         // 3. PDF first-page preview (and video thumbnail) for chat bubbles & shared media
-        EnsureDocumentPreviewAsync(item, ct, includeGenericDocs: false);
+        EnsureDocumentPreviewAsync(item, ct, includeGenericDocs: false, allowAutoDownload: true);
     }
 
-    private void EnsureDocumentPreviewAsync(MessageItem item, CancellationToken ct, bool includeGenericDocs)
+    private void EnsureDocumentPreviewAsync(MessageItem item, CancellationToken ct, bool includeGenericDocs, bool allowAutoDownload)
     {
         if (ct.IsCancellationRequested) return;
         bool wantsPreview = item.IsPdfDocument || item.IsVideoMedia || (includeGenericDocs && item.Kind == "document");
         if (!wantsPreview) return;
 
-        // Auto-download moderate-size PDFs in open chats so their first-page preview appears automatically
-        if (item.IsPdfDocument && item.NeedsMediaDownload && AutoDownloadMedia && !IsDemoMode &&
+        // Silently auto-download only recent, moderate-size PDFs in active chat bubbles (never old archived files in Info)
+        long ageSecs = DateTimeOffset.UtcNow.ToUnixTimeSeconds() - item.Timestamp;
+        if (allowAutoDownload && item.IsPdfDocument && item.NeedsMediaDownload && AutoDownloadMedia && !IsDemoMode &&
+            ageSecs is >= -300 and <= 14 * 86400 &&
             (item.MediaSize is null or <= 6 * 1024 * 1024) &&
             _autoDownloadRequestedIds.Add(item.Id))
         {
-            _ = _core.DownloadMediaAsync(item.ChatId, item.Id);
+            _ = _core.DownloadMediaAsync(item.ChatId, item.Id, silent: true);
             return;
         }
 
@@ -6226,17 +6277,17 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         InfoMediaPhotos.Clear();
         foreach (var dto in info.SharedMedia)
         {
-            var mapped = MapMessage(dto, isGroup);
+            var mapped = MapMessage(dto, isGroup, allowAutoDownload: false);
             InfoMediaPhotos.Add(mapped);
-            EnsureDocumentPreviewAsync(mapped, _chatSwitchCts?.Token ?? CancellationToken.None, includeGenericDocs: false);
+            EnsureDocumentPreviewAsync(mapped, _chatSwitchCts?.Token ?? CancellationToken.None, includeGenericDocs: false, allowAutoDownload: false);
         }
 
         InfoMediaDocs.Clear();
         foreach (var dto in info.SharedDocs)
         {
-            var mapped = MapMessage(dto, isGroup);
+            var mapped = MapMessage(dto, isGroup, allowAutoDownload: false);
             InfoMediaDocs.Add(mapped);
-            EnsureDocumentPreviewAsync(mapped, _chatSwitchCts?.Token ?? CancellationToken.None, includeGenericDocs: true);
+            EnsureDocumentPreviewAsync(mapped, _chatSwitchCts?.Token ?? CancellationToken.None, includeGenericDocs: true, allowAutoDownload: false);
         }
 
         InfoMediaLinks.Clear();

@@ -301,7 +301,11 @@ public sealed partial class MainPage : Page
                 tb.TextWrapping = TextWrapping.NoWrap;
                 tb.TextTrimming = TextTrimming.CharacterEllipsis;
                 tb.MaxLines = 1;
-                return;
+            }
+            else if (cur is Border border && string.Equals(border.Name, "BorderElement", StringComparison.Ordinal) && border.Child is null)
+            {
+                // Hide the inner TextBox chrome completely so the floating composer reads as one seamless piece
+                border.Visibility = Visibility.Collapsed;
             }
             int count = VisualTreeHelper.GetChildrenCount(cur);
             for (int i = 0; i < count; i++)
@@ -1465,10 +1469,16 @@ public sealed partial class MainPage : Page
         GifTabPanel.Visibility = tag == "gifs" ? Visibility.Visible : Visibility.Collapsed;
         StickerTabPanel.Visibility = tag == "stickers" ? Visibility.Visible : Visibility.Collapsed;
 
-        if (tag == "gifs" && Vm.GifResults.Count == 0 && !Vm.IsSearchingGifs)
+        if (tag == "gifs" && Vm.HasKlipyApiKey && Vm.GifResults.Count == 0 && !Vm.IsSearchingGifs)
         {
             await Vm.SearchGifsAsync();
         }
+    }
+
+    private void OnOpenKlipySettingsClick(object sender, RoutedEventArgs e)
+    {
+        EmojiStickerFlyout.Hide();
+        Vm.OpenKlipySettings();
     }
 
     private async void OnSearchGifsClick(object sender, RoutedEventArgs e) =>

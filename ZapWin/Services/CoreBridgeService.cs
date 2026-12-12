@@ -301,8 +301,8 @@ public sealed class CoreBridgeService : IDisposable
             option_index = optionIndex
         });
 
-    public Task DownloadMediaAsync(string chatId, string messageId) =>
-        SendCommandAsync(new { type = "download_media", chat_id = chatId, message_id = messageId });
+    public Task DownloadMediaAsync(string chatId, string messageId, bool silent = false) =>
+        SendCommandAsync(new { type = "download_media", chat_id = chatId, message_id = messageId, silent });
 
     public Task FetchAvatarAsync(string chatId) =>
         SendCommandAsync(new { type = "fetch_avatar", chat_id = chatId });
