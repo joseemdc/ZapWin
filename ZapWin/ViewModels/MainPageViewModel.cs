@@ -582,7 +582,11 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     public bool ShowStatusesView => ActiveSection == NavSection.Statuses;
     public bool ShowStarredView => ActiveSection == NavSection.Starred;
     public bool ShowCommunitiesView => ActiveSection == NavSection.Communities;
-    public bool ShowLinkView => ActiveSection == NavSection.Link || (!IsDemoMode && !HasSelectedChat && ActiveSection is NavSection.Chats or NavSection.Unread or NavSection.Archived && ConnectionState is ConnectionPhase.Unlinked or ConnectionPhase.LoggedOut or ConnectionPhase.Starting or ConnectionPhase.Connecting or ConnectionPhase.Failed);
+    public bool ShowLinkView =>
+        ActiveSection == NavSection.Link ||
+        (!IsDemoMode && !HasSelectedChat && ActiveSection is NavSection.Chats or NavSection.Unread or NavSection.Archived &&
+            (ConnectionState is ConnectionPhase.Unlinked or ConnectionPhase.LoggedOut ||
+             (_allChats.Count == 0 && ConnectionState is ConnectionPhase.Starting or ConnectionPhase.Connecting or ConnectionPhase.Failed)));
     public bool ShowSettingsView => ActiveSection == NavSection.Settings;
     public bool ShowWallpaperView => ActiveSection == NavSection.Wallpaper;
     public bool HasCustomWallpaper => !string.IsNullOrWhiteSpace(CustomWallpaperPath) && File.Exists(CustomWallpaperPath);
@@ -600,7 +604,6 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     public bool ShowConversationView => !ShowLinkView && !ShowSettingsView && !ShowWallpaperView && !ShowCallsView && !ShowStatusesView && !ShowStarredView && !ShowCommunitiesView && HasSelectedChat;
     public bool ShowEmptyConversationState => !ShowLinkView && !ShowSettingsView && !ShowWallpaperView && !ShowCallsView && !ShowStatusesView && !ShowStarredView && !ShowCommunitiesView && !HasSelectedChat;
 
-    public string ModeBadgeText => IsDemoMode ? "Modo Demo" : "WhatsApp Live";
     public string PinStatusText => HasPinConfigured
         ? "Bloqueo con PIN activo (Ctrl+L para bloquear al instante)."
         : "Sin PIN configurado. Protege tus chats con un código de 4 a 8 dígitos.";
@@ -762,6 +765,8 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         _settings.AddAccount(label);
         SyncAccountsFromStore();
         await SwitchToLiveModeAsync();
+        ActiveSection = NavSection.Link;
+        NotifyViewVisibility();
     }
 
     public async Task RemoveAccountAsync(string accountId)
@@ -4017,7 +4022,6 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     }
     partial void OnIsDemoModeChanged(bool value)
     {
-        OnPropertyChanged(nameof(ModeBadgeText));
         OnPropertyChanged(nameof(CanSendMessage));
         OnPropertyChanged(nameof(CanRecordVoice));
         OnPropertyChanged(nameof(CanStartVoiceCall));
@@ -5413,6 +5417,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         }
 
         RefreshFilteredChats();
+        NotifyViewVisibility();
     }
 
     private void RemoveSingleChat(string chatId)
