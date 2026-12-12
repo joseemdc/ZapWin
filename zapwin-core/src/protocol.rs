@@ -554,6 +554,8 @@ pub struct CommunitySubgroupDto {
     pub participant_count: u32,
     pub is_announcement: bool,
     pub is_general: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avatar_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -561,6 +563,8 @@ pub struct CommunityDto {
     pub id: String,
     pub name: String,
     pub participant_count: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avatar_path: Option<String>,
     pub subgroups: Vec<CommunitySubgroupDto>,
 }
 
@@ -570,6 +574,8 @@ pub struct ChannelDto {
     pub name: String,
     pub description: String,
     pub subscriber_count: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avatar_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

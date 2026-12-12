@@ -64,6 +64,7 @@ public sealed partial class MainWindow : Window
 
         var settings = new Services.AccountAndSettingsService();
         settings.Load();
+        ApplyWindowMaterial(settings.Data.WindowMaterial);
         int targetW = settings.Data.WindowWidth is >= 800 and <= 7680
             ? settings.Data.WindowWidth.Value
             : (int)(1240 * scale);
@@ -136,6 +137,29 @@ public sealed partial class MainWindow : Window
     public void ApplyTheme(ElementTheme theme)
     {
         RootLayout.RequestedTheme = theme;
+    }
+
+    public void ApplyWindowMaterial(string? material)
+    {
+        try
+        {
+            SystemBackdrop = material?.ToLowerInvariant() switch
+            {
+                "acrylic" => new Microsoft.UI.Xaml.Media.DesktopAcrylicBackdrop(),
+                "mica_alt" => new Microsoft.UI.Xaml.Media.MicaBackdrop { Kind = Microsoft.UI.Composition.SystemBackdrops.MicaKind.BaseAlt },
+                _ => new Microsoft.UI.Xaml.Media.MicaBackdrop { Kind = Microsoft.UI.Composition.SystemBackdrops.MicaKind.Base }
+            };
+        }
+        catch
+        {
+            try
+            {
+                SystemBackdrop = new Microsoft.UI.Xaml.Media.MicaBackdrop();
+            }
+            catch
+            {
+            }
+        }
     }
 
     public void BringToFront()

@@ -30,7 +30,8 @@ public sealed class TrayAndBadgeService : IDisposable
 
     private const uint ImageIcon = 1;
     private const uint LrLoadFromFile = 0x00000010;
-    private const uint LrDefaultSize = 0x00000040;
+    private const int SmCxSmIcon = 49;
+    private const int SmCySmIcon = 50;
 
     private delegate IntPtr WndProcDelegate(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 
@@ -64,7 +65,7 @@ public sealed class TrayAndBadgeService : IDisposable
 
             if (!string.IsNullOrEmpty(iconPath) && File.Exists(iconPath))
             {
-                _hIcon = LoadImage(IntPtr.Zero, iconPath, ImageIcon, 16, 16, LrLoadFromFile);
+                _hIcon = LoadCrispTrayIcon(iconPath);
             }
             if (_hIcon == IntPtr.Zero)
             {
@@ -117,6 +118,50 @@ public sealed class TrayAndBadgeService : IDisposable
             {
             }
         }
+    }
+
+    private static IntPtr LoadCrispTrayIcon(string iconPath)
+    {
+        uint dpi = 96;
+        try
+        {
+            uint sysDpi = GetDpiForSystem();
+            if (sysDpi >= 96) dpi = sysDpi;
+        }
+        catch
+        {
+        }
+
+        int cx = 0;
+        int cy = 0;
+        try
+        {
+            cx = GetSystemMetricsForDpi(SmCxSmIcon, dpi);
+            cy = GetSystemMetricsForDpi(SmCySmIcon, dpi);
+        }
+        catch
+        {
+        }
+
+        if (cx <= 0 || cy <= 0)
+        {
+            int scaled = Math.Max(16, (int)Math.Round(16.0 * dpi / 96.0));
+            cx = scaled;
+            cy = scaled;
+        }
+
+        try
+        {
+            if (LoadIconWithScaleDown(IntPtr.Zero, iconPath, cx, cy, out IntPtr hIcon) == 0 && hIcon != IntPtr.Zero)
+            {
+                return hIcon;
+            }
+        }
+        catch
+        {
+        }
+
+        return LoadImage(IntPtr.Zero, iconPath, ImageIcon, cx, cy, LrLoadFromFile);
     }
 
     private NOTIFYICONDATA CreateNotifyData(string tooltip) => new()
@@ -262,6 +307,15 @@ public sealed class TrayAndBadgeService : IDisposable
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern IntPtr LoadImage(IntPtr hInst, string lpszName, uint uType, int cxDesired, int cyDesired, uint fuLoad);
+
+    [DllImport("comctl32.dll", CharSet = CharSet.Unicode)]
+    private static extern int LoadIconWithScaleDown(IntPtr hinst, string pszName, int cx, int cy, out IntPtr phico);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForSystem();
+
+    [DllImport("user32.dll")]
+    private static extern int GetSystemMetricsForDpi(int nIndex, uint dpi);
 
     [DllImport("user32.dll")]
     private static extern IntPtr LoadIcon(IntPtr hInstance, IntPtr lpIconName);

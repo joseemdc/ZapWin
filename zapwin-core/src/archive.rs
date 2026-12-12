@@ -1284,6 +1284,7 @@ impl Archive {
                 media_size = COALESCE(excluded.media_size, messages.media_size),
                 media_duration_secs = COALESCE(excluded.media_duration_secs, messages.media_duration_secs),
                 is_edited = MAX(messages.is_edited, excluded.is_edited),
+                is_starred = MAX(messages.is_starred, excluded.is_starred),
                 has_media = MAX(messages.has_media, excluded.has_media),
                 poll_json = COALESCE(messages.poll_json, excluded.poll_json),
                 poll_secret = COALESCE(excluded.poll_secret, messages.poll_secret),
@@ -1557,6 +1558,7 @@ impl Archive {
             "INSERT INTO calls (id, chat_id, peer_name, is_video, is_incoming, outcome, timestamp, duration_secs)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT(id) DO UPDATE SET
+                peer_name = CASE WHEN excluded.peer_name != '' THEN excluded.peer_name ELSE calls.peer_name END,
                 outcome = excluded.outcome,
                 duration_secs = MAX(calls.duration_secs, excluded.duration_secs)",
             params![

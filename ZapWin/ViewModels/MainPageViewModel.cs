@@ -84,6 +84,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     public event Action<bool>? ScrollToBottomRequested;
     public event Action<MessageItem>? ScrollToMessageRequested;
     public event Action<ElementTheme>? ThemeChangeRequested;
+    public event Action<string>? WindowMaterialChangeRequested;
     public event Action? BringWindowToFrontRequested;
     public event Action? ExitApplicationRequested;
     public event Action<string?>? LightboxVideoSourceChanged;
@@ -467,6 +468,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     public bool ShowSettingsNotificationsCard => MatchesSettingsFilter("notificaciones windows sonido tono volumen bandeja iniciar sistema contenido vista previa");
     public bool ShowSettingsPrivacyCard => MatchesSettingsFilter("privacidad pin bloqueo lectura confirmaciones tick escribiendo ultima vez linea foto info grupos bloqueados");
     public bool ShowSettingsFilesCard => MatchesSettingsFilter("archivos almacenamiento espacio descargas carpeta cache multimedia imagenes videos stickers documentos base de datos registro log");
+    public bool ShowSettingsExperimentalCard => MatchesSettingsFilter("experimental material ventana mica alt acrylic acrilico transparencia fondo blur efecto");
     public bool ShowSettingsAboutCard => MatchesSettingsFilter("acerca zapwin zapfast atajos teclado version");
 
     [ObservableProperty]
@@ -511,6 +513,9 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     public partial int SelectedThemeIndex { get; set; }
 
     [ObservableProperty]
+    public partial int SelectedWindowMaterialIndex { get; set; }
+
+    [ObservableProperty]
     public partial Color ActiveWallpaperColor { get; set; } = WallpaperPalette.LightDefaultColor;
 
     [ObservableProperty]
@@ -540,6 +545,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     public bool HasCommunities => Communities.Count > 0;
     public bool HasChannels => Channels.Count > 0;
     public bool HasSelectedChannel => SelectedChannel is not null;
+    public ImageSource? SelectedChannelAvatarImage => SelectedChannel?.AvatarImage;
     public bool HasChannelMessages => ChannelMessages.Count > 0;
     public bool ShowCommunitiesSubTab => CommunitiesSubTabIndex == 0;
     public bool ShowChannelsSubTab => CommunitiesSubTabIndex == 1;
@@ -667,6 +673,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         SyncAccountsFromStore();
 
         SelectedThemeIndex = _settings.Data.ThemeIndex;
+        SelectedWindowMaterialIndex = WindowMaterialToIndex(_settings.Data.WindowMaterial);
         NotificationsEnabled = _settings.Data.NotificationsEnabled;
         DirectSoundIndex = SoundModeToIndex(_settings.Data.NotificationSound, fallbackIndex: 0);
         GroupSoundIndex = SoundModeToIndex(_settings.Data.GroupNotificationSound, fallbackIndex: 1);
@@ -1810,19 +1817,43 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
 
     // --- Communities & Channels ---
 
+    private string? ResolveKnownAvatarPath(string id, string? explicitPath = null)
+    {
+        if (!string.IsNullOrWhiteSpace(explicitPath) && File.Exists(explicitPath))
+        {
+            _avatarCache[id] = explicitPath;
+            return explicitPath;
+        }
+        if (_avatarCache.TryGetValue(id, out var cached) && File.Exists(cached))
+        {
+            return cached;
+        }
+        var chatPath = _allChats.FirstOrDefault(c => c.Id == id)?.AvatarPath;
+        if (!string.IsNullOrWhiteSpace(chatPath) && File.Exists(chatPath))
+        {
+            _avatarCache[id] = chatPath;
+            return chatPath;
+        }
+        return null;
+    }
+
     private void SetCommunitiesFromDtos(List<CommunityDto> dtos)
     {
         Communities.Clear();
         foreach (var dto in dtos)
         {
+            var commAvatar = ResolveKnownAvatarPath(dto.Id, dto.AvatarPath);
             var item = new CommunityItem
             {
                 Id = dto.Id,
                 Name = dto.Name,
-                ParticipantCount = dto.ParticipantCount
+                ParticipantCount = dto.ParticipantCount,
+                AvatarPath = commAvatar
             };
             foreach (var sg in dto.Subgroups)
             {
+                var sgAvatar = ResolveKnownAvatarPath(sg.Id, sg.AvatarPath)
+                    ?? (sg.IsAnnouncement ? commAvatar : null);
                 item.Subgroups.Add(new CommunitySubgroupItem
                 {
                     CommunityId = dto.Id,
@@ -1830,7 +1861,8 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                     Name = sg.Name,
                     ParticipantCount = sg.ParticipantCount,
                     IsAnnouncement = sg.IsAnnouncement,
-                    IsGeneral = sg.IsGeneral
+                    IsGeneral = sg.IsGeneral,
+                    AvatarPath = sgAvatar
                 });
             }
             Communities.Add(item);
@@ -1840,6 +1872,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
 
     private void SetChannelsFromDtos(List<ChannelDto> dtos)
     {
+        var previousSelectedId = SelectedChannel?.Id;
         Channels.Clear();
         foreach (var dto in dtos)
         {
@@ -1848,14 +1881,20 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                 Id = dto.Id,
                 Name = dto.Name,
                 Description = dto.Description,
-                SubscriberCount = dto.SubscriberCount
+                SubscriberCount = dto.SubscriberCount,
+                AvatarPath = ResolveKnownAvatarPath(dto.Id, dto.AvatarPath)
             });
         }
         OnPropertyChanged(nameof(HasChannels));
-        if (SelectedChannel is null && Channels.Count > 0)
+        if (!string.IsNullOrEmpty(previousSelectedId))
+        {
+            SelectedChannel = Channels.FirstOrDefault(c => c.Id == previousSelectedId) ?? Channels.FirstOrDefault();
+        }
+        else if (SelectedChannel is null && Channels.Count > 0)
         {
             SelectedChannel = Channels[0];
         }
+        OnPropertyChanged(nameof(SelectedChannelAvatarImage));
     }
 
     public async Task OpenOrJoinSubgroupAsync(CommunitySubgroupItem subgroup)
@@ -3356,6 +3395,31 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         }
     }
 
+    private static int WindowMaterialToIndex(string? material) => material?.ToLowerInvariant() switch
+    {
+        "mica_alt" => 1,
+        "acrylic" => 2,
+        _ => 0
+    };
+
+    private static string IndexToWindowMaterial(int index) => index switch
+    {
+        1 => "mica_alt",
+        2 => "acrylic",
+        _ => "mica"
+    };
+
+    partial void OnSelectedWindowMaterialIndexChanged(int value)
+    {
+        var material = IndexToWindowMaterial(value);
+        WindowMaterialChangeRequested?.Invoke(material);
+        if (_settingsLoaded)
+        {
+            _settings.Data.WindowMaterial = material;
+            _settings.Save();
+        }
+    }
+
     partial void OnNotificationsEnabledChanged(bool value)
     {
         _notifications.IsEnabled = value;
@@ -3475,6 +3539,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(ShowSettingsNotificationsCard));
         OnPropertyChanged(nameof(ShowSettingsPrivacyCard));
         OnPropertyChanged(nameof(ShowSettingsFilesCard));
+        OnPropertyChanged(nameof(ShowSettingsExperimentalCard));
         OnPropertyChanged(nameof(ShowSettingsAboutCard));
     }
 
@@ -3947,6 +4012,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     partial void OnSelectedChannelChanged(ChannelItem? value)
     {
         OnPropertyChanged(nameof(HasSelectedChannel));
+        OnPropertyChanged(nameof(SelectedChannelAvatarImage));
         ChannelMessages.Clear();
         OnPropertyChanged(nameof(HasChannelMessages));
         if (value is null) return;
@@ -4677,6 +4743,45 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                                 msg.SenderAvatarPath = ev.AvatarPath;
                             }
                         }
+                        foreach (var comm in Communities)
+                        {
+                            if (comm.Id == ev.ChatId)
+                            {
+                                comm.AvatarPath = ev.AvatarPath;
+                                foreach (var sg in comm.Subgroups)
+                                {
+                                    if (sg.IsAnnouncement && string.IsNullOrWhiteSpace(sg.AvatarPath))
+                                    {
+                                        sg.AvatarPath = ev.AvatarPath;
+                                    }
+                                }
+                            }
+                            foreach (var sg in comm.Subgroups)
+                            {
+                                if (sg.Id == ev.ChatId)
+                                {
+                                    sg.AvatarPath = ev.AvatarPath;
+                                }
+                            }
+                        }
+                        foreach (var ch in Channels)
+                        {
+                            if (ch.Id == ev.ChatId)
+                            {
+                                ch.AvatarPath = ev.AvatarPath;
+                                if (SelectedChannel?.Id == ch.Id)
+                                {
+                                    OnPropertyChanged(nameof(SelectedChannelAvatarImage));
+                                }
+                            }
+                        }
+                        foreach (var call in CallHistory)
+                        {
+                            if (string.Equals(call.ChatId, ev.ChatId, StringComparison.OrdinalIgnoreCase))
+                            {
+                                call.AvatarPath = ev.AvatarPath;
+                            }
+                        }
                     }
                     break;
 
@@ -4884,9 +4989,16 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                     if (ev.Calls is not null)
                     {
                         CallHistory.Clear();
+                        int avatarRequests = 0;
                         foreach (var c in ev.Calls)
                         {
-                            CallHistory.Add(MapCallEntry(c));
+                            var entry = MapCallEntry(c);
+                            CallHistory.Add(entry);
+                            if (!IsDemoMode && string.IsNullOrWhiteSpace(entry.AvatarPath) && avatarRequests < 15)
+                            {
+                                avatarRequests++;
+                                _ = _core.FetchAvatarAsync(entry.ChatId);
+                            }
                         }
                         OnPropertyChanged(nameof(HasCallHistory));
                     }
@@ -5146,6 +5258,10 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                         }
                         if (existingIdx >= 0) StatusStories[existingIdx] = mapped;
                         else StatusStories.Insert(0, mapped);
+                        if (ActiveStatusStory?.Id == mapped.Id)
+                        {
+                            ActiveStatusStory = mapped;
+                        }
                         OnPropertyChanged(nameof(HasStatuses));
                     }
                     break;
@@ -5650,7 +5766,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         ActiveCallPhase = call.Phase;
     }
 
-    private static CallEntryItem MapCallEntry(CallEntryDto dto) => new()
+    private CallEntryItem MapCallEntry(CallEntryDto dto) => new()
     {
         Id = dto.Id,
         ChatId = dto.ChatId,
@@ -5659,7 +5775,8 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         IsIncoming = dto.IsIncoming,
         Outcome = dto.Outcome,
         Timestamp = dto.Timestamp,
-        DurationSecs = dto.DurationSecs
+        DurationSecs = dto.DurationSecs,
+        AvatarPath = ResolveKnownAvatarPath(dto.ChatId)
     };
 
     private static string ResolveChatDisplayName(ChatDto dto)

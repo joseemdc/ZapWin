@@ -949,8 +949,29 @@ fn extract_poll_secret(msg: &wa::Message, poll: &wa::message::PollCreationMessag
         .map(|s| s.to_vec())
 }
 
+fn unwrap_message_layers<'a>(mut msg: &'a wa::Message) -> &'a wa::Message {
+    for _ in 0..4 {
+        let base = msg.get_base_message();
+        let next = base
+            .associated_child_message
+            .as_option()
+            .and_then(|f| f.message.as_option())
+            .or_else(|| base.status_mention_message.as_option().and_then(|f| f.message.as_option()))
+            .or_else(|| base.group_status_mention_message.as_option().and_then(|f| f.message.as_option()))
+            .or_else(|| base.status_add_yours.as_option().and_then(|f| f.message.as_option()))
+            .or_else(|| base.group_status_message.as_option().and_then(|f| f.message.as_option()))
+            .or_else(|| base.group_status_message_v2.as_option().and_then(|f| f.message.as_option()));
+        if let Some(inner) = next {
+            msg = inner;
+        } else {
+            return base;
+        }
+    }
+    msg.get_base_message()
+}
+
 fn extract_message(msg: &wa::Message) -> Option<ExtractedMessage> {
-    let base = msg.get_base_message();
+    let base = unwrap_message_layers(msg);
 
     if let Some(conv) = &base.conversation {
         if !conv.is_empty() {
@@ -1534,6 +1555,7 @@ struct Worker {
     avatar_fetch_requested: std::collections::HashSet<String>,
     media_dl_in_flight: std::collections::HashSet<(String, String)>,
     pending_read_self: std::collections::HashSet<(String, String)>,
+    pending_stars: HashMap<(String, String), bool>,
     download_folder: Option<PathBuf>,
     auto_download: bool,
     send_read_receipts: bool,
@@ -1571,6 +1593,7 @@ impl Worker {
             avatar_fetch_requested: std::collections::HashSet::new(),
             media_dl_in_flight: std::collections::HashSet::new(),
             pending_read_self: std::collections::HashSet::new(),
+            pending_stars: HashMap::new(),
             download_folder: None,
             auto_download: true,
             send_read_receipts: true,
@@ -1626,6 +1649,7 @@ impl Worker {
             return;
         };
         let tx = self.internal_tx.clone();
+        let avatar_dir = self.data_dir.join("avatars");
         tokio::spawn(async move {
             let Ok(list) = client.community().list_participating().await else {
                 return;
@@ -1638,32 +1662,39 @@ impl Worker {
                     .clone()
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or_else(|| pretty_jid(&comm_id));
+                let comm_cached = cached_avatar_on_disk(&avatar_dir, &comm_id);
                 let subgroups = client
                     .community()
                     .get_subgroups(&comm.id)
                     .await
                     .unwrap_or_default()
                     .into_iter()
-                    .map(|sg| CommunitySubgroupDto {
-                        id: sg.id.to_non_ad_string(),
-                        name: if sg.subject.trim().is_empty() {
-                            if sg.is_default_sub_group {
-                                "Anuncios".to_owned()
+                    .map(|sg| {
+                        let sg_id = sg.id.to_non_ad_string();
+                        let sg_cached = cached_avatar_on_disk(&avatar_dir, &sg_id);
+                        CommunitySubgroupDto {
+                            id: sg_id,
+                            name: if sg.subject.trim().is_empty() {
+                                if sg.is_default_sub_group {
+                                    "Anuncios".to_owned()
+                                } else {
+                                    "Subgrupo".to_owned()
+                                }
                             } else {
-                                "Subgrupo".to_owned()
-                            }
-                        } else {
-                            sg.subject
-                        },
-                        participant_count: sg.participant_count.unwrap_or(0),
-                        is_announcement: sg.is_default_sub_group,
-                        is_general: sg.is_general_chat,
+                                sg.subject
+                            },
+                            participant_count: sg.participant_count.unwrap_or(0),
+                            is_announcement: sg.is_default_sub_group,
+                            is_general: sg.is_general_chat,
+                            avatar_path: sg_cached,
+                        }
                     })
                     .collect();
                 out.push(CommunityDto {
                     id: comm_id,
                     name,
                     participant_count: comm.participant_count.unwrap_or(0),
+                    avatar_path: comm_cached,
                     subgroups,
                 });
             }
@@ -1676,20 +1707,78 @@ impl Worker {
             return;
         };
         let tx = self.internal_tx.clone();
+        let avatar_dir = self.data_dir.join("avatars");
         tokio::spawn(async move {
             let Ok(list) = client.newsletter().list_subscribed().await else {
                 return;
             };
-            let out: Vec<ChannelDto> = list
-                .into_iter()
-                .map(|n| ChannelDto {
-                    id: n.jid.to_non_ad_string(),
+            let mut out: Vec<ChannelDto> = Vec::with_capacity(list.len());
+            let mut pending_downloads: Vec<(String, Vec<String>)> = Vec::new();
+            for n in list {
+                let id = n.jid.to_non_ad_string();
+                let cached = cached_avatar_on_disk(&avatar_dir, &id);
+                if cached.is_none() {
+                    let mut candidate_urls: Vec<String> = Vec::new();
+                    for raw_opt in [n.preview_url, n.picture_url] {
+                        if let Some(raw_url) = raw_opt.filter(|s| !s.trim().is_empty()) {
+                            let raw_url = raw_url.trim();
+                            if raw_url.starts_with("http://") || raw_url.starts_with("https://") {
+                                candidate_urls.push(raw_url.to_owned());
+                            } else {
+                                let suffix = if raw_url.starts_with('/') {
+                                    raw_url.to_owned()
+                                } else {
+                                    format!("/{raw_url}")
+                                };
+                                candidate_urls.push(format!("https://pps.whatsapp.net{suffix}"));
+                                candidate_urls.push(format!("https://mmg.whatsapp.net{suffix}"));
+                            }
+                        }
+                    }
+                    if !candidate_urls.is_empty() {
+                        pending_downloads.push((id.clone(), candidate_urls));
+                    }
+                }
+                out.push(ChannelDto {
+                    id,
                     name: n.name,
                     description: n.description.unwrap_or_default(),
                     subscriber_count: n.subscriber_count,
-                })
-                .collect();
+                    avatar_path: cached,
+                });
+            }
             let _ = tx.send(InternalEvent::ChannelsLoaded(out));
+
+            for (channel_id, urls) in pending_downloads {
+                let dir_c = avatar_dir.clone();
+                let target = dir_c.join(format!("{}.jpg", short_hash(&channel_id)));
+                let saved = tokio::task::spawn_blocking(move || -> Option<String> {
+                    let _ = std::fs::create_dir_all(&dir_c);
+                    for url in urls {
+                        if let Ok(mut resp) = ureq::get(&url)
+                            .header("User-Agent", "WhatsApp/2.25.0")
+                            .call()
+                        {
+                            if let Ok(bytes) = resp.body_mut().read_to_vec() {
+                                if bytes.len() >= 100 && std::fs::write(&target, &bytes).is_ok() {
+                                    return Some(target.to_string_lossy().into_owned());
+                                }
+                            }
+                        }
+                    }
+                    None
+                })
+                .await
+                .ok()
+                .flatten();
+                if saved.is_some() {
+                    let _ = tx.send(InternalEvent::AvatarFetched {
+                        chat_id: channel_id,
+                        path: saved,
+                        retryable: false,
+                    });
+                }
+            }
         });
     }
 
@@ -1839,6 +1928,7 @@ impl Worker {
         self.avatar_fetch_requested.clear();
         self.media_dl_in_flight.clear();
         self.pending_read_self.clear();
+        self.pending_stars.clear();
 
         if wipe_archive {
             let _ = self.archive.clear_account_data();
@@ -2180,6 +2270,7 @@ impl Worker {
                         (whatsapp_rust::ProfilePictureTarget::Group(&jid), whatsapp_rust::ProfilePictureType::Preview),
                         (whatsapp_rust::ProfilePictureTarget::Community(&jid), whatsapp_rust::ProfilePictureType::Preview),
                         (whatsapp_rust::ProfilePictureTarget::Group(&jid), whatsapp_rust::ProfilePictureType::Full),
+                        (whatsapp_rust::ProfilePictureTarget::Community(&jid), whatsapp_rust::ProfilePictureType::Full),
                     ];
                     for (target, pic_type) in routes {
                         let req = whatsapp_rust::ProfilePictureRequest::new(target, pic_type);
@@ -5121,10 +5212,11 @@ impl Worker {
             }
             InternalEvent::RegularLowRecovered(ok) => {
                 if ok {
-                    let _ = self.archive.set_meta("regular_low_recovered_v1", "1");
+                    let _ = self.archive.set_meta("regular_low_recovered_v2", "1");
                 }
                 self.emit_chats();
                 self.emit_stickers();
+                self.emit_calls();
             }
             InternalEvent::AvatarFetched { chat_id, path, retryable } => {
                 if let Some(p) = path {
@@ -5202,19 +5294,29 @@ impl Worker {
             }
             InternalEvent::StarsRecovered(ok) => {
                 if ok {
-                    let _ = self.archive.set_meta("regular_high_recovered_v3", "1");
+                    let _ = self.archive.set_meta("regular_high_recovered_v4", "1");
                 }
                 self.emit_starred();
                 self.emit_chats();
             }
             InternalEvent::CommunitiesLoaded(communities) => {
+                let mut to_fetch = Vec::new();
                 for c in &communities {
                     let _ = self.archive.upsert_contact_with_priority(&c.id, &c.name, 3);
+                    if c.avatar_path.is_none() {
+                        to_fetch.push(c.id.clone());
+                    }
                     for sg in &c.subgroups {
                         let _ = self.archive.upsert_contact_with_priority(&sg.id, &sg.name, 3);
+                        if sg.avatar_path.is_none() {
+                            to_fetch.push(sg.id.clone());
+                        }
                     }
                 }
                 emit(&OutgoingEvent::Communities { communities });
+                for jid in to_fetch {
+                    self.start_avatar_fetch(jid);
+                }
             }
             InternalEvent::ChannelsLoaded(channels) => {
                 emit(&OutgoingEvent::Channels { channels });
@@ -5604,10 +5706,13 @@ impl Worker {
                     self.start_avatar_fetch(me);
                 }
                 self.spawn_fetch_account_privacy();
-                for chat in existing_chats.iter().take(40) {
+                for chat in existing_chats.iter().take(80) {
                     if chat.avatar_path.is_none() {
                         self.start_avatar_fetch(chat.id.clone());
                     }
+                }
+                for chat in existing_chats.iter().filter(|c| c.is_group && c.avatar_path.is_none()).take(40) {
+                    self.start_avatar_fetch(chat.id.clone());
                 }
 
                 if let Some(client) = self.client.clone() {
@@ -5680,7 +5785,7 @@ impl Worker {
                     }
 
                     // 4. Replay RegularHigh snapshot once to sync muted chats, starred messages & deleted/cleared chats from phone
-                    if self.archive.get_meta("regular_high_recovered_v3").is_none() {
+                    if self.archive.get_meta("regular_high_recovered_v4").is_none() {
                         let tx_stars = self.internal_tx.clone();
                         let client_stars = client.clone();
                         tokio::spawn(async move {
@@ -5697,8 +5802,8 @@ impl Worker {
                         });
                     }
 
-                    // 5. Replay RegularLow snapshot once to sync archived chats, pins, mutes & favorite stickers from phone
-                    if self.archive.get_meta("regular_low_recovered_v1").is_none() {
+                    // 5. Replay RegularLow snapshot once to sync archived chats, pins, mutes, call log & favorite stickers from phone
+                    if self.archive.get_meta("regular_low_recovered_v2").is_none() {
                         let tx_low = self.internal_tx.clone();
                         let client_low = client.clone();
                         tokio::spawn(async move {
@@ -5826,6 +5931,43 @@ impl Worker {
                     if !update.from_full_sync {
                         self.emit_starred();
                     }
+                } else {
+                    self.pending_stars
+                        .insert((chat_id, update.message_id.clone()), starred);
+                }
+            }
+            E::CallLogSync(update) => {
+                let me_jids = self.me_jids();
+                let creator = update.call_creator_jid.to_non_ad_string();
+                if let Some(entry) = call_log_record_to_dto(
+                    &self.archive,
+                    &me_jids,
+                    Some(&creator),
+                    Some(&update.call_id),
+                    Some(update.from_me),
+                    Some(update.timestamp.as_secs()),
+                    &update.record,
+                ) {
+                    let _ = self.archive.upsert_call(&entry);
+                    if !update.from_full_sync {
+                        self.emit_calls();
+                    }
+                }
+            }
+            E::CallLogHistory(hist) => {
+                let me_jids = self.me_jids();
+                let creator = hist.call_creator_jid.as_ref().map(|j| j.to_non_ad_string());
+                if let Some(entry) = call_log_record_to_dto(
+                    &self.archive,
+                    &me_jids,
+                    creator.as_deref(),
+                    None,
+                    hist.from_me,
+                    hist.timestamp.map(|t| t.as_secs()),
+                    &hist.record,
+                ) {
+                    let _ = self.archive.upsert_call(&entry);
+                    self.emit_calls();
                 }
             }
             E::ContactUpdate(update) => {
@@ -5981,6 +6123,7 @@ impl Worker {
                 let auto_download_enabled = self.auto_download;
                 let keep_chats_archived = self.keep_chats_archived;
                 let pending_read_self = &mut self.pending_read_self;
+                let pending_stars = &mut self.pending_stars;
 
                 let _ = self.archive.with_transaction(|archive| {
                     for inbound in batch.messages.iter() {
@@ -6120,15 +6263,33 @@ impl Worker {
 
                         // Route WhatsApp Status / Stories (status@broadcast) into dedicated statuses table
                         if chat_id == "status@broadcast" {
+                            let canonical_sender = if from_me {
+                                "me".to_owned()
+                            } else {
+                                archive.canonical_chat_id(&sender)
+                            };
+                            let resolved_status_name = if from_me {
+                                "Mi estado".to_owned()
+                            } else {
+                                archive
+                                    .contact_name(&canonical_sender)
+                                    .or_else(|| archive.contact_name(&sender))
+                                    .unwrap_or_else(|| sender_name.clone())
+                            };
+                            let inline_thumb = save_status_inline_thumbnail(
+                                &inbound.message,
+                                &data_dir,
+                                &msg_id,
+                            );
                             let status_dto = StatusUpdateDto {
                                 id: msg_id.clone(),
-                                sender_jid: sender.clone(),
-                                sender_name: sender_name.clone(),
+                                sender_jid: canonical_sender.clone(),
+                                sender_name: resolved_status_name,
                                 from_me,
                                 timestamp: info.timestamp.as_secs(),
                                 kind: ext.kind.clone(),
                                 text: ext.text.clone(),
-                                media_path: None,
+                                media_path: inline_thumb,
                                 media_mime: ext.media_mime.clone(),
                                 background_argb: ext.background_argb,
                                 is_viewed: from_me,
@@ -6137,7 +6298,7 @@ impl Worker {
                             events_to_emit.push(OutgoingEvent::StatusAdded { status: status_dto });
 
                             if ext.kind == "image" && ext.media_size.unwrap_or(0) <= 8 * 1024 * 1024 {
-                                if let Some(img) = inbound.message.get_base_message().image_message.as_option() {
+                                if let Some(img) = unwrap_message_layers(&inbound.message).image_message.as_option() {
                                     status_downloads.push((msg_id, img.clone()));
                                 }
                             }
@@ -6208,7 +6369,9 @@ impl Worker {
                             media_size: if mask_view_once { None } else { ext.media_size },
                             media_duration_secs: if mask_view_once { None } else { ext.media_duration_secs },
                             is_edited: false,
-                            is_starred: false,
+                            is_starred: pending_stars
+                                .remove(&(chat_id.clone(), msg_id.clone()))
+                                .unwrap_or(false),
                             has_downloadable_media: !mask_view_once && ext.has_downloadable_media,
                             poll: poll_dto,
                             latitude: if mask_view_once { None } else { ext.latitude },
@@ -6731,12 +6894,16 @@ impl Worker {
                     });
                 }
                 let compressed = lazy.compressed_bytes().clone();
-                let parsed = tokio::task::spawn_blocking(move || parse_history_chunk(&compressed)).await;
-                if let Ok(Ok((lid_pns, contacts, chats, messages, statuses, history_receipts))) = parsed {
+                let data_dir_h = self.data_dir.clone();
+                let parsed = tokio::task::spawn_blocking(move || parse_history_chunk(&compressed, &data_dir_h)).await;
+                if let Ok(Ok((lid_pns, contacts, chats, messages, statuses, history_receipts, call_records, status_img_dls))) = parsed {
                     let me_jids = self.me_jids();
                     let open_chat_id = self.open_chat_id.clone();
                     let mut open_chat_new_msgs: Vec<MessageDto> = Vec::new();
                     let mut any_status = false;
+                    let mut any_starred = false;
+                    let mut any_call = false;
+                    let pending_stars = &mut self.pending_stars;
 
                     let _ = self.archive.with_transaction(|archive| {
                         for (lid, pn) in lid_pns {
@@ -6774,6 +6941,12 @@ impl Worker {
 
                         for (mut msg, raw, poll) in messages {
                             msg.chat_id = archive.canonical_chat_id(&msg.chat_id);
+                            if let Some(st_val) = pending_stars.remove(&(msg.chat_id.clone(), msg.id.clone())) {
+                                msg.is_starred = st_val;
+                            }
+                            if msg.is_starred {
+                                any_starred = true;
+                            }
                             if !msg.from_me {
                                 if let Some(resolved_sender) = archive.contact_name(&msg.sender) {
                                     msg.sender_name = resolved_sender;
@@ -6819,12 +6992,29 @@ impl Worker {
 
                         for mut st in statuses {
                             if !st.from_me {
+                                st.sender_jid = archive.canonical_chat_id(&st.sender_jid);
                                 if let Some(resolved) = archive.contact_name(&st.sender_jid) {
                                     st.sender_name = resolved;
                                 }
                             }
                             if archive.upsert_status(&st).is_ok() {
                                 any_status = true;
+                            }
+                        }
+
+                        for rec in call_records {
+                            if let Some(entry) = call_log_record_to_dto(
+                                archive,
+                                &me_jids,
+                                None,
+                                None,
+                                None,
+                                None,
+                                &rec,
+                            ) {
+                                if archive.upsert_call(&entry).is_ok() {
+                                    any_call = true;
+                                }
                             }
                         }
 
@@ -6844,6 +7034,44 @@ impl Worker {
                     }
                     if any_status {
                         self.emit_statuses();
+                    }
+                    if any_starred {
+                        self.emit_starred();
+                    }
+                    if any_call {
+                        self.emit_calls();
+                    }
+
+                    if !status_img_dls.is_empty() {
+                        if let Some(client) = self.client.clone() {
+                            let status_dir = self.data_dir.join("statuses");
+                            let tx = self.internal_tx.clone();
+                            let sem = self.media_dl_sem.clone();
+                            for (msg_id, img) in status_img_dls {
+                                let client_c = client.clone();
+                                let status_dir_c = status_dir.clone();
+                                let tx_c = tx.clone();
+                                let sem_c = sem.clone();
+                                let clean_id: String = msg_id
+                                    .chars()
+                                    .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                                    .collect();
+                                let target = status_dir_c.join(format!("{clean_id}.jpg"));
+                                tokio::spawn(async move {
+                                    let _permit = sem_c.acquire_owned().await.ok();
+                                    if tokio::fs::create_dir_all(&status_dir_c).await.is_ok() {
+                                        if let Ok(file) = std::fs::File::create(&target) {
+                                            if client_c.download_to_writer(&img, file, Default::default()).await.is_ok() {
+                                                let _ = tx_c.send(InternalEvent::StatusMediaDownloaded {
+                                                    status_id: msg_id,
+                                                    path: target.to_string_lossy().into_owned(),
+                                                });
+                                            }
+                                        }
+                                    }
+                                });
+                            }
+                        }
                     }
 
                     // Push newly arrived on-demand / history-sync messages straight into the open conversation!
@@ -6882,14 +7110,205 @@ type HistoryBatch = (
     Vec<HistoryMessageItem>,
     Vec<StatusUpdateDto>,
     Vec<HistoryReceiptItem>,
+    Vec<wa::CallLogRecord>,
+    Vec<(String, wa::message::ImageMessage)>,
 );
 
-fn parse_history_chunk(compressed: &[u8]) -> Result<HistoryBatch, String> {
+fn cached_avatar_on_disk(avatar_dir: &Path, jid: &str) -> Option<String> {
+    let p = avatar_dir.join(format!("{}.jpg", short_hash(jid)));
+    if let Ok(meta) = std::fs::metadata(&p) {
+        if meta.len() > 0 {
+            return Some(p.to_string_lossy().into_owned());
+        }
+    }
+    None
+}
+
+fn save_status_inline_thumbnail(msg: &wa::Message, data_dir: &Path, status_id: &str) -> Option<String> {
+    let base = unwrap_message_layers(msg);
+    let thumb_bytes = base
+        .image_message
+        .as_option()
+        .and_then(|m| m.jpeg_thumbnail.as_deref())
+        .or_else(|| base.video_message.as_option().and_then(|m| m.jpeg_thumbnail.as_deref()))?;
+    if thumb_bytes.len() < 32 {
+        return None;
+    }
+    let dir = data_dir.join("statuses");
+    let _ = std::fs::create_dir_all(&dir);
+    let clean_id: String = status_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect();
+    let target = dir.join(format!("{clean_id}_thumb.jpg"));
+    if std::fs::write(&target, thumb_bytes).is_ok() {
+        Some(target.to_string_lossy().into_owned())
+    } else {
+        None
+    }
+}
+
+fn call_log_record_to_dto(
+    archive: &Archive,
+    me_jids: &[String],
+    fallback_creator: Option<&str>,
+    fallback_call_id: Option<&str>,
+    from_me_hint: Option<bool>,
+    ts_hint: Option<i64>,
+    record: &wa::CallLogRecord,
+) -> Option<CallEntryDto> {
+    let raw_creator = record
+        .call_creator_jid
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .or(fallback_creator)
+        .unwrap_or_default();
+    let norm_creator = if raw_creator.is_empty() {
+        String::new()
+    } else {
+        archive.canonical_chat_id(raw_creator)
+    };
+    let creator_is_me = !norm_creator.is_empty()
+        && (me_jids.iter().any(|m| m == &norm_creator || m == raw_creator));
+    let from_me = from_me_hint.unwrap_or(creator_is_me);
+
+    let mut chat_id = if let Some(group) = record.group_jid.as_deref().filter(|s| !s.is_empty()) {
+        archive.canonical_chat_id(group)
+    } else if !from_me && !norm_creator.is_empty() {
+        norm_creator.clone()
+    } else {
+        record
+            .participants
+            .iter()
+            .filter_map(|p| p.user_jid.as_deref())
+            .filter(|s| !s.is_empty())
+            .map(|s| archive.canonical_chat_id(s))
+            .find(|j| !me_jids.iter().any(|m| m == j))
+            .unwrap_or_else(|| norm_creator.clone())
+    };
+    if chat_id.is_empty() {
+        return None;
+    }
+    chat_id = archive.canonical_chat_id(&chat_id);
+
+    let ts = record
+        .start_time
+        .filter(|&v| v > 0)
+        .or(ts_hint.filter(|&v| v > 0))
+        .unwrap_or_else(now_unix);
+    let call_id = record
+        .call_id
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .or(fallback_call_id)
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("sync_{}_{}", short_hash(&chat_id), ts));
+
+    let duration_secs = record.duration.unwrap_or(0).max(0) as u32;
+    let outcome = match record.call_result {
+        Some(wa::call_log_record::CallResult::MISSED)
+        | Some(wa::call_log_record::CallResult::UNAVAILABLE)
+        | Some(wa::call_log_record::CallResult::ABANDONED) => "missed",
+        Some(wa::call_log_record::CallResult::REJECTED)
+        | Some(wa::call_log_record::CallResult::CANCELLED)
+        | Some(wa::call_log_record::CallResult::FAILED) => "rejected",
+        Some(wa::call_log_record::CallResult::ONGOING) => "active",
+        _ => {
+            if duration_secs == 0 && !from_me {
+                "missed"
+            } else {
+                "ended"
+            }
+        }
+    };
+
+    let peer_name = archive
+        .get_chat(&chat_id)
+        .ok()
+        .flatten()
+        .map(|c| c.name)
+        .or_else(|| archive.contact_name(&chat_id))
+        .unwrap_or_else(|| pretty_jid(&chat_id));
+
+    Some(CallEntryDto {
+        id: call_id,
+        chat_id,
+        peer_name,
+        is_video: record.is_video.unwrap_or(false),
+        is_incoming: !from_me,
+        outcome: outcome.to_owned(),
+        timestamp: ts,
+        duration_secs,
+    })
+}
+
+fn extract_status_from_web_msg(
+    web_msg: &wa::WebMessageInfo,
+    status_cutoff: i64,
+    data_dir: &Path,
+) -> Option<(StatusUpdateDto, Option<wa::message::ImageMessage>)> {
+    let key = web_msg.key.as_option()?;
+    let id = key.id.clone().filter(|s| !s.is_empty())?;
+    let ts = web_msg.message_timestamp.unwrap_or(0) as i64;
+    if ts < status_cutoff {
+        return None;
+    }
+    let body = web_msg.message.as_option()?;
+    let ext = extract_message(body)?;
+    let from_me = key.from_me.unwrap_or(false);
+    let sender_jid = if from_me {
+        "me".to_owned()
+    } else {
+        key.participant
+            .clone()
+            .or_else(|| web_msg.participant.clone())
+            .or_else(|| key.remote_jid.clone().filter(|j| j != "status@broadcast"))
+            .unwrap_or_default()
+    };
+    if sender_jid.is_empty() {
+        return None;
+    }
+    let sender_name = if from_me {
+        "Mi estado".to_owned()
+    } else {
+        web_msg
+            .push_name
+            .clone()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| pretty_jid(&sender_jid))
+    };
+    let inline_thumb = save_status_inline_thumbnail(body, data_dir, &id);
+    let img_dl = if ext.kind == "image" && ext.media_size.unwrap_or(0) <= 8 * 1024 * 1024 {
+        unwrap_message_layers(body).image_message.as_option().cloned()
+    } else {
+        None
+    };
+    Some((
+        StatusUpdateDto {
+            id,
+            sender_jid,
+            sender_name,
+            from_me,
+            timestamp: ts,
+            kind: ext.kind,
+            text: ext.text,
+            media_path: inline_thumb,
+            media_mime: ext.media_mime,
+            background_argb: ext.background_argb,
+            is_viewed: from_me,
+        },
+        img_dl,
+    ))
+}
+
+fn parse_history_chunk(compressed: &[u8], data_dir: &Path) -> Result<HistoryBatch, String> {
     let mut stream = HistorySyncStream::new(compressed, MAX_DECOMPRESSED);
     let mut lid_pns = Vec::new();
     let mut chats = Vec::new();
     let mut messages = Vec::new();
     let mut statuses = Vec::new();
+    let mut status_seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut status_img_dls: Vec<(String, wa::message::ImageMessage)> = Vec::new();
     let mut history_receipts = Vec::new();
     let status_cutoff = now_unix().saturating_sub(24 * 3600);
 
@@ -6903,49 +7322,16 @@ fn parse_history_chunk(compressed: &[u8]) -> Result<HistoryBatch, String> {
         }
         if chat_id == "status@broadcast" {
             for entry in &conv.messages {
-                let Some(web_msg) = entry.message.as_option() else { continue };
-                let Some(key) = web_msg.key.as_option() else { continue };
-                let Some(id) = key.id.clone().filter(|s| !s.is_empty()) else { continue };
-                let ts = web_msg.message_timestamp.unwrap_or(0) as i64;
-                if ts < status_cutoff {
-                    continue;
+                if let Some(web_msg) = entry.message.as_option() {
+                    if let Some((st, img_dl)) = extract_status_from_web_msg(web_msg, status_cutoff, data_dir) {
+                        if status_seen.insert(st.id.clone()) {
+                            if let Some(img) = img_dl {
+                                status_img_dls.push((st.id.clone(), img));
+                            }
+                            statuses.push(st);
+                        }
+                    }
                 }
-                let Some(body) = web_msg.message.as_option() else { continue };
-                let Some(ext) = extract_message(body) else { continue };
-                let from_me = key.from_me.unwrap_or(false);
-                let sender_jid = if from_me {
-                    "me".to_owned()
-                } else {
-                    key.participant
-                        .clone()
-                        .or_else(|| web_msg.participant.clone())
-                        .unwrap_or_default()
-                };
-                if sender_jid.is_empty() {
-                    continue;
-                }
-                let sender_name = if from_me {
-                    "Mi estado".to_owned()
-                } else {
-                    web_msg
-                        .push_name
-                        .clone()
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or_else(|| pretty_jid(&sender_jid))
-                };
-                statuses.push(StatusUpdateDto {
-                    id,
-                    sender_jid,
-                    sender_name,
-                    from_me,
-                    timestamp: ts,
-                    kind: ext.kind,
-                    text: ext.text,
-                    media_path: None,
-                    media_mime: ext.media_mime,
-                    background_argb: ext.background_argb,
-                    is_viewed: from_me,
-                });
             }
             continue;
         }
@@ -7055,7 +7441,7 @@ fn parse_history_chunk(compressed: &[u8]) -> Result<HistoryBatch, String> {
                     media_size: if mask_vo { None } else { ext.media_size },
                     media_duration_secs: if mask_vo { None } else { ext.media_duration_secs },
                     is_edited: false,
-                    is_starred: false,
+                    is_starred: web_msg.starred.unwrap_or(false),
                     has_downloadable_media: !mask_vo && ext.has_downloadable_media,
                     poll: poll_dto,
                     latitude: if mask_vo { None } else { ext.latitude },
@@ -7088,6 +7474,16 @@ fn parse_history_chunk(compressed: &[u8]) -> Result<HistoryBatch, String> {
     }
 
     let remainder = stream.remainder().map_err(|e| e.to_string())?;
+    for web_msg in &remainder.status_v3_messages {
+        if let Some((st, img_dl)) = extract_status_from_web_msg(web_msg, status_cutoff, data_dir) {
+            if status_seen.insert(st.id.clone()) {
+                if let Some(img) = img_dl {
+                    status_img_dls.push((st.id.clone(), img));
+                }
+                statuses.push(st);
+            }
+        }
+    }
     let contacts = remainder
         .pushnames
         .iter()
@@ -7098,8 +7494,9 @@ fn parse_history_chunk(compressed: &[u8]) -> Result<HistoryBatch, String> {
             lid_pns.push((lid.clone(), pn.clone()));
         }
     }
+    let call_records = remainder.call_log_records;
 
-    Ok((lid_pns, contacts, chats, messages, statuses, history_receipts))
+    Ok((lid_pns, contacts, chats, messages, statuses, history_receipts, call_records, status_img_dls))
 }
 
 async fn fetch_privacy_into_channel(

@@ -48,6 +48,7 @@ public sealed class AppSettingsData
     [JsonPropertyName("active_account_id")] public string ActiveAccountId { get; set; } = "default";
     [JsonPropertyName("accounts")] public List<AccountProfile> Accounts { get; set; } = [];
     [JsonPropertyName("theme_index")] public int ThemeIndex { get; set; }
+    [JsonPropertyName("window_material")] public string WindowMaterial { get; set; } = "mica";
     [JsonPropertyName("notifications_enabled")] public bool NotificationsEnabled { get; set; } = true;
     [JsonPropertyName("minimize_to_tray")] public bool MinimizeToTray { get; set; } = true;
     [JsonPropertyName("pin_salt")] public string? PinSalt { get; set; }

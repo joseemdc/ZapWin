@@ -1,8 +1,10 @@
 using System.ComponentModel;
+using System.Numerics;
 using System.Runtime.InteropServices.WindowsRuntime;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
@@ -46,6 +48,8 @@ public sealed partial class MainPage : Page
     private MainWindow? _hostWindow;
     private WriteableBitmap? _remoteVideoBitmap;
     private WriteableBitmap? _localVideoBitmap;
+    private bool _railIndicatorInitialized;
+    private float _railIndicatorY;
 
     public MainPageViewModel Vm { get; } = new();
 
@@ -57,12 +61,16 @@ public sealed partial class MainPage : Page
         Vm.ScrollToBottomRequested += OnScrollToBottomRequested;
         Vm.ScrollToMessageRequested += OnScrollToMessageRequested;
         Vm.ThemeChangeRequested += OnThemeChangeRequested;
+        Vm.WindowMaterialChangeRequested += OnWindowMaterialChangeRequested;
         Vm.BringWindowToFrontRequested += OnBringWindowToFrontRequested;
         Vm.ExitApplicationRequested += OnExitApplicationRequested;
         Vm.LightboxVideoSourceChanged += OnLightboxVideoSourceChanged;
         Vm.LocalVideoFrameReady += OnLocalVideoFrameReady;
         Vm.RemoteVideoFrameReady += OnRemoteVideoFrameReady;
         Vm.PropertyChanged += OnVmPropertyChanged;
+
+        NavRailGrid.Loaded += OnNavRailLoaded;
+        NavRailGrid.SizeChanged += OnNavRailSizeChanged;
 
         ChatListResizer.ResizeDelta += OnChatListResizeDelta;
         ChatListResizer.ResizeCompleted += () => Vm.SavedChatListWidth = ChatsPaneColumn.Width.Value;
@@ -100,11 +108,125 @@ public sealed partial class MainPage : Page
         await Vm.InitializeAsync(DispatcherQueue);
         ChatsPaneColumn.Width = new GridLength(Vm.SavedChatListWidth);
         Vm.UpdateEffectiveDarkTheme(ActualTheme == ElementTheme.Dark);
+        UpdateRailSelectionIndicator(animate: false);
     }
 
     private void OnActualThemeChanged(FrameworkElement sender, object args)
     {
         Vm.UpdateEffectiveDarkTheme(ActualTheme == ElementTheme.Dark);
+        UpdateRailSelectionIndicator(animate: false);
+    }
+
+    private void OnNavRailLoaded(object sender, RoutedEventArgs e)
+    {
+        UpdateRailSelectionIndicator(animate: false);
+    }
+
+    private void OnNavRailSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        UpdateRailSelectionIndicator(animate: false);
+    }
+
+    private void UpdateRailSelectionIndicator(bool animate)
+    {
+        if (NavRailGrid is null || RailSelectionIndicator is null) return;
+
+        Button[] allRailButtons =
+        [
+            NavChatsButton,
+            NavArchivedButton,
+            NavCallsButton,
+            NavStatusesButton,
+            NavStarredButton,
+            NavCommunitiesButton,
+            NavSettingsButton
+        ];
+
+        Button? targetBtn = Vm.ActiveSection switch
+        {
+            NavSection.Chats or NavSection.Unread => NavChatsButton,
+            NavSection.Archived => NavArchivedButton,
+            NavSection.Calls => NavCallsButton,
+            NavSection.Statuses => NavStatusesButton,
+            NavSection.Starred => NavStarredButton,
+            NavSection.Communities => NavCommunitiesButton,
+            NavSection.Settings or NavSection.Wallpaper => NavSettingsButton,
+            _ => null
+        };
+
+        var activeBg = ActualTheme == ElementTheme.Dark
+            ? new SolidColorBrush(Color.FromArgb(0x16, 0xFF, 0xFF, 0xFF))
+            : new SolidColorBrush(Color.FromArgb(0x0F, 0x00, 0x00, 0x00));
+
+        foreach (var btn in allRailButtons)
+        {
+            if (btn is null) continue;
+            if (ReferenceEquals(btn, targetBtn))
+            {
+                btn.Background = activeBg;
+            }
+            else
+            {
+                btn.ClearValue(Control.BackgroundProperty);
+            }
+        }
+
+        if (targetBtn is null || targetBtn.ActualHeight <= 0 || NavRailGrid.ActualHeight <= 0)
+        {
+            RailSelectionIndicator.Opacity = 0;
+            return;
+        }
+
+        Windows.Foundation.Point pt;
+        try
+        {
+            pt = targetBtn.TransformToVisual(NavRailGrid)
+                .TransformPoint(new Windows.Foundation.Point(0, (targetBtn.ActualHeight - RailSelectionIndicator.Height) / 2.0));
+        }
+        catch
+        {
+            return;
+        }
+
+        float targetX = (float)pt.X;
+        float targetY = (float)pt.Y;
+
+        ElementCompositionPreview.SetIsTranslationEnabled(RailSelectionIndicator, true);
+        var visual = ElementCompositionPreview.GetElementVisual(RailSelectionIndicator);
+        visual.CenterPoint = new Vector3((float)(RailSelectionIndicator.Width / 2.0), (float)(RailSelectionIndicator.Height / 2.0), 0f);
+        RailSelectionIndicator.Opacity = 1;
+
+        if (!animate || !_railIndicatorInitialized || MathF.Abs(targetY - _railIndicatorY) < 0.5f)
+        {
+            visual.StopAnimation("Translation");
+            visual.StopAnimation("Scale");
+            visual.Properties.InsertVector3("Translation", new Vector3(targetX, targetY, 0f));
+            visual.Scale = Vector3.One;
+            _railIndicatorY = targetY;
+            _railIndicatorInitialized = true;
+            return;
+        }
+
+        var compositor = visual.Compositor;
+        var duration = TimeSpan.FromMilliseconds(260);
+        var easeOut = compositor.CreateCubicBezierEasingFunction(new Vector2(0.0f, 0.0f), new Vector2(0.0f, 1.0f));
+
+        var translateAnim = compositor.CreateVector3KeyFrameAnimation();
+        translateAnim.InsertKeyFrame(0.0f, new Vector3(targetX, _railIndicatorY, 0f));
+        translateAnim.InsertKeyFrame(1.0f, new Vector3(targetX, targetY, 0f), easeOut);
+        translateAnim.Duration = duration;
+
+        float dist = MathF.Abs(targetY - _railIndicatorY);
+        float stretchY = Math.Clamp(1.0f + dist / 52.0f, 1.35f, 3.0f);
+        var scaleAnim = compositor.CreateVector3KeyFrameAnimation();
+        scaleAnim.InsertKeyFrame(0.0f, Vector3.One);
+        scaleAnim.InsertKeyFrame(0.30f, new Vector3(1f, stretchY, 1f), easeOut);
+        scaleAnim.InsertKeyFrame(1.0f, Vector3.One, easeOut);
+        scaleAnim.Duration = duration;
+
+        visual.StartAnimation("Translation", translateAnim);
+        visual.StartAnimation("Scale", scaleAnim);
+        _railIndicatorY = targetY;
     }
 
     private void OnVmPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -116,6 +238,7 @@ public sealed partial class MainPage : Page
         else if (e.PropertyName == nameof(MainPageViewModel.ActiveSection))
         {
             EmojiStickerFlyout.Hide();
+            UpdateRailSelectionIndicator(animate: true);
         }
     }
 
@@ -123,6 +246,11 @@ public sealed partial class MainPage : Page
     {
         _hostWindow?.ApplyTheme(theme);
         Vm.UpdateEffectiveDarkTheme(ActualTheme == ElementTheme.Dark);
+    }
+
+    private void OnWindowMaterialChangeRequested(string material)
+    {
+        _hostWindow?.ApplyWindowMaterial(material);
     }
     private void OnBringWindowToFrontRequested() => _hostWindow?.BringToFront();
     private void OnExitApplicationRequested() => _hostWindow?.RequestExit();
@@ -2862,12 +2990,15 @@ public sealed partial class MainPage : Page
         Vm.ScrollToBottomRequested -= OnScrollToBottomRequested;
         Vm.ScrollToMessageRequested -= OnScrollToMessageRequested;
         Vm.ThemeChangeRequested -= OnThemeChangeRequested;
+        Vm.WindowMaterialChangeRequested -= OnWindowMaterialChangeRequested;
         Vm.BringWindowToFrontRequested -= OnBringWindowToFrontRequested;
         Vm.ExitApplicationRequested -= OnExitApplicationRequested;
         Vm.LightboxVideoSourceChanged -= OnLightboxVideoSourceChanged;
         Vm.LocalVideoFrameReady -= OnLocalVideoFrameReady;
         Vm.RemoteVideoFrameReady -= OnRemoteVideoFrameReady;
         Vm.PropertyChanged -= OnVmPropertyChanged;
+        NavRailGrid.Loaded -= OnNavRailLoaded;
+        NavRailGrid.SizeChanged -= OnNavRailSizeChanged;
         CancelActiveVideoEditorOverlay();
         CloseYouTubeMiniPlayer();
         try { _lightboxCts?.Cancel(); _lightboxCts?.Dispose(); } catch { }

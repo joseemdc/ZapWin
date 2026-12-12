@@ -1569,18 +1569,35 @@
             <!-- COLUMN 0: LEFT NAVIGATION RAIL -->
             <Border
                 Grid.Column="0"
+                Padding="0,12"
                 Background="{ThemeResource RailSurfaceBrush}"
                 BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
                 BorderThickness="0,1,1,0">
-                <Grid Padding="0,12">
+                <Grid x:Name="NavRailGrid">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="*" />
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
 
+                    <!-- Native Windows 11 animated navigation selection indicator pill -->
+                    <Border
+                        x:Name="RailSelectionIndicator"
+                        Grid.Row="0"
+                        Grid.RowSpan="2"
+                        Width="3"
+                        Height="16"
+                        HorizontalAlignment="Left"
+                        VerticalAlignment="Top"
+                        Canvas.ZIndex="10"
+                        Background="{ThemeResource BrandAccentBrush}"
+                        CornerRadius="1.5"
+                        IsHitTestVisible="False"
+                        Opacity="0" />
+
                     <StackPanel Grid.Row="0" Spacing="6">
                         <Grid>
                             <Button
+                                x:Name="NavChatsButton"
                                 AutomationProperties.AutomationId="NavChatsButton"
                                 AutomationProperties.Name="Chats"
                                 Command="{x:Bind Vm.SelectNavSectionCommand}"
@@ -1600,6 +1617,7 @@
                         </Grid>
 
                         <Button
+                            x:Name="NavArchivedButton"
                             AutomationProperties.AutomationId="NavArchivedButton"
                             AutomationProperties.Name="Archivados"
                             Command="{x:Bind Vm.SelectNavSectionCommand}"
@@ -1610,6 +1628,7 @@
                         </Button>
 
                         <Button
+                            x:Name="NavCallsButton"
                             AutomationProperties.AutomationId="NavCallsButton"
                             AutomationProperties.Name="Llamadas"
                             Command="{x:Bind Vm.SelectNavSectionCommand}"
@@ -1620,6 +1639,7 @@
                         </Button>
 
                         <Button
+                            x:Name="NavStatusesButton"
                             AutomationProperties.AutomationId="NavStatusesButton"
                             AutomationProperties.Name="Estados"
                             Command="{x:Bind Vm.SelectNavSectionCommand}"
@@ -1643,6 +1663,7 @@
                         </Button>
 
                         <Button
+                            x:Name="NavStarredButton"
                             AutomationProperties.AutomationId="NavStarredButton"
                             AutomationProperties.Name="Mensajes destacados"
                             Command="{x:Bind Vm.SelectNavSectionCommand}"
@@ -1653,6 +1674,7 @@
                         </Button>
 
                         <Button
+                            x:Name="NavCommunitiesButton"
                             AutomationProperties.AutomationId="NavCommunitiesButton"
                             AutomationProperties.Name="Comunidades y Canales"
                             Command="{x:Bind Vm.SelectNavSectionCommand}"
@@ -1675,6 +1697,7 @@
                         </Button>
 
                         <Button
+                            x:Name="NavSettingsButton"
                             AutomationProperties.AutomationId="NavSettingsButton"
                             AutomationProperties.Name="Ajustes"
                             Command="{x:Bind Vm.SelectNavSectionCommand}"
@@ -3839,7 +3862,7 @@
                                             <TextBlock
                                                 FontSize="12"
                                                 Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                                Text="Usa los pinceles Fluent y el fondo Mica del sistema." />
+                                                Text="Usa los pinceles Fluent y el material de ventana de Windows 11." />
                                         </StackPanel>
                                         <ComboBox
                                             Grid.Column="1"
@@ -4616,6 +4639,57 @@
                                 </StackPanel>
                             </Border>
 
+                            <!-- Experimental -->
+                            <Border
+                                Padding="20"
+                                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                BorderThickness="1"
+                                CornerRadius="8"
+                                Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.ShowSettingsExperimentalCard), Mode=OneWay}">
+                                <StackPanel Spacing="14">
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <TextBlock Style="{StaticResource SubtitleTextBlockStyle}" Text="Experimental" />
+                                        <Border
+                                            Padding="8,2"
+                                            VerticalAlignment="Center"
+                                            Background="{ThemeResource SubtleFillColorSecondaryBrush}"
+                                            CornerRadius="10">
+                                            <TextBlock
+                                                FontSize="11"
+                                                FontWeight="SemiBold"
+                                                Foreground="{ThemeResource BrandAccentBrush}"
+                                                Text="Windows 11" />
+                                        </Border>
+                                    </StackPanel>
+
+                                    <Grid ColumnSpacing="16">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Spacing="2">
+                                            <TextBlock FontWeight="SemiBold" Text="Material de ventana" />
+                                            <TextBlock
+                                                FontSize="12"
+                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                Text="Elige el efecto nativo de transparencia de Windows (Mica, Mica Alt o Acrylic)."
+                                                TextWrapping="Wrap" />
+                                        </StackPanel>
+                                        <ComboBox
+                                            Grid.Column="1"
+                                            MinWidth="180"
+                                            VerticalAlignment="Center"
+                                            AutomationProperties.AutomationId="WindowMaterialComboBox"
+                                            SelectedIndex="{x:Bind Vm.SelectedWindowMaterialIndex, Mode=TwoWay}">
+                                            <ComboBoxItem Content="Mica (predeterminado)" />
+                                            <ComboBoxItem Content="Mica Alt" />
+                                            <ComboBoxItem Content="Acrylic (translúcido)" />
+                                        </ComboBox>
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+
                             <!-- Acerca de y atajos -->
                             <Border
                                 Padding="20"
@@ -5018,7 +5092,8 @@
                                                 Width="40"
                                                 Height="40"
                                                 DisplayName="{x:Bind PeerName, Mode=OneWay}"
-                                                Initials="{x:Bind Initials, Mode=OneWay}" />
+                                                Initials="{x:Bind Initials, Mode=OneWay}"
+                                                ProfilePicture="{x:Bind AvatarImage, Mode=OneWay}" />
 
                                             <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
                                                 <TextBlock FontSize="14" FontWeight="SemiBold" Text="{x:Bind PeerName, Mode=OneWay}" />
@@ -5384,18 +5459,24 @@
                                                             <ColumnDefinition Width="Auto" />
                                                             <ColumnDefinition Width="*" />
                                                         </Grid.ColumnDefinitions>
-                                                        <Border
-                                                            Width="42"
-                                                            Height="42"
-                                                            Background="{ThemeResource BrandAccentBrush}"
-                                                            CornerRadius="10">
-                                                            <FontIcon
-                                                                HorizontalAlignment="Center"
-                                                                VerticalAlignment="Center"
-                                                                FontSize="18"
-                                                                Foreground="White"
-                                                                Glyph="&#xE902;" />
-                                                        </Border>
+                                                        <Grid Width="42" Height="42">
+                                                            <Border
+                                                                Background="{ThemeResource BrandAccentBrush}"
+                                                                CornerRadius="10"
+                                                                Visibility="{x:Bind local:MainPage.InvertBoolToVisibility(HasAvatarImage), Mode=OneWay}">
+                                                                <FontIcon
+                                                                    HorizontalAlignment="Center"
+                                                                    VerticalAlignment="Center"
+                                                                    FontSize="18"
+                                                                    Foreground="White"
+                                                                    Glyph="&#xE902;" />
+                                                            </Border>
+                                                            <Border
+                                                                CornerRadius="10"
+                                                                Visibility="{x:Bind local:MainPage.BoolToVisibility(HasAvatarImage), Mode=OneWay}">
+                                                                <Image Source="{x:Bind AvatarImage, Mode=OneWay}" Stretch="UniformToFill" />
+                                                            </Border>
+                                                        </Grid>
                                                         <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
                                                             <TextBlock FontSize="15" FontWeight="SemiBold" Text="{x:Bind Name, Mode=OneWay}" />
                                                             <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="{x:Bind Subtitle, Mode=OneWay}" />
@@ -5421,10 +5502,26 @@
                                                                             <ColumnDefinition Width="*" />
                                                                             <ColumnDefinition Width="Auto" />
                                                                         </Grid.ColumnDefinitions>
-                                                                        <FontIcon
-                                                                            FontSize="15"
-                                                                            Foreground="{ThemeResource BrandAccentBrush}"
-                                                                            Glyph="{x:Bind IconGlyph, Mode=OneWay}" />
+                                                                        <Grid Width="30" Height="30" VerticalAlignment="Center">
+                                                                            <Border
+                                                                                Background="{ThemeResource SubtleFillColorSecondaryBrush}"
+                                                                                CornerRadius="15"
+                                                                                Visibility="{x:Bind local:MainPage.InvertBoolToVisibility(HasAvatarImage), Mode=OneWay}">
+                                                                                <FontIcon
+                                                                                    HorizontalAlignment="Center"
+                                                                                    VerticalAlignment="Center"
+                                                                                    FontSize="14"
+                                                                                    Foreground="{ThemeResource BrandAccentBrush}"
+                                                                                    Glyph="{x:Bind IconGlyph, Mode=OneWay}" />
+                                                                            </Border>
+                                                                            <PersonPicture
+                                                                                Width="30"
+                                                                                Height="30"
+                                                                                DisplayName="{x:Bind Name, Mode=OneWay}"
+                                                                                Initials="{x:Bind Initials, Mode=OneWay}"
+                                                                                ProfilePicture="{x:Bind AvatarImage, Mode=OneWay}"
+                                                                                Visibility="{x:Bind local:MainPage.BoolToVisibility(HasAvatarImage), Mode=OneWay}" />
+                                                                        </Grid>
                                                                         <StackPanel Grid.Column="1" Spacing="1">
                                                                             <TextBlock FontSize="13" FontWeight="SemiBold" Text="{x:Bind Name, Mode=OneWay}" />
                                                                             <TextBlock FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="{x:Bind MetaLabel, Mode=OneWay}" />
@@ -5487,7 +5584,12 @@
                                                     <ColumnDefinition Width="Auto" />
                                                     <ColumnDefinition Width="*" />
                                                 </Grid.ColumnDefinitions>
-                                                <PersonPicture Width="36" Height="36" DisplayName="{x:Bind Name, Mode=OneWay}" Initials="{x:Bind Initials, Mode=OneWay}" />
+                                                <PersonPicture
+                                                    Width="36"
+                                                    Height="36"
+                                                    DisplayName="{x:Bind Name, Mode=OneWay}"
+                                                    Initials="{x:Bind Initials, Mode=OneWay}"
+                                                    ProfilePicture="{x:Bind AvatarImage, Mode=OneWay}" />
                                                 <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
                                                     <TextBlock FontSize="13" FontWeight="SemiBold" MaxLines="1" Text="{x:Bind Name, Mode=OneWay}" TextTrimming="CharacterEllipsis" />
                                                     <TextBlock FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="{x:Bind SubscribersLabel, Mode=OneWay}" />
@@ -5502,10 +5604,23 @@
                                         <RowDefinition Height="Auto" />
                                         <RowDefinition Height="*" />
                                     </Grid.RowDefinitions>
-                                    <StackPanel Grid.Row="0" Margin="0,0,0,12" Spacing="2" Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.HasSelectedChannel), Mode=OneWay}">
-                                        <TextBlock FontSize="16" FontWeight="SemiBold" Text="{x:Bind Vm.SelectedChannel.Name, Mode=OneWay, FallbackValue=''}" />
-                                        <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="{x:Bind Vm.SelectedChannel.Description, Mode=OneWay, FallbackValue=''}" TextWrapping="Wrap" />
-                                    </StackPanel>
+                                    <Grid Grid.Row="0" Margin="0,0,0,12" ColumnSpacing="12" Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.HasSelectedChannel), Mode=OneWay}">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <PersonPicture
+                                            Width="40"
+                                            Height="40"
+                                            VerticalAlignment="Center"
+                                            DisplayName="{x:Bind Vm.SelectedChannel.Name, Mode=OneWay, FallbackValue=''}"
+                                            Initials="{x:Bind Vm.SelectedChannel.Initials, Mode=OneWay, FallbackValue=''}"
+                                            ProfilePicture="{x:Bind Vm.SelectedChannelAvatarImage, Mode=OneWay}" />
+                                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                            <TextBlock FontSize="16" FontWeight="SemiBold" Text="{x:Bind Vm.SelectedChannel.Name, Mode=OneWay, FallbackValue=''}" />
+                                            <TextBlock FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="{x:Bind Vm.SelectedChannel.Description, Mode=OneWay, FallbackValue=''}" TextWrapping="Wrap" />
+                                        </StackPanel>
+                                    </Grid>
                                     <ListView
                                         Grid.Row="1"
                                         ItemsSource="{x:Bind Vm.ChannelMessages, Mode=OneWay}"

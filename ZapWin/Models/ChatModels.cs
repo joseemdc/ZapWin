@@ -121,8 +121,9 @@ public sealed partial class StatusStoryItem : ObservableObject
     [ObservableProperty]
     public partial bool IsViewed { get; set; }
 
-    public bool IsImageStatus => Kind == "image" && MediaImage is not null;
+    public bool IsImageStatus => MediaImage is not null;
     public bool IsTextStatus => !IsImageStatus;
+    public bool IsVideoStatus => Kind == "video";
     public bool HasCaption => IsImageStatus && !string.IsNullOrWhiteSpace(Text);
 
     public SolidColorBrush BackgroundBrush
@@ -166,9 +167,12 @@ public sealed partial class StatusStoryItem : ObservableObject
         }
     }
 
-    public string PreviewSnippet => Kind == "image"
-        ? (string.IsNullOrWhiteSpace(Text) ? "📷 Foto" : $"📷 {Text}")
-        : (string.IsNullOrWhiteSpace(Text) ? "Estado" : Text);
+    public string PreviewSnippet => Kind switch
+    {
+        "image" => string.IsNullOrWhiteSpace(Text) ? "📷 Foto" : $"📷 {Text}",
+        "video" => string.IsNullOrWhiteSpace(Text) ? "🎬 Vídeo" : $"🎬 {Text}",
+        _ => string.IsNullOrWhiteSpace(Text) ? "Estado" : Text
+    };
 
     partial void OnMediaPathChanged(string? value)
     {
@@ -179,7 +183,7 @@ public sealed partial class StatusStoryItem : ObservableObject
     }
 }
 
-public sealed class CommunitySubgroupItem : ObservableObject
+public sealed partial class CommunitySubgroupItem : ObservableObject
 {
     public required string CommunityId { get; init; }
     public required string Id { get; init; }
@@ -188,30 +192,135 @@ public sealed class CommunitySubgroupItem : ObservableObject
     public bool IsAnnouncement { get; init; }
     public bool IsGeneral { get; init; }
 
+    [ObservableProperty]
+    public partial string? AvatarPath { get; set; }
+
+    private ImageSource? _avatarImage;
+    private bool _avatarImageResolved;
+
+    public ImageSource? AvatarImage
+    {
+        get
+        {
+            if (!_avatarImageResolved)
+            {
+                _avatarImageResolved = true;
+                _avatarImage = Helpers.ImageCache.GetOrLoad(AvatarPath, decodePixelWidth: 64);
+            }
+            return _avatarImage;
+        }
+    }
+
+    public bool HasAvatarImage => AvatarImage is not null;
+
+    public string Initials
+    {
+        get
+        {
+            var parts = Name.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                .Select(p => new string(p.Where(char.IsLetterOrDigit).ToArray()))
+                .Where(p => p.Length > 0).ToArray();
+            if (parts.Length >= 2) return $"{char.ToUpperInvariant(parts[0][0])}{char.ToUpperInvariant(parts[1][0])}";
+            if (parts.Length == 1) return parts[0].Length >= 2 ? parts[0][..2].ToUpperInvariant() : parts[0].ToUpperInvariant();
+            return "GR";
+        }
+    }
+
     public string IconGlyph => IsAnnouncement ? "\uE789" : "\uE902";
     public string MetaLabel => IsAnnouncement
         ? $"Avisos de la comunidad · {ParticipantCount} miembros"
         : (ParticipantCount > 0 ? $"{ParticipantCount} miembros" : "Grupo de comunidad");
+
+    partial void OnAvatarPathChanged(string? value)
+    {
+        _avatarImage = null;
+        _avatarImageResolved = false;
+        OnPropertyChanged(nameof(AvatarImage));
+        OnPropertyChanged(nameof(HasAvatarImage));
+    }
 }
 
-public sealed class CommunityItem : ObservableObject
+public sealed partial class CommunityItem : ObservableObject
 {
     public required string Id { get; init; }
     public required string Name { get; init; }
     public uint ParticipantCount { get; init; }
     public ObservableCollection<CommunitySubgroupItem> Subgroups { get; } = [];
 
+    [ObservableProperty]
+    public partial string? AvatarPath { get; set; }
+
+    private ImageSource? _avatarImage;
+    private bool _avatarImageResolved;
+
+    public ImageSource? AvatarImage
+    {
+        get
+        {
+            if (!_avatarImageResolved)
+            {
+                _avatarImageResolved = true;
+                _avatarImage = Helpers.ImageCache.GetOrLoad(AvatarPath, decodePixelWidth: 96);
+            }
+            return _avatarImage;
+        }
+    }
+
+    public bool HasAvatarImage => AvatarImage is not null;
+
+    public string Initials
+    {
+        get
+        {
+            var parts = Name.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                .Select(p => new string(p.Where(char.IsLetterOrDigit).ToArray()))
+                .Where(p => p.Length > 0).ToArray();
+            if (parts.Length >= 2) return $"{char.ToUpperInvariant(parts[0][0])}{char.ToUpperInvariant(parts[1][0])}";
+            if (parts.Length == 1) return parts[0].Length >= 2 ? parts[0][..2].ToUpperInvariant() : parts[0].ToUpperInvariant();
+            return "CM";
+        }
+    }
+
     public string Subtitle => Subgroups.Count == 1
         ? $"1 grupo · {ParticipantCount} miembros"
         : $"{Subgroups.Count} grupos · {ParticipantCount} miembros";
+
+    partial void OnAvatarPathChanged(string? value)
+    {
+        _avatarImage = null;
+        _avatarImageResolved = false;
+        OnPropertyChanged(nameof(AvatarImage));
+        OnPropertyChanged(nameof(HasAvatarImage));
+    }
 }
 
-public sealed class ChannelItem : ObservableObject
+public sealed partial class ChannelItem : ObservableObject
 {
     public required string Id { get; init; }
     public required string Name { get; init; }
     public string Description { get; init; } = string.Empty;
     public ulong SubscriberCount { get; init; }
+
+    [ObservableProperty]
+    public partial string? AvatarPath { get; set; }
+
+    private ImageSource? _avatarImage;
+    private bool _avatarImageResolved;
+
+    public ImageSource? AvatarImage
+    {
+        get
+        {
+            if (!_avatarImageResolved)
+            {
+                _avatarImageResolved = true;
+                _avatarImage = Helpers.ImageCache.GetOrLoad(AvatarPath, decodePixelWidth: 96);
+            }
+            return _avatarImage;
+        }
+    }
+
+    public bool HasAvatarImage => AvatarImage is not null;
 
     public string SubscribersLabel => SubscriberCount switch
     {
@@ -233,6 +342,14 @@ public sealed class ChannelItem : ObservableObject
             return "CH";
         }
     }
+
+    partial void OnAvatarPathChanged(string? value)
+    {
+        _avatarImage = null;
+        _avatarImageResolved = false;
+        OnPropertyChanged(nameof(AvatarImage));
+        OnPropertyChanged(nameof(HasAvatarImage));
+    }
 }
 
 public sealed partial class CallEntryItem : ObservableObject
@@ -250,6 +367,25 @@ public sealed partial class CallEntryItem : ObservableObject
 
     [ObservableProperty]
     public partial uint DurationSecs { get; set; }
+
+    [ObservableProperty]
+    public partial string? AvatarPath { get; set; }
+
+    private ImageSource? _avatarImage;
+    private bool _avatarImageResolved;
+
+    public ImageSource? AvatarImage
+    {
+        get
+        {
+            if (!_avatarImageResolved)
+            {
+                _avatarImageResolved = true;
+                _avatarImage = Helpers.ImageCache.GetOrLoad(AvatarPath, decodePixelWidth: 96);
+            }
+            return _avatarImage;
+        }
+    }
 
     public bool IsMissed => Outcome is "missed" or "rejected";
     public string DirectionGlyph => IsIncoming ? "\uE77E" : "\uE72A";
@@ -299,6 +435,12 @@ public sealed partial class CallEntryItem : ObservableObject
         OnPropertyChanged(nameof(OutcomeLabel));
     }
     partial void OnDurationSecsChanged(uint value) => OnPropertyChanged(nameof(OutcomeLabel));
+    partial void OnAvatarPathChanged(string? value)
+    {
+        _avatarImage = null;
+        _avatarImageResolved = false;
+        OnPropertyChanged(nameof(AvatarImage));
+    }
 }
 
 public sealed partial class PollOptionItem : ObservableObject
@@ -1211,6 +1353,7 @@ public sealed class CommunitySubgroupDto
     [JsonPropertyName("participant_count")] public uint ParticipantCount { get; set; }
     [JsonPropertyName("is_announcement")] public bool IsAnnouncement { get; set; }
     [JsonPropertyName("is_general")] public bool IsGeneral { get; set; }
+    [JsonPropertyName("avatar_path")] public string? AvatarPath { get; set; }
 }
 
 public sealed class CommunityDto
@@ -1218,6 +1361,7 @@ public sealed class CommunityDto
     [JsonPropertyName("id")] public string Id { get; set; } = string.Empty;
     [JsonPropertyName("name")] public string Name { get; set; } = string.Empty;
     [JsonPropertyName("participant_count")] public uint ParticipantCount { get; set; }
+    [JsonPropertyName("avatar_path")] public string? AvatarPath { get; set; }
     [JsonPropertyName("subgroups")] public List<CommunitySubgroupDto> Subgroups { get; set; } = [];
 }
 
@@ -1227,6 +1371,7 @@ public sealed class ChannelDto
     [JsonPropertyName("name")] public string Name { get; set; } = string.Empty;
     [JsonPropertyName("description")] public string Description { get; set; } = string.Empty;
     [JsonPropertyName("subscriber_count")] public ulong SubscriberCount { get; set; }
+    [JsonPropertyName("avatar_path")] public string? AvatarPath { get; set; }
 }
 
 public sealed class QuotedDto
