@@ -178,6 +178,7 @@ public sealed partial class MainPage : Page
 
     private void OnLightboxVideoSourceChanged(string? filePath)
     {
+        CancelActiveVideoEditorOverlay();
         CloseYouTubeMiniPlayer();
         try { _lightboxCts?.Cancel(); _lightboxCts?.Dispose(); } catch { }
         _lightboxCts = null;
@@ -514,6 +515,12 @@ public sealed partial class MainPage : Page
 
     private void OnEscapeShortcutInvoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
+        if (VideoEditorOverlay.Visibility == Visibility.Visible)
+        {
+            args.Handled = true;
+            CancelActiveVideoEditorOverlay();
+            return;
+        }
         if (Vm.IsStatusViewerOpen)
         {
             args.Handled = true;
@@ -785,6 +792,103 @@ public sealed partial class MainPage : Page
         }
     }
 
+    private TaskCompletionSource<bool>? _videoEditorTcs;
+    private Func<CancellationToken, Task<bool>>? _videoEditorConfirmHandler;
+    private CancellationTokenSource? _videoEditorActionCts;
+    private bool _videoEditorConfirmRunning;
+
+    private async Task<bool> ShowVideoEditorOverlayAsync(
+        string title,
+        string primaryButtonText,
+        UIElement content,
+        Func<CancellationToken, Task<bool>> onConfirm,
+        Action? onOpened = null)
+    {
+        CancelActiveVideoEditorOverlay();
+
+        var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _videoEditorTcs = tcs;
+        _videoEditorConfirmHandler = onConfirm;
+        _videoEditorConfirmRunning = false;
+
+        VideoEditorTitleText.Text = title;
+        VideoEditorPrimaryButton.Content = primaryButtonText;
+        VideoEditorPrimaryButton.IsEnabled = true;
+        VideoEditorCancelButton.IsEnabled = true;
+        VideoEditorBodyHost.Content = content;
+        VideoEditorOverlay.Visibility = Visibility.Visible;
+
+        // Trigger video loading on the next UI frame once the overlay & MediaPlayerElement are in the live main visual tree
+        if (onOpened is not null)
+        {
+            _dispatcher.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Normal, () =>
+            {
+                if (VideoEditorOverlay.Visibility == Visibility.Visible && ReferenceEquals(_videoEditorTcs, tcs))
+                {
+                    onOpened();
+                }
+            });
+        }
+
+        try
+        {
+            return await tcs.Task;
+        }
+        finally
+        {
+            if (ReferenceEquals(_videoEditorTcs, tcs))
+            {
+                _videoEditorTcs = null;
+                _videoEditorConfirmHandler = null;
+                _videoEditorConfirmRunning = false;
+                try { _videoEditorActionCts?.Cancel(); _videoEditorActionCts?.Dispose(); } catch { }
+                _videoEditorActionCts = null;
+                VideoEditorBodyHost.Content = null;
+                VideoEditorOverlay.Visibility = Visibility.Collapsed;
+            }
+        }
+    }
+
+    private async void OnVideoEditorPrimaryClick(object sender, RoutedEventArgs e)
+    {
+        if (_videoEditorConfirmRunning || _videoEditorConfirmHandler is null || _videoEditorTcs is null) return;
+        _videoEditorConfirmRunning = true;
+        VideoEditorPrimaryButton.IsEnabled = false;
+        _videoEditorActionCts = new CancellationTokenSource();
+        var ct = _videoEditorActionCts.Token;
+        try
+        {
+            bool shouldClose = await _videoEditorConfirmHandler(ct);
+            if (shouldClose)
+            {
+                _videoEditorTcs?.TrySetResult(true);
+            }
+            else
+            {
+                VideoEditorPrimaryButton.IsEnabled = true;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            VideoEditorPrimaryButton.IsEnabled = true;
+        }
+        finally
+        {
+            _videoEditorConfirmRunning = false;
+            try { _videoEditorActionCts?.Dispose(); } catch { }
+            _videoEditorActionCts = null;
+        }
+    }
+
+    private void OnVideoEditorCancelClick(object sender, RoutedEventArgs e) =>
+        CancelActiveVideoEditorOverlay();
+
+    private void CancelActiveVideoEditorOverlay()
+    {
+        try { _videoEditorActionCts?.Cancel(); } catch { }
+        _videoEditorTcs?.TrySetResult(false);
+    }
+
     private async Task OpenVideoTrimAndSendDialogAsync(string filePath, bool defaultAsGif = false)
     {
         if (Vm.SelectedChat is null || !File.Exists(filePath)) return;
@@ -797,6 +901,7 @@ public sealed partial class MainPage : Page
 
         var captionBox = new TextBox
         {
+            FontFamily = new FontFamily("Segoe UI, Segoe UI Emoji"),
             PlaceholderText = "Añade un comentario (opcional)…",
             Text = Vm.ComposerText.Trim()
         };
@@ -870,82 +975,60 @@ public sealed partial class MainPage : Page
         uint preparedDurationSecs = 0;
         bool sendAsGif = false;
         string? finalCaption = null;
-        CancellationTokenSource? trimCts = null;
 
-        var dialog = new ContentDialog
-        {
-            Title = "Recortar y enviar vídeo",
-            Content = contentPanel,
-            PrimaryButtonText = "Enviar vídeo",
-            CloseButtonText = "Cancelar",
-            DefaultButton = ContentDialogButton.Primary,
-            XamlRoot = XamlRoot
-        };
-
-        dialog.PrimaryButtonClick += async (s, args) =>
-        {
-            var deferral = args.GetDeferral();
-            trimCts = new CancellationTokenSource();
-            try
-            {
-                s.IsPrimaryButtonEnabled = false;
-                trimmer.IsMuted = true;
-                progressBar.Visibility = Visibility.Visible;
-                progressBar.IsIndeterminate = false;
-                statusLabel.Text = "Preparando y recortando vídeo…";
-                statusLabel.Visibility = Visibility.Visible;
-
-                bool wantGif = gifCheck.IsChecked == true && trimmer.SelectedDurationSeconds <= 7.05;
-                bool wantMute = wantGif || muteCheck.IsChecked == true;
-                double start = trimmer.StartSeconds;
-                double end = trimmer.EndSeconds;
-                double total = trimmer.TotalDurationSeconds;
-
-                var progress = new Progress<double>(pct =>
-                {
-                    _dispatcher.TryEnqueue(() =>
-                    {
-                        progressBar.Value = Math.Clamp(pct, 0, 100);
-                        statusLabel.Text = $"Recortando vídeo… {pct:0}%";
-                    });
-                });
-
-                preparedVideoPath = await VideoTrimService.TrimVideoAsync(
-                    filePath, start, end, total, wantMute, progress, trimCts.Token);
-                preparedDurationSecs = (uint)Math.Max(1, Math.Round(end - start));
-                sendAsGif = wantGif;
-                finalCaption = captionBox.Text.Trim();
-            }
-            catch (OperationCanceledException)
-            {
-                args.Cancel = true;
-            }
-            catch (Exception ex)
-            {
-                args.Cancel = true;
-                s.IsPrimaryButtonEnabled = true;
-                progressBar.Visibility = Visibility.Collapsed;
-                statusLabel.Text = ex.Message;
-                statusLabel.Visibility = Visibility.Visible;
-            }
-            finally
-            {
-                deferral.Complete();
-            }
-        };
-
-        dialog.Closing += (_, _) =>
-        {
-            try { trimCts?.Cancel(); } catch { }
-        };
-
-        dialog.Opened += (_, _) => _ = trimmer.LoadVideoAsync(filePath);
         SyncGifEligibility();
 
-        var result = await dialog.ShowAsync();
-        trimCts?.Dispose();
+        var confirmed = await ShowVideoEditorOverlayAsync(
+            title: "Recortar y enviar vídeo",
+            primaryButtonText: "Enviar vídeo",
+            content: contentPanel,
+            onConfirm: async ct =>
+            {
+                try
+                {
+                    trimmer.IsMuted = true;
+                    progressBar.Visibility = Visibility.Visible;
+                    progressBar.IsIndeterminate = false;
+                    statusLabel.Text = "Preparando y recortando vídeo…";
+                    statusLabel.Visibility = Visibility.Visible;
 
-        if (result == ContentDialogResult.Primary && !string.IsNullOrEmpty(preparedVideoPath))
+                    bool wantGif = gifCheck.IsChecked == true && trimmer.SelectedDurationSeconds <= 7.05;
+                    bool wantMute = wantGif || muteCheck.IsChecked == true;
+                    double start = trimmer.StartSeconds;
+                    double end = trimmer.EndSeconds;
+                    double total = trimmer.TotalDurationSeconds;
+
+                    var progress = new Progress<double>(pct =>
+                    {
+                        _dispatcher.TryEnqueue(() =>
+                        {
+                            progressBar.Value = Math.Clamp(pct, 0, 100);
+                            statusLabel.Text = $"Recortando vídeo… {pct:0}%";
+                        });
+                    });
+
+                    preparedVideoPath = await VideoTrimService.TrimVideoAsync(
+                        filePath, start, end, total, wantMute, progress, ct);
+                    preparedDurationSecs = (uint)Math.Max(1, Math.Round(end - start));
+                    sendAsGif = wantGif;
+                    finalCaption = captionBox.Text.Trim();
+                    return true;
+                }
+                catch (OperationCanceledException)
+                {
+                    return false;
+                }
+                catch (Exception ex)
+                {
+                    progressBar.Visibility = Visibility.Collapsed;
+                    statusLabel.Text = ex.Message;
+                    statusLabel.Visibility = Visibility.Visible;
+                    return false;
+                }
+            },
+            onOpened: () => _ = trimmer.LoadVideoAsync(filePath));
+
+        if (confirmed && !string.IsNullOrEmpty(preparedVideoPath))
         {
             if (!string.IsNullOrEmpty(Vm.ComposerText) &&
                 string.Equals(Vm.ComposerText.Trim(), finalCaption, StringComparison.Ordinal))
@@ -1363,12 +1446,14 @@ public sealed partial class MainPage : Page
 
         var packBox = new TextBox
         {
+            FontFamily = new FontFamily("Segoe UI, Segoe UI Emoji"),
             Header = "Nombre del paquete",
             PlaceholderText = "Ej. Mis stickers",
             Text = Vm.LastStickerPackName
         };
         var authorBox = new TextBox
         {
+            FontFamily = new FontFamily("Segoe UI, Segoe UI Emoji"),
             Header = "Autor / Creador",
             PlaceholderText = "Ej. Tu nombre",
             Text = Vm.LastStickerAuthor
@@ -1406,19 +1491,14 @@ public sealed partial class MainPage : Page
             });
         }
 
-        var dialog = new ContentDialog
-        {
-            Title = "Crear sticker animado desde vídeo",
-            Content = panel,
-            PrimaryButtonText = "Crear y enviar",
-            CloseButtonText = "Cancelar",
-            DefaultButton = ContentDialogButton.Primary,
-            XamlRoot = XamlRoot
-        };
+        var confirmed = await ShowVideoEditorOverlayAsync(
+            title: "Crear sticker animado desde vídeo",
+            primaryButtonText: "Crear y enviar",
+            content: panel,
+            onConfirm: _ => Task.FromResult(true),
+            onOpened: () => _ = trimmer.LoadVideoAsync(filePath));
 
-        dialog.Opened += (_, _) => _ = trimmer.LoadVideoAsync(filePath);
-
-        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+        if (confirmed)
         {
             double start = trimmer.StartSeconds;
             double dur = Math.Clamp(trimmer.SelectedDurationSeconds, 0.5, 5.0);
@@ -1503,12 +1583,14 @@ public sealed partial class MainPage : Page
 
         var packBox = new TextBox
         {
+            FontFamily = new FontFamily("Segoe UI, Segoe UI Emoji"),
             Header = "Nombre del paquete",
             PlaceholderText = "Ej. Mis stickers",
             Text = Vm.LastStickerPackName
         };
         var authorBox = new TextBox
         {
+            FontFamily = new FontFamily("Segoe UI, Segoe UI Emoji"),
             Header = "Autor / Creador",
             PlaceholderText = "Ej. Tu nombre",
             Text = Vm.LastStickerAuthor
@@ -2407,7 +2489,8 @@ public sealed partial class MainPage : Page
         }
         catch
         {
-            CloseYouTubeMiniPlayer();
+            CancelActiveVideoEditorOverlay();
+        CloseYouTubeMiniPlayer();
             if (Uri.TryCreate(originalUrl, UriKind.Absolute, out var uri))
             {
                 try { await Windows.System.Launcher.LaunchUriAsync(uri); } catch { }
@@ -2435,6 +2518,7 @@ public sealed partial class MainPage : Page
 
     private void OnYouTubeCloseClick(object sender, RoutedEventArgs e)
     {
+        CancelActiveVideoEditorOverlay();
         CloseYouTubeMiniPlayer();
     }
 
@@ -2461,7 +2545,8 @@ public sealed partial class MainPage : Page
     {
         if (!string.IsNullOrWhiteSpace(_ytCurrentUrl) && Uri.TryCreate(_ytCurrentUrl, UriKind.Absolute, out var uri))
         {
-            CloseYouTubeMiniPlayer();
+            CancelActiveVideoEditorOverlay();
+        CloseYouTubeMiniPlayer();
             try { await Windows.System.Launcher.LaunchUriAsync(uri); } catch { }
         }
     }
@@ -2783,6 +2868,7 @@ public sealed partial class MainPage : Page
         Vm.LocalVideoFrameReady -= OnLocalVideoFrameReady;
         Vm.RemoteVideoFrameReady -= OnRemoteVideoFrameReady;
         Vm.PropertyChanged -= OnVmPropertyChanged;
+        CancelActiveVideoEditorOverlay();
         CloseYouTubeMiniPlayer();
         try { _lightboxCts?.Cancel(); _lightboxCts?.Dispose(); } catch { }
         _lightboxCts = null;

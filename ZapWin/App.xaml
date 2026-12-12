@@ -94,7 +94,7 @@
             </ResourceDictionary.ThemeDictionaries>
 
             <!-- Global text font with bundled WhatsApp 2.26 Color Emoji (Unicode 16/17) fallback -->
-            <FontFamily x:Key="ContentControlThemeFontFamily">Segoe UI Variable Text, ms-appx:///Assets/Fonts/WhatsAppEmoji.ttf#Apple Color Emoji, Segoe UI Emoji</FontFamily>
+            <FontFamily x:Key="ContentControlThemeFontFamily">Segoe UI, Segoe UI Variable, ms-appx:///Assets/Fonts/WhatsAppEmoji.ttf#Apple Color Emoji, Segoe UI Emoji</FontFamily>
             <FontFamily x:Key="WhatsAppEmojiFontFamily">ms-appx:///Assets/Fonts/WhatsAppEmoji.ttf#Apple Color Emoji, Segoe UI Emoji</FontFamily>
 
             <Style x:Key="RailIconButtonStyle" TargetType="Button" BasedOn="{StaticResource SubtleButtonStyle}">

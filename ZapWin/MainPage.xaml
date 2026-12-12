@@ -1774,30 +1774,11 @@
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
 
-                        <StackPanel Margin="0,0,8,0" Spacing="2">
-                            <TextBlock
-                                Style="{StaticResource SubtitleTextBlockStyle}"
-                                Text="Chats" />
-                            <Grid ColumnSpacing="6">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto" />
-                                    <ColumnDefinition Width="*" />
-                                </Grid.ColumnDefinitions>
-                                <Ellipse
-                                    Grid.Column="0"
-                                    Width="8"
-                                    Height="8"
-                                    VerticalAlignment="Center"
-                                    Fill="{ThemeResource StatusOnlineBrush}" />
-                                <TextBlock
-                                    Grid.Column="1"
-                                    FontSize="12"
-                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                    MaxLines="1"
-                                    Text="{x:Bind Vm.StatusSummary, Mode=OneWay}"
-                                    TextTrimming="CharacterEllipsis" />
-                            </Grid>
-                        </StackPanel>
+                        <TextBlock
+                            Margin="0,0,8,0"
+                            VerticalAlignment="Center"
+                            Style="{StaticResource SubtitleTextBlockStyle}"
+                            Text="Chats" />
 
                         <StackPanel Grid.Column="1" VerticalAlignment="Center" Orientation="Horizontal" Spacing="6">
                             <Button
@@ -2042,7 +2023,8 @@
                             IsOpen="{x:Bind Vm.HasError, Mode=OneWay}"
                             Message="{x:Bind Vm.ErrorBannerMessage, Mode=OneWay}"
                             Severity="Warning"
-                            Title="Aviso" />
+                            Title="Aviso"
+                            Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.HasError), Mode=OneWay}" />
 
                         <!-- Incoming Call Banner -->
                         <Border
@@ -2968,6 +2950,7 @@
                                         AcceptsReturn="True"
                                         AutomationProperties.AutomationId="MessageComposerTextBox"
                                         AutomationProperties.Name="Escribir un mensaje"
+                                        FontFamily="Segoe UI, Segoe UI Emoji"
                                         Paste="OnComposerPaste"
                                         PlaceholderText="Escribe un mensaje o @ para mencionar (Enter para enviar)…"
                                         PreviewKeyDown="OnComposerPreviewKeyDown"
@@ -5986,6 +5969,79 @@
                         Foreground="White"
                         TextWrapping="Wrap" />
                 </StackPanel>
+            </Border>
+        </Grid>
+
+        <!-- VIDEO TRIMMER / STICKER STUDIO MODAL OVERLAY (in main visual tree so MediaPlayerElement renders natively) -->
+        <Grid
+            x:Name="VideoEditorOverlay"
+            Background="#B0000000"
+            Visibility="Collapsed">
+            <Border
+                Width="544"
+                MaxWidth="560"
+                MaxHeight="740"
+                Padding="24,20"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Center"
+                Background="{ThemeResource SolidBackgroundFillColorSecondaryBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1"
+                CornerRadius="12">
+                <Grid RowSpacing="14">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <Grid Grid.Row="0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock
+                            x:Name="VideoEditorTitleText"
+                            Grid.Column="0"
+                            VerticalAlignment="Center"
+                            Style="{StaticResource SubtitleTextBlockStyle}"
+                            Text="Recortar y enviar vídeo" />
+                        <Button
+                            Grid.Column="1"
+                            AutomationProperties.Name="Cerrar editor de vídeo"
+                            Click="OnVideoEditorCancelClick"
+                            Style="{StaticResource SubtleButtonStyle}">
+                            <FontIcon FontSize="13" Glyph="&#xE711;" />
+                        </Button>
+                    </Grid>
+
+                    <ScrollViewer
+                        Grid.Row="1"
+                        HorizontalScrollBarVisibility="Disabled"
+                        VerticalScrollBarVisibility="Auto">
+                        <ContentPresenter x:Name="VideoEditorBodyHost" />
+                    </ScrollViewer>
+
+                    <Grid Grid.Row="2" ColumnSpacing="10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Button
+                            x:Name="VideoEditorPrimaryButton"
+                            Grid.Column="0"
+                            HorizontalAlignment="Stretch"
+                            Click="OnVideoEditorPrimaryClick"
+                            Content="Enviar vídeo"
+                            Style="{StaticResource AccentButtonStyle}" />
+                        <Button
+                            x:Name="VideoEditorCancelButton"
+                            Grid.Column="1"
+                            HorizontalAlignment="Stretch"
+                            Click="OnVideoEditorCancelClick"
+                            Content="Cancelar" />
+                    </Grid>
+                </Grid>
             </Border>
         </Grid>
 

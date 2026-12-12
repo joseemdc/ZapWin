@@ -123,7 +123,8 @@ public sealed class VideoTrimmerControl : StackPanel, IDisposable
     public VideoTrimmerControl()
     {
         Spacing = 10;
-        Width = 468;
+        Width = 492;
+        HorizontalAlignment = HorizontalAlignment.Stretch;
 
         var accentBrush = new SolidColorBrush(Color.FromArgb(255, 0x25, 0xD3, 0x66));
         var dimBrush = new SolidColorBrush(Color.FromArgb(190, 0x09, 0x0E, 0x11));
@@ -204,7 +205,8 @@ public sealed class VideoTrimmerControl : StackPanel, IDisposable
 
         var previewGrid = new Grid
         {
-            Height = 220,
+            Width = 490,
+            Height = 250,
             Background = new SolidColorBrush(Color.FromArgb(255, 0x10, 0x16, 0x1A))
         };
         previewGrid.Children.Add(_playerElement);
@@ -215,7 +217,6 @@ public sealed class VideoTrimmerControl : StackPanel, IDisposable
 
         _previewHost = new Border
         {
-            CornerRadius = new CornerRadius(10),
             BorderThickness = new Thickness(1),
             BorderBrush = new SolidColorBrush(Color.FromArgb(60, 255, 255, 255)),
             Child = previewGrid
@@ -498,8 +499,8 @@ public sealed class VideoTrimmerControl : StackPanel, IDisposable
             _player = player;
             _openedSource = opened;
 
-            // Attach MediaPlayer to the loaded MediaPlayerElement BEFORE assigning Source
-            // so the underlying MediaPlayerPresenter binds its Composition surface first.
+            // Ensure MediaPlayerElement template & MediaPlayerPresenter are realized before attaching
+            _playerElement.ApplyTemplate();
             _playerElement.SetMediaPlayer(player);
             player.MediaOpened += OnMediaOpened;
             player.MediaFailed += OnMediaFailed;
@@ -963,7 +964,7 @@ public sealed class VideoTrimmerControl : StackPanel, IDisposable
     private void UpdateSquareCropOverlay()
     {
         if (!_showSquareCropGuide) return;
-        double h = _previewHost.ActualHeight > 0 ? _previewHost.ActualHeight : 220;
+        double h = _previewHost.ActualHeight > 0 ? _previewHost.ActualHeight : 250;
         _squareCropHole.Width = h;
         _squareCropHole.Height = h;
         if (_squareCropOverlay.ColumnDefinitions.Count == 3)
