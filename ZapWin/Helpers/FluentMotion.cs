@@ -329,4 +329,90 @@ public static class FluentMotion
         }
         catch { }
     }
+
+    public static void StartTypingDotsAnimation(params UIElement[] dots)
+    {
+        for (int i = 0; i < dots.Length; i++)
+        {
+            var visual = PrepareVisual(dots[i]);
+            if (visual is null) continue;
+            try
+            {
+                var c = visual.Compositor;
+                var upEase = c.CreateCubicBezierEasingFunction(new Vector2(0.22f, 1.0f), new Vector2(0.36f, 1.0f));
+                var downEase = c.CreateCubicBezierEasingFunction(new Vector2(0.45f, 0.0f), new Vector2(0.55f, 1.0f));
+                var delay = TimeSpan.FromMilliseconds(i * 180);
+
+                var bounce = c.CreateScalarKeyFrameAnimation();
+                bounce.InsertKeyFrame(0.00f, 0f);
+                bounce.InsertKeyFrame(0.20f, -4.5f, upEase);
+                bounce.InsertKeyFrame(0.42f, 0f, downEase);
+                bounce.InsertKeyFrame(1.00f, 0f);
+                bounce.Duration = TimeSpan.FromMilliseconds(1200);
+                bounce.DelayTime = delay;
+                bounce.DelayBehavior = AnimationDelayBehavior.SetInitialValueBeforeDelay;
+                bounce.IterationBehavior = AnimationIterationBehavior.Forever;
+
+                var pulse = c.CreateScalarKeyFrameAnimation();
+                pulse.InsertKeyFrame(0.00f, 0.42f);
+                pulse.InsertKeyFrame(0.20f, 1.00f, upEase);
+                pulse.InsertKeyFrame(0.42f, 0.42f, downEase);
+                pulse.InsertKeyFrame(1.00f, 0.42f);
+                pulse.Duration = TimeSpan.FromMilliseconds(1200);
+                pulse.DelayTime = delay;
+                pulse.DelayBehavior = AnimationDelayBehavior.SetInitialValueBeforeDelay;
+                pulse.IterationBehavior = AnimationIterationBehavior.Forever;
+
+                visual.StartAnimation("Translation.Y", bounce);
+                visual.StartAnimation("Opacity", pulse);
+            }
+            catch { }
+        }
+    }
+
+    public static void StopTypingDotsAnimation(params UIElement[] dots)
+    {
+        foreach (var dot in dots)
+        {
+            try
+            {
+                var visual = ElementCompositionPreview.GetElementVisual(dot);
+                visual.StopAnimation("Translation.Y");
+                visual.StopAnimation("Opacity");
+                visual.Opacity = 1f;
+                visual.Properties.InsertVector3("Translation", Vector3.Zero);
+            }
+            catch { }
+        }
+    }
+
+    public static void StartMicPulseAnimation(UIElement mic)
+    {
+        var visual = PrepareVisual(mic);
+        if (visual is null) return;
+        try
+        {
+            var c = visual.Compositor;
+            var ease = c.CreateCubicBezierEasingFunction(new Vector2(0.4f, 0.0f), new Vector2(0.2f, 1.0f));
+            var pulse = c.CreateScalarKeyFrameAnimation();
+            pulse.InsertKeyFrame(0.00f, 0.45f);
+            pulse.InsertKeyFrame(0.50f, 1.00f, ease);
+            pulse.InsertKeyFrame(1.00f, 0.45f, ease);
+            pulse.Duration = TimeSpan.FromMilliseconds(1100);
+            pulse.IterationBehavior = AnimationIterationBehavior.Forever;
+            visual.StartAnimation("Opacity", pulse);
+        }
+        catch { }
+    }
+
+    public static void StopMicPulseAnimation(UIElement mic)
+    {
+        try
+        {
+            var visual = ElementCompositionPreview.GetElementVisual(mic);
+            visual.StopAnimation("Opacity");
+            visual.Opacity = 1f;
+        }
+        catch { }
+    }
 }

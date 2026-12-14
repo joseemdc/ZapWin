@@ -424,6 +424,8 @@ pub enum OutgoingEvent {
     Typing {
         chat_id: String,
         sender: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sender_name: Option<String>,
         activity: String,
     },
     Presence {

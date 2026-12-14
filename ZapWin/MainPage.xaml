@@ -3019,7 +3019,128 @@
                                 </StackPanel>
                             </ListView.Header>
                             <ListView.Footer>
-                                <Border x:Name="MessagesBottomSpacer" Height="84" IsHitTestVisible="False" />
+                                <StackPanel Spacing="0">
+                                    <!-- Live animated typing / recording indicator bubble (matches incoming message alignment) -->
+                                    <Grid
+                                        x:Name="TypingIndicatorHost"
+                                        Margin="8,4,60,4"
+                                        HorizontalAlignment="Left"
+                                        AutomationProperties.AutomationId="TypingIndicatorBubble"
+                                        ColumnSpacing="8"
+                                        Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.ShowTypingBubble), Mode=OneWay}">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+
+                                        <!-- Group stacked participant avatars (up to 3 overlapping, 28x28) -->
+                                        <ItemsControl
+                                            x:Name="TypingGroupAvatarsList"
+                                            Grid.Column="0"
+                                            Margin="0,0,0,1"
+                                            VerticalAlignment="Bottom"
+                                            ItemsSource="{x:Bind Vm.SelectedChatTypers, Mode=OneWay}"
+                                            Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.ShowTypingGroupAvatars), Mode=OneWay}">
+                                            <ItemsControl.ItemsPanel>
+                                                <ItemsPanelTemplate>
+                                                    <StackPanel Orientation="Horizontal" Spacing="-10" />
+                                                </ItemsPanelTemplate>
+                                            </ItemsControl.ItemsPanel>
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate x:DataType="models:TypingParticipantItem">
+                                                    <Grid
+                                                        Width="30"
+                                                        Height="30"
+                                                        ToolTipService.ToolTip="{x:Bind DisplayName, Mode=OneWay}">
+                                                        <Border
+                                                            Width="30"
+                                                            Height="30"
+                                                            BorderBrush="{ThemeResource IncomingBubbleBrush}"
+                                                            BorderThickness="1.5"
+                                                            CornerRadius="15" />
+                                                        <Border
+                                                            Width="28"
+                                                            Height="28"
+                                                            HorizontalAlignment="Center"
+                                                            VerticalAlignment="Center"
+                                                            Background="{x:Bind ColorBrush, Mode=OneWay}"
+                                                            CornerRadius="14">
+                                                            <TextBlock
+                                                                HorizontalAlignment="Center"
+                                                                VerticalAlignment="Center"
+                                                                FontSize="11"
+                                                                FontWeight="SemiBold"
+                                                                Foreground="White"
+                                                                Text="{x:Bind Initials, Mode=OneWay}" />
+                                                        </Border>
+                                                        <PersonPicture
+                                                            Width="28"
+                                                            Height="28"
+                                                            HorizontalAlignment="Center"
+                                                            VerticalAlignment="Center"
+                                                            ProfilePicture="{x:Bind AvatarImage, Mode=OneWay}"
+                                                            Visibility="{x:Bind local:MainPage.BoolToVisibility(HasAvatarImage), Mode=OneWay}" />
+                                                    </Grid>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+
+                                        <!-- Incoming bubble frame with pulsing mic / bouncing dots -->
+                                        <Border
+                                            x:Name="TypingBubbleBorder"
+                                            Grid.Column="1"
+                                            MinHeight="34"
+                                            Padding="13,9"
+                                            HorizontalAlignment="Left"
+                                            VerticalAlignment="Bottom"
+                                            Background="{ThemeResource IncomingBubbleBrush}"
+                                            BorderBrush="{ThemeResource IncomingBubbleBorderBrush}"
+                                            BorderThickness="1"
+                                            CornerRadius="10,10,10,4">
+                                            <StackPanel
+                                                VerticalAlignment="Center"
+                                                Orientation="Horizontal"
+                                                Spacing="8">
+                                                <FontIcon
+                                                    x:Name="TypingMicIcon"
+                                                    FontSize="15"
+                                                    Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
+                                                    Glyph="&#xE720;"
+                                                    Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.ShowTypingMic), Mode=OneWay}" />
+                                                <StackPanel
+                                                    x:Name="TypingDotsPanel"
+                                                    Height="14"
+                                                    VerticalAlignment="Center"
+                                                    Orientation="Horizontal"
+                                                    Spacing="5"
+                                                    Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.ShowTypingDots), Mode=OneWay}">
+                                                    <Ellipse
+                                                        x:Name="TypingDot1"
+                                                        Width="6.5"
+                                                        Height="6.5"
+                                                        Margin="0,0,0,2"
+                                                        VerticalAlignment="Bottom"
+                                                        Fill="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                    <Ellipse
+                                                        x:Name="TypingDot2"
+                                                        Width="6.5"
+                                                        Height="6.5"
+                                                        Margin="0,0,0,2"
+                                                        VerticalAlignment="Bottom"
+                                                        Fill="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                    <Ellipse
+                                                        x:Name="TypingDot3"
+                                                        Width="6.5"
+                                                        Height="6.5"
+                                                        Margin="0,0,0,2"
+                                                        VerticalAlignment="Bottom"
+                                                        Fill="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                </StackPanel>
+                                            </StackPanel>
+                                        </Border>
+                                    </Grid>
+                                    <Border x:Name="MessagesBottomSpacer" Height="84" IsHitTestVisible="False" />
+                                </StackPanel>
                             </ListView.Footer>
                             <ListView.ItemsPanel>
                                 <ItemsPanelTemplate>

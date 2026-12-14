@@ -1145,23 +1145,22 @@ public sealed partial class MessageItem : ObservableObject
     public SolidColorBrush SenderColorBrush =>
         GetSenderBrush(!string.IsNullOrWhiteSpace(Sender) ? Sender : SenderName);
 
-    public string SenderInitials
+    public string SenderInitials => ComputeInitials(SenderName);
+
+    internal static string ComputeInitials(string? name)
     {
-        get
-        {
-            var trimmed = SenderName.Trim();
-            if (string.IsNullOrEmpty(trimmed)) return "?";
-            var parts = trimmed
-                .Split(' ', StringSplitOptions.RemoveEmptyEntries)
-                .Select(p => new string(p.Where(char.IsLetterOrDigit).ToArray()))
-                .Where(p => p.Length > 0)
-                .ToArray();
-            if (parts.Length >= 2)
-                return $"{char.ToUpperInvariant(parts[0][0])}{char.ToUpperInvariant(parts[1][0])}";
-            if (parts.Length == 1)
-                return parts[0].Length >= 2 ? parts[0][..2].ToUpperInvariant() : parts[0].ToUpperInvariant();
-            return "?";
-        }
+        var trimmed = (name ?? string.Empty).Trim().TrimStart('~').Trim();
+        if (string.IsNullOrEmpty(trimmed)) return "?";
+        var parts = trimmed
+            .Split(' ', StringSplitOptions.RemoveEmptyEntries)
+            .Select(p => new string(p.Where(char.IsLetterOrDigit).ToArray()))
+            .Where(p => p.Length > 0)
+            .ToArray();
+        if (parts.Length >= 2)
+            return $"{char.ToUpperInvariant(parts[0][0])}{char.ToUpperInvariant(parts[1][0])}";
+        if (parts.Length == 1)
+            return parts[0].Length >= 2 ? parts[0][..2].ToUpperInvariant() : parts[0].ToUpperInvariant();
+        return "?";
     }
 
     partial void OnSenderAvatarPathChanged(string? value)
@@ -2004,6 +2003,24 @@ public sealed class SharedLinkItem : ObservableObject
     public required string Subtitle { get; init; }
 }
 
+public sealed partial class TypingParticipantItem : ObservableObject
+{
+    public string SenderJid { get; init; } = string.Empty;
+    public string DisplayName { get; set; } = string.Empty;
+    public string Activity { get; set; } = "typing";
+
+    public string Initials => MessageItem.ComputeInitials(DisplayName);
+    public SolidColorBrush ColorBrush => MessageItem.GetSenderBrush(!string.IsNullOrWhiteSpace(SenderJid) ? SenderJid : DisplayName);
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(AvatarImage))]
+    [NotifyPropertyChangedFor(nameof(HasAvatarImage))]
+    public partial string? AvatarPath { get; set; }
+
+    public ImageSource? AvatarImage => Helpers.ImageCache.GetOrLoad(AvatarPath, decodePixelWidth: 64, autoPlay: false);
+    public bool HasAvatarImage => !string.IsNullOrWhiteSpace(AvatarPath) && File.Exists(AvatarPath);
+}
+
 public sealed class CoreEventEnvelope
 {
     [JsonPropertyName("type")] public string Type { get; set; } = string.Empty;
@@ -2032,6 +2049,7 @@ public sealed class CoreEventEnvelope
     [JsonPropertyName("notify")] public bool Notify { get; set; }
     [JsonPropertyName("preview_path")] public string? PreviewPath { get; set; }
     [JsonPropertyName("sender")] public string? Sender { get; set; }
+    [JsonPropertyName("sender_name")] public string? SenderName { get; set; }
     [JsonPropertyName("activity")] public string? Activity { get; set; }
     [JsonPropertyName("online")] public bool Online { get; set; }
     [JsonPropertyName("last_seen")] public long? LastSeen { get; set; }

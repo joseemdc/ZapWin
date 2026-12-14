@@ -47,7 +47,9 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     private readonly AccountAndSettingsService _settings = new();
     private readonly Dictionary<string, List<MessageDto>> _demoMessages = [];
     private readonly Dictionary<string, List<MessageDto>> _demoChannelMessages = [];
-    private readonly Dictionary<string, DateTimeOffset> _typingExpiry = [];
+    private sealed record ActiveTypingEntry(string SenderJid, string DisplayName, string Activity, DateTimeOffset ExpiresAt);
+
+    private readonly Dictionary<string, Dictionary<string, ActiveTypingEntry>> _typingByChat = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _chatDrafts = [];
     private readonly Dictionary<string, string> _avatarCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _requestedAvatarIds = new(StringComparer.Ordinal);
@@ -85,6 +87,13 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
 
     public event Action<bool>? ScrollToBottomRequested;
     public event Action<MessageItem>? ScrollToMessageRequested;
+    public event Action<bool>? TypingBubbleVisibilityChanged;
+
+    public ObservableCollection<TypingParticipantItem> SelectedChatTypers { get; } = [];
+    public bool ShowTypingBubble => SelectedChat is not null && SelectedChatTypers.Count > 0;
+    public bool ShowTypingGroupAvatars => SelectedChat?.IsGroup == true && SelectedChatTypers.Count > 0;
+    public bool ShowTypingDots => SelectedChatTypers.Any(t => !string.Equals(t.Activity, "recording", StringComparison.OrdinalIgnoreCase));
+    public bool ShowTypingMic => SelectedChatTypers.Any(t => string.Equals(t.Activity, "recording", StringComparison.OrdinalIgnoreCase));
     public event Action<ElementTheme>? ThemeChangeRequested;
     public event Action<string, double>? WindowMaterialChangeRequested;
     public event Action<double>? AcrylicOpacityChangeRequested;
@@ -3189,37 +3198,255 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         await _core.CreateGroupAsync(clean, participantJids);
     }
 
-    private void ClearChatTyping(string chatId)
+    private void ApplyChatTypingEvent(string chatId, string? rawSender, string? senderName, string? activity)
     {
-        _typingExpiry.Remove(chatId);
+        if (string.IsNullOrEmpty(chatId)) return;
         var chat = _allChats.FirstOrDefault(c => c.Id == chatId);
-        if (chat is not null && !string.IsNullOrEmpty(chat.TypingText))
+        if (chat is null) return;
+
+        var senderKey = !string.IsNullOrWhiteSpace(rawSender) ? rawSender.Trim() : chat.Id;
+        var normalizedActivity = (activity ?? string.Empty).Trim().ToLowerInvariant();
+        bool isActive = normalizedActivity is "typing" or "recording";
+
+        if (isActive)
+        {
+            if (!_typingByChat.TryGetValue(chatId, out var map))
+            {
+                map = new Dictionary<string, ActiveTypingEntry>(StringComparer.OrdinalIgnoreCase);
+                _typingByChat[chatId] = map;
+            }
+            var resolvedName = ResolveTypingSenderDisplayName(chat, senderKey, senderName);
+            map[senderKey] = new ActiveTypingEntry(senderKey, resolvedName, normalizedActivity, DateTimeOffset.UtcNow.AddSeconds(10));
+
+            if (chat.IsGroup && !IsDemoMode && !_avatarCache.ContainsKey(senderKey) && _requestedAvatarIds.Add(senderKey))
+            {
+                _ = _core.FetchAvatarAsync(senderKey);
+            }
+        }
+        else if (_typingByChat.TryGetValue(chatId, out var map))
+        {
+            if (!chat.IsGroup)
+            {
+                map.Clear();
+            }
+            else
+            {
+                map.Remove(senderKey);
+            }
+            if (map.Count == 0)
+            {
+                _typingByChat.Remove(chatId);
+            }
+        }
+
+        UpdateChatTypingSummary(chat);
+        if (SelectedChat?.Id == chat.Id)
+        {
+            SyncSelectedChatTypingState(autoScrollIfNewlyShown: isActive);
+        }
+    }
+
+    private string ResolveTypingSenderDisplayName(ChatItem chat, string senderJid, string? incomingName)
+    {
+        if (!chat.IsGroup)
+        {
+            return chat.Name;
+        }
+        if (!string.IsNullOrWhiteSpace(incomingName) && !string.Equals(incomingName.Trim(), "Contacto", StringComparison.OrdinalIgnoreCase))
+        {
+            return incomingName.Trim();
+        }
+        var contact = _allChats.FirstOrDefault(c => !c.IsGroup && string.Equals(c.Id, senderJid, StringComparison.OrdinalIgnoreCase));
+        if (contact is not null && !string.IsNullOrWhiteSpace(contact.Name))
+        {
+            return contact.Name;
+        }
+        var member = SelectedGroupMembers.FirstOrDefault(m => string.Equals(m.Jid, senderJid, StringComparison.OrdinalIgnoreCase));
+        if (member is not null && !string.IsNullOrWhiteSpace(member.Name))
+        {
+            return member.Name;
+        }
+        var msg = Messages.LastOrDefault(m => !m.FromMe && string.Equals(m.Sender, senderJid, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(m.SenderName));
+        if (msg is not null)
+        {
+            return msg.SenderName;
+        }
+        return senderJid.Split('@')[0];
+    }
+
+    private string? ResolveTypingSenderAvatar(ChatItem chat, string senderJid)
+    {
+        if (_avatarCache.TryGetValue(senderJid, out var cached) && !string.IsNullOrWhiteSpace(cached))
+        {
+            return cached;
+        }
+        var contact = _allChats.FirstOrDefault(c => !c.IsGroup && string.Equals(c.Id, senderJid, StringComparison.OrdinalIgnoreCase));
+        if (!string.IsNullOrWhiteSpace(contact?.AvatarPath))
+        {
+            return contact.AvatarPath;
+        }
+        var msg = Messages.LastOrDefault(m => !m.FromMe && string.Equals(m.Sender, senderJid, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(m.SenderAvatarPath));
+        if (msg is not null)
+        {
+            return msg.SenderAvatarPath;
+        }
+        return !chat.IsGroup ? chat.AvatarPath : null;
+    }
+
+    private void UpdateChatTypingSummary(ChatItem chat)
+    {
+        if (!_typingByChat.TryGetValue(chat.Id, out var map) || map.Count == 0)
         {
             chat.TypingText = string.Empty;
+            return;
+        }
+
+        var entries = map.Values.ToList();
+        if (!chat.IsGroup)
+        {
+            chat.TypingText = entries.Any(e => e.Activity == "recording")
+                ? "grabando audio…"
+                : "escribiendo…";
+            return;
+        }
+
+        static string FormatGroupActivity(List<string> names, bool recording)
+        {
+            if (names.Count == 0) return string.Empty;
+            if (names.Count == 1)
+            {
+                return recording
+                    ? $"{names[0]} está grabando audio…"
+                    : $"{names[0]} está escribiendo…";
+            }
+            var joined = string.Join(", ", names.Take(names.Count - 1)) + " y " + names[^1];
+            return recording
+                ? $"{joined} están grabando audio…"
+                : $"{joined} están escribiendo…";
+        }
+
+        var typingNames = entries
+            .Where(e => e.Activity != "recording")
+            .Select(e => e.DisplayName.TrimStart('~').Trim())
+            .Where(n => !string.IsNullOrEmpty(n))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        var recordingNames = entries
+            .Where(e => e.Activity == "recording")
+            .Select(e => e.DisplayName.TrimStart('~').Trim())
+            .Where(n => !string.IsNullOrEmpty(n))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var parts = new List<string>(2);
+        var tLine = FormatGroupActivity(typingNames, recording: false);
+        if (!string.IsNullOrEmpty(tLine)) parts.Add(tLine);
+        var rLine = FormatGroupActivity(recordingNames, recording: true);
+        if (!string.IsNullOrEmpty(rLine)) parts.Add(rLine);
+        chat.TypingText = parts.Count > 0 ? string.Join(" · ", parts) : "escribiendo…";
+    }
+
+    private void SyncSelectedChatTypingState(bool autoScrollIfNewlyShown)
+    {
+        bool wasVisible = ShowTypingBubble;
+        var chat = SelectedChat;
+        SelectedChatTypers.Clear();
+
+        if (chat is not null && _typingByChat.TryGetValue(chat.Id, out var map) && map.Count > 0)
+        {
+            foreach (var entry in map.Values.Take(3))
+            {
+                SelectedChatTypers.Add(new TypingParticipantItem
+                {
+                    SenderJid = entry.SenderJid,
+                    DisplayName = entry.DisplayName.TrimStart('~').Trim(),
+                    Activity = entry.Activity,
+                    AvatarPath = ResolveTypingSenderAvatar(chat, entry.SenderJid)
+                });
+            }
+        }
+
+        bool isVisible = ShowTypingBubble;
+        OnPropertyChanged(nameof(ShowTypingBubble));
+        OnPropertyChanged(nameof(ShowTypingGroupAvatars));
+        OnPropertyChanged(nameof(ShowTypingDots));
+        OnPropertyChanged(nameof(ShowTypingMic));
+        OnPropertyChanged(nameof(SelectedChatSubtitle));
+
+        if (wasVisible != isVisible || (isVisible && autoScrollIfNewlyShown))
+        {
+            TypingBubbleVisibilityChanged?.Invoke(isVisible);
+        }
+    }
+
+    private void ClearChatTyping(string chatId, string? senderJid = null)
+    {
+        if (!_typingByChat.TryGetValue(chatId, out var map))
+        {
+            return;
+        }
+        var chat = _allChats.FirstOrDefault(c => c.Id == chatId);
+        if (string.IsNullOrWhiteSpace(senderJid) || chat?.IsGroup != true)
+        {
+            _typingByChat.Remove(chatId);
+        }
+        else
+        {
+            map.Remove(senderJid.Trim());
+            if (map.Count == 0)
+            {
+                _typingByChat.Remove(chatId);
+            }
+        }
+        if (chat is not null)
+        {
+            UpdateChatTypingSummary(chat);
             if (SelectedChat?.Id == chat.Id)
             {
-                OnPropertyChanged(nameof(SelectedChatSubtitle));
+                SyncSelectedChatTypingState(autoScrollIfNewlyShown: false);
             }
         }
     }
 
     private void ExpireStaleTypingIndicators()
     {
-        if (_typingExpiry.Count == 0) return;
+        if (_typingByChat.Count == 0) return;
         var now = DateTimeOffset.UtcNow;
-        List<string>? expired = null;
-        foreach (var kv in _typingExpiry)
+        List<string>? touchedChats = null;
+        foreach (var (chatId, map) in _typingByChat)
         {
-            if (now >= kv.Value)
+            List<string>? expiredSenders = null;
+            foreach (var (sender, entry) in map)
             {
-                expired ??= [];
-                expired.Add(kv.Key);
+                if (now >= entry.ExpiresAt)
+                {
+                    expiredSenders ??= [];
+                    expiredSenders.Add(sender);
+                }
+            }
+            if (expiredSenders is not null)
+            {
+                foreach (var s in expiredSenders) map.Remove(s);
+                touchedChats ??= [];
+                touchedChats.Add(chatId);
             }
         }
-        if (expired is null) return;
-        foreach (var id in expired)
+        if (touchedChats is null) return;
+        foreach (var chatId in touchedChats)
         {
-            ClearChatTyping(id);
+            if (_typingByChat.TryGetValue(chatId, out var map) && map.Count == 0)
+            {
+                _typingByChat.Remove(chatId);
+            }
+            var chat = _allChats.FirstOrDefault(c => c.Id == chatId);
+            if (chat is not null)
+            {
+                UpdateChatTypingSummary(chat);
+                if (SelectedChat?.Id == chat.Id)
+                {
+                    SyncSelectedChatTypingState(autoScrollIfNewlyShown: false);
+                }
+            }
         }
     }
 
@@ -3435,7 +3662,8 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         SelectedGroupMembers.Clear();
         MentionSuggestions.Clear();
         _pendingMentions.Clear();
-        _typingExpiry.Clear();
+        _typingByChat.Clear();
+        SyncSelectedChatTypingState(autoScrollIfNewlyShown: false);
         _chatDrafts.Clear();
         _avatarCache.Clear();
         _pendingNotificationToasts.Clear();
@@ -5452,6 +5680,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(SelectedChatPhoneOrJid));
         OnPropertyChanged(nameof(HasSelectedChatPhone));
         OnPropertyChanged(nameof(SelectedChatSubtitle));
+        SyncSelectedChatTypingState(autoScrollIfNewlyShown: false);
 
         SelectedGroupMembers.Clear();
         _pendingMentions.Clear();
@@ -5636,32 +5865,33 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         var chatId = chat.Id;
         var chatName = chat.Name;
         var isGroup = chat.IsGroup;
+        var sampleIncoming = list.LastOrDefault(m => !m.FromMe && !string.IsNullOrWhiteSpace(m.Sender));
+        var replySenderJid = isGroup ? (sampleIncoming?.Sender ?? "elena@s.whatsapp.net") : chatId;
+        var replySenderName = isGroup ? (sampleIncoming?.SenderName ?? "Elena Navarro") : chatName;
         _ = Task.Run(async () =>
         {
             await Task.Delay(500);
             RunOnUi(() => item.Status = "delivered");
 
-            await Task.Delay(800);
+            await Task.Delay(700);
             RunOnUi(() =>
             {
                 item.Status = "read";
-                chat.TypingText = "escribiendo…";
-                if (SelectedChat?.Id == chatId) OnPropertyChanged(nameof(SelectedChatSubtitle));
+                ApplyChatTypingEvent(chatId, replySenderJid, replySenderName, "typing");
             });
 
-            await Task.Delay(1200);
+            await Task.Delay(2200);
             RunOnUi(() =>
             {
-                chat.TypingText = string.Empty;
-                if (SelectedChat?.Id == chatId) OnPropertyChanged(nameof(SelectedChatSubtitle));
+                ApplyChatTypingEvent(chatId, replySenderJid, replySenderName, "paused");
 
                 var replyNow = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
                 var replyDto = new MessageDto
                 {
                     Id = $"demo-in-{Guid.NewGuid():N}",
                     ChatId = chatId,
-                    Sender = chatId,
-                    SenderName = isGroup ? "Carlos Vega" : chatName,
+                    Sender = replySenderJid,
+                    SenderName = replySenderName,
                     FromMe = false,
                     Timestamp = replyNow,
                     Text = $"¡Recibido en ZapWin! ({text})",
@@ -5670,7 +5900,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                 };
 
                 list.Add(replyDto);
-                chat.LastMessage = isGroup ? $"Carlos: {replyDto.Text}" : replyDto.Text;
+                chat.LastMessage = isGroup ? $"{replySenderName}: {replyDto.Text}" : replyDto.Text;
                 chat.LastTimestamp = replyNow;
 
                 if (SelectedChat?.Id == chatId)
@@ -5923,6 +6153,13 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                                 msg.SenderAvatarPath = ev.AvatarPath;
                             }
                         }
+                        foreach (var typer in SelectedChatTypers)
+                        {
+                            if (string.Equals(typer.SenderJid, ev.ChatId, StringComparison.OrdinalIgnoreCase))
+                            {
+                                typer.AvatarPath = ev.AvatarPath;
+                            }
+                        }
                         foreach (var comm in Communities)
                         {
                             if (comm.Id == ev.ChatId)
@@ -6088,7 +6325,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                     {
                         if (!ev.Message.FromMe)
                         {
-                            ClearChatTyping(ev.Message.ChatId);
+                            ClearChatTyping(ev.Message.ChatId, ev.Message.Sender);
                         }
                         bool isSelectedChat = SelectedChat is not null && ev.Message.ChatId == SelectedChat.Id;
                         bool isViewingInForeground = isSelectedChat && !IsInfoPaneCompactOverlay && MainWindow.IsAppWindowForeground();
@@ -6389,26 +6626,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                 case "typing":
                     if (!string.IsNullOrEmpty(ev.ChatId))
                     {
-                        var chat = _allChats.FirstOrDefault(c => c.Id == ev.ChatId);
-                        if (chat is not null)
-                        {
-                            var nextText = ev.Activity switch
-                            {
-                                "typing" => "escribiendo…",
-                                "recording" => "grabando audio…",
-                                _ => string.Empty
-                            };
-                            chat.TypingText = nextText;
-                            if (!string.IsNullOrEmpty(nextText))
-                            {
-                                _typingExpiry[chat.Id] = DateTimeOffset.UtcNow.AddSeconds(9);
-                            }
-                            else
-                            {
-                                _typingExpiry.Remove(chat.Id);
-                            }
-                            if (SelectedChat?.Id == chat.Id) OnPropertyChanged(nameof(SelectedChatSubtitle));
-                        }
+                        ApplyChatTypingEvent(ev.ChatId, ev.Sender, ev.SenderName, ev.Activity);
                     }
                     break;
 

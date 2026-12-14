@@ -7629,6 +7629,7 @@ impl Worker {
                             events_to_emit.push(OutgoingEvent::Typing {
                                 chat_id: chat_id.clone(),
                                 sender: dto.sender.clone(),
+                                sender_name: None,
                                 activity: "paused".to_owned(),
                             });
                         }
@@ -8039,15 +8040,29 @@ impl Worker {
             E::ChatPresence(p) => {
                 let raw_chat = p.source.chat.to_non_ad_string();
                 let chat_id = self.archive.resolve_existing_chat_id(&raw_chat);
-                let sender = p.source.sender.to_non_ad_string();
+                let raw_sender = p.source.sender.to_non_ad_string();
+                let sender = self.archive.canonical_chat_id(&raw_sender);
                 let activity = match p.state {
                     ChatActivity::Typing => "typing",
                     ChatActivity::RecordingAudio => "recording",
                     _ => "paused",
                 };
+                let is_group = chat_id.ends_with("@g.us");
+                let sender_name = if activity == "paused" {
+                    None
+                } else if is_group {
+                    let mut tmp_cache = HashMap::new();
+                    Some(self.archive.format_group_sender_name(&sender, "", &mut tmp_cache))
+                } else {
+                    self.archive.contact_name(&sender)
+                };
+                if is_group && activity != "paused" && !sender.is_empty() {
+                    self.start_avatar_fetch(sender.clone());
+                }
                 emit(&OutgoingEvent::Typing {
                     chat_id,
                     sender,
+                    sender_name,
                     activity: activity.to_owned(),
                 });
             }

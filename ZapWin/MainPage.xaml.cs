@@ -65,6 +65,7 @@ public sealed partial class MainPage : Page
         ActualThemeChanged += OnActualThemeChanged;
         Vm.ScrollToBottomRequested += OnScrollToBottomRequested;
         Vm.ScrollToMessageRequested += OnScrollToMessageRequested;
+        Vm.TypingBubbleVisibilityChanged += OnTypingBubbleVisibilityChanged;
         Vm.ThemeChangeRequested += OnThemeChangeRequested;
         Vm.WindowMaterialChangeRequested += OnWindowMaterialChangeRequested;
         Vm.AcrylicOpacityChangeRequested += OnAcrylicOpacityChangeRequested;
@@ -786,6 +787,73 @@ public sealed partial class MainPage : Page
     }
 
     private void OnVoiceSpeedClick(object sender, RoutedEventArgs e) => Vm.CycleVoicePlaybackSpeed();
+
+    private bool _typingDotsAnimating;
+
+    private void OnTypingBubbleVisibilityChanged(bool visible)
+    {
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (visible)
+            {
+                if (TypingIndicatorHost is not null && !_typingDotsAnimating)
+                {
+                    FluentMotion.AnimatePopIn(TypingIndicatorHost, startScale: 0.90f, durationMs: 200, offsetY: 8f);
+                }
+                if (TypingDot1 is not null && TypingDot2 is not null && TypingDot3 is not null)
+                {
+                    if (Vm.ShowTypingDots)
+                    {
+                        FluentMotion.StartTypingDotsAnimation(TypingDot1, TypingDot2, TypingDot3);
+                    }
+                    else
+                    {
+                        FluentMotion.StopTypingDotsAnimation(TypingDot1, TypingDot2, TypingDot3);
+                    }
+                }
+                if (TypingMicIcon is not null)
+                {
+                    if (Vm.ShowTypingMic)
+                    {
+                        FluentMotion.StartMicPulseAnimation(TypingMicIcon);
+                    }
+                    else
+                    {
+                        FluentMotion.StopMicPulseAnimation(TypingMicIcon);
+                    }
+                }
+                _typingDotsAnimating = true;
+
+                // Gently reveal the typing bubble if the user is already near the bottom of the thread
+                EnsureMessagesScrollViewerAttached();
+                if (_messagesScrollViewer is not null)
+                {
+                    double distanceFromBottom = _messagesScrollViewer.ScrollableHeight - _messagesScrollViewer.VerticalOffset;
+                    if (distanceFromBottom <= 140)
+                    {
+                        try
+                        {
+                            MessagesListView.UpdateLayout();
+                            _messagesScrollViewer.ChangeView(null, _messagesScrollViewer.ScrollableHeight + 120, null, disableAnimation: false);
+                        }
+                        catch { }
+                    }
+                }
+            }
+            else
+            {
+                _typingDotsAnimating = false;
+                if (TypingDot1 is not null && TypingDot2 is not null && TypingDot3 is not null)
+                {
+                    FluentMotion.StopTypingDotsAnimation(TypingDot1, TypingDot2, TypingDot3);
+                }
+                if (TypingMicIcon is not null)
+                {
+                    FluentMotion.StopMicPulseAnimation(TypingMicIcon);
+                }
+            }
+        });
+    }
 
     private void OnScrollToBottomRequested(bool animate)
     {
@@ -3911,6 +3979,7 @@ public sealed partial class MainPage : Page
     {
         Vm.ScrollToBottomRequested -= OnScrollToBottomRequested;
         Vm.ScrollToMessageRequested -= OnScrollToMessageRequested;
+        Vm.TypingBubbleVisibilityChanged -= OnTypingBubbleVisibilityChanged;
         Vm.ThemeChangeRequested -= OnThemeChangeRequested;
         Vm.WindowMaterialChangeRequested -= OnWindowMaterialChangeRequested;
         Vm.AcrylicOpacityChangeRequested -= OnAcrylicOpacityChangeRequested;
