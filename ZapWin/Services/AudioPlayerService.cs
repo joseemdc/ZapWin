@@ -11,6 +11,7 @@ public sealed class AudioPlayerService : IDisposable
     private MediaSource? _currentSource;
     private DispatcherQueueTimer? _timer;
     private string? _activeMessageId;
+    private double? _pendingSeekFraction;
     private int _speedIndex;
     private bool _disposed;
 
@@ -42,8 +43,66 @@ public sealed class AudioPlayerService : IDisposable
 
     public AudioPlayerService()
     {
+        _player.MediaOpened += OnMediaOpened;
         _player.MediaEnded += OnMediaEnded;
         _player.MediaFailed += OnMediaFailed;
+    }
+
+    private void OnMediaOpened(MediaPlayer sender, object args)
+    {
+        if (_pendingSeekFraction is double frac)
+        {
+            _pendingSeekFraction = null;
+            try
+            {
+                var dur = sender.PlaybackSession.NaturalDuration;
+                if (dur.TotalSeconds > 0)
+                {
+                    sender.PlaybackSession.Position = TimeSpan.FromSeconds(dur.TotalSeconds * Math.Clamp(frac, 0.0, 1.0));
+                }
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    public void Seek(string messageId, string? filePath, double fraction)
+    {
+        double clamped = Math.Clamp(fraction, 0.0, 1.0);
+        if (_activeMessageId == messageId)
+        {
+            try
+            {
+                var dur = _player.PlaybackSession.NaturalDuration;
+                if (dur.TotalSeconds > 0)
+                {
+                    _player.PlaybackSession.Position = TimeSpan.FromSeconds(dur.TotalSeconds * clamped);
+                    EmitState(_player.PlaybackSession.PlaybackState == MediaPlaybackState.Playing);
+                    return;
+                }
+            }
+            catch
+            {
+            }
+            _pendingSeekFraction = clamped;
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+        {
+            return;
+        }
+
+        Stop();
+        _activeMessageId = messageId;
+        _pendingSeekFraction = clamped;
+        _currentSource = MediaSource.CreateFromUri(new Uri(filePath));
+        _player.Source = _currentSource;
+        try { _player.PlaybackSession.PlaybackRate = PlaybackSpeed; } catch { }
+        _player.Play();
+        _timer?.Start();
+        PlaybackStateChanged?.Invoke(messageId, true, clamped * 100.0, TimeSpan.Zero);
     }
 
     public void Initialize(DispatcherQueue dispatcher)

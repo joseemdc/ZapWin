@@ -4544,6 +4544,21 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         }
     }
 
+    public void SeekAudioPlayback(MessageItem msg, double fraction)
+    {
+        if (msg is null) return;
+        double clamped = Math.Clamp(fraction, 0.0, 1.0);
+        msg.AudioProgress = clamped * 100.0;
+        if (msg.HasLocalMedia && !string.IsNullOrWhiteSpace(msg.MediaPath))
+        {
+            _audio.Seek(msg.Id, msg.MediaPath, clamped);
+        }
+        else
+        {
+            _ = DownloadOrOpenMediaAsync(msg);
+        }
+    }
+
     public void ToggleAudioPlayback(MessageItem msg)
     {
         if (!msg.HasLocalMedia || string.IsNullOrEmpty(msg.MediaPath))

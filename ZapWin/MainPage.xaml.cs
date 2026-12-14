@@ -3685,6 +3685,14 @@ public sealed partial class MainPage : Page
         }
     }
 
+    private void OnVoiceWaveformSeekRequested(Controls.VoiceWaveformView sender, double fraction)
+    {
+        if (sender.DataContext is MessageItem msg)
+        {
+            Vm.SeekAudioPlayback(msg, fraction);
+        }
+    }
+
     private void OnSearchResultItemClick(object sender, ItemClickEventArgs e)
     {
         if (e.ClickedItem is SearchResultItem result)

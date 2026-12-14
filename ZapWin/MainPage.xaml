@@ -634,9 +634,13 @@
                                 </Button>
 
                                 <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="4">
-                                    <ProgressBar
-                                        Maximum="100"
-                                        Value="{x:Bind AudioProgress, Mode=OneWay}" />
+                                    <controls:VoiceWaveformView
+                                        Height="28"
+                                        MinHeight="28"
+                                        IsLiveRecording="False"
+                                        Peaks="{x:Bind AudioWaveformPeaks, Mode=OneWay}"
+                                        Progress="{x:Bind AudioProgressFraction, Mode=OneWay}"
+                                        WaveformSeekRequested="OnVoiceWaveformSeekRequested" />
                                     <TextBlock
                                         FontSize="11"
                                         Foreground="{ThemeResource TextFillColorSecondaryBrush}"
@@ -1421,9 +1425,13 @@
                                 </Button>
 
                                 <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="4">
-                                    <ProgressBar
-                                        Maximum="100"
-                                        Value="{x:Bind AudioProgress, Mode=OneWay}" />
+                                    <controls:VoiceWaveformView
+                                        Height="28"
+                                        MinHeight="28"
+                                        IsLiveRecording="False"
+                                        Peaks="{x:Bind AudioWaveformPeaks, Mode=OneWay}"
+                                        Progress="{x:Bind AudioProgressFraction, Mode=OneWay}"
+                                        WaveformSeekRequested="OnVoiceWaveformSeekRequested" />
                                     <TextBlock
                                         FontSize="11"
                                         Foreground="{ThemeResource TextFillColorSecondaryBrush}"

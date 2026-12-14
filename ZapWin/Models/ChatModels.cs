@@ -1092,6 +1092,38 @@ public sealed partial class MessageItem : ObservableObject
     [ObservableProperty]
     public partial double AudioProgress { get; set; }
 
+    public double AudioProgressFraction => Math.Clamp(AudioProgress / 100.0, 0.0, 1.0);
+
+    partial void OnAudioProgressChanged(double value) => OnPropertyChanged(nameof(AudioProgressFraction));
+
+    private float[]? _audioWaveformPeaks;
+    public IReadOnlyList<float> AudioWaveformPeaks => _audioWaveformPeaks ??= GenerateSpeechWaveform(Id);
+
+    private static float[] GenerateSpeechWaveform(string seedKey)
+    {
+        unchecked
+        {
+            uint h = 2166136261u;
+            foreach (char c in seedKey ?? string.Empty)
+            {
+                h = (h ^ c) * 16777619u;
+            }
+            var rng = new Random((int)h);
+            const int count = 36;
+            var peaks = new float[count];
+            float prev = 0.35f;
+            for (int i = 0; i < count; i++)
+            {
+                // Natural speech-like envelope with gentle fades at start/end
+                float env = i < 3 ? 0.45f + i * 0.18f : i > count - 4 ? 0.45f + (count - 1 - i) * 0.18f : 1.0f;
+                float target = (float)(0.16 + rng.NextDouble() * 0.82) * env;
+                prev = prev * 0.35f + target * 0.65f;
+                peaks[i] = Math.Clamp(prev, 0.12f, 0.98f);
+            }
+            return peaks;
+        }
+    }
+
     [ObservableProperty]
     public partial string AudioPositionLabel { get; set; } = string.Empty;
 

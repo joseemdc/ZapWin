@@ -79,6 +79,7 @@ public sealed class VoiceWaveformView : Grid
     }
 
     public event Action<double>? SeekRequested;
+    public event Action<VoiceWaveformView, double>? WaveformSeekRequested;
 
     public VoiceWaveformView()
     {
@@ -129,6 +130,7 @@ public sealed class VoiceWaveformView : Grid
     {
         double norm = Math.Clamp(x / ActualWidth, 0.0, 1.0);
         SeekRequested?.Invoke(norm);
+        WaveformSeekRequested?.Invoke(this, norm);
     }
 
     private void Redraw()
