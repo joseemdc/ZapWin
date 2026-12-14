@@ -10,6 +10,7 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.UI.Xaml.Navigation;
 using Windows.ApplicationModel.DataTransfer;
+using Windows.Graphics.Imaging;
 using Windows.Media.Playback;
 using Windows.Storage;
 using Windows.Storage.Pickers;
@@ -1341,9 +1342,31 @@ public sealed partial class MainPage : Page
                 e.Handled = true;
                 var streamRef = await data.GetBitmapAsync();
                 using var stream = await streamRef.OpenReadAsync();
-                var tempPath = Path.Combine(Path.GetTempPath(), $"zapwin_paste_{DateTime.Now:yyyyMMdd_HHmmss}.png");
-                using var fs = File.Create(tempPath);
-                await stream.AsStreamForRead().CopyToAsync(fs);
+                string tempPath;
+                try
+                {
+                    var decoder = await BitmapDecoder.CreateAsync(stream);
+                    using var softwareBitmap = await decoder.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied);
+                    tempPath = Path.Combine(Path.GetTempPath(), $"zapwin_paste_{DateTime.Now:yyyyMMdd_HHmmss}.png");
+                    using var fs = new FileStream(tempPath, FileMode.Create, FileAccess.ReadWrite, FileShare.None);
+                    using var outStream = fs.AsRandomAccessStream();
+                    var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, outStream);
+                    encoder.SetSoftwareBitmap(softwareBitmap);
+                    await encoder.FlushAsync();
+                }
+                catch
+                {
+                    stream.Seek(0);
+                    var header = new byte[4];
+                    var rawStream = stream.AsStreamForRead();
+                    int n = await rawStream.ReadAsync(header.AsMemory(0, 4));
+                    bool isBmp = n >= 2 && header[0] == (byte)'B' && header[1] == (byte)'M';
+                    string ext = isBmp ? ".bmp" : ".png";
+                    tempPath = Path.Combine(Path.GetTempPath(), $"zapwin_paste_{DateTime.Now:yyyyMMdd_HHmmss}{ext}");
+                    using var fs = File.Create(tempPath);
+                    if (n > 0) await fs.WriteAsync(header.AsMemory(0, n));
+                    await rawStream.CopyToAsync(fs);
+                }
                 Vm.StageAttachmentFromFile(tempPath);
             }
             else if (data.Contains(StandardDataFormats.StorageItems))

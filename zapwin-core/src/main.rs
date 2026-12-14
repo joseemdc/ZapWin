@@ -122,6 +122,14 @@ enum InternalEvent {
         id: String,
         error: Option<String>,
     },
+    SentMediaPersisted {
+        chat_id: String,
+        id: String,
+        path: String,
+        mime: String,
+        size: u64,
+        duration_secs: Option<u32>,
+    },
     PollCreated {
         chat_id: String,
         question: String,
@@ -949,6 +957,489 @@ fn ext_for_mime(mime: &str, fallback_name: Option<&str>) -> String {
     .to_owned()
 }
 
+struct PreparedImage {
+    jpeg_bytes: Vec<u8>,
+    width: u32,
+    height: u32,
+    jpeg_thumbnail: Vec<u8>,
+}
+
+/// Decodes any supported image (JPEG, PNG, BMP, WebP, GIF), composites transparency onto white,
+/// scales oversized inputs to <=2048px, and encodes a baseline WhatsApp-compatible JPEG + thumbnail.
+fn prepare_image_for_whatsapp(raw_bytes: &[u8]) -> Result<PreparedImage, String> {
+    use image::codecs::jpeg::JpegEncoder;
+    use image::imageops::FilterType;
+    use image::{DynamicImage, GenericImageView, Rgb, RgbImage};
+
+    let decoded = image::load_from_memory(raw_bytes)
+        .map_err(|e| format!("Formato de imagen no válido: {e}"))?;
+    let (orig_w, orig_h) = decoded.dimensions();
+    let max_dim = 2048u32;
+    let resized = if orig_w > max_dim || orig_h > max_dim {
+        decoded.resize(max_dim, max_dim, FilterType::Lanczos3)
+    } else {
+        decoded
+    };
+    let (width, height) = resized.dimensions();
+
+    // Flatten alpha channel onto white so transparent PNG/WebP screenshots never turn black in JPEG
+    let rgba = resized.to_rgba8();
+    let mut rgb = RgbImage::new(width, height);
+    for (x, y, px) in rgba.enumerate_pixels() {
+        let a = px[3] as u32;
+        if a == 255 {
+            rgb.put_pixel(x, y, Rgb([px[0], px[1], px[2]]));
+        } else {
+            let inv = 255 - a;
+            let r = ((px[0] as u32 * a + 255 * inv) / 255) as u8;
+            let g = ((px[1] as u32 * a + 255 * inv) / 255) as u8;
+            let b = ((px[2] as u32 * a + 255 * inv) / 255) as u8;
+            rgb.put_pixel(x, y, Rgb([r, g, b]));
+        }
+    }
+
+    let mut jpeg_bytes = Vec::with_capacity((width as usize * height as usize) / 4);
+    {
+        let mut enc = JpegEncoder::new_with_quality(&mut jpeg_bytes, 85);
+        enc.encode_image(&rgb)
+            .map_err(|e| format!("Error codificando JPEG: {e}"))?;
+    }
+
+    let thumb_rgb = DynamicImage::ImageRgb8(rgb)
+        .resize(200, 200, FilterType::Triangle)
+        .to_rgb8();
+    let mut jpeg_thumbnail = Vec::with_capacity(6 * 1024);
+    {
+        let mut enc = JpegEncoder::new_with_quality(&mut jpeg_thumbnail, 60);
+        let _ = enc.encode_image(&thumb_rgb);
+    }
+
+    Ok(PreparedImage {
+        jpeg_bytes,
+        width,
+        height,
+        jpeg_thumbnail,
+    })
+}
+
+struct PreparedVideo {
+    mp4_bytes: Vec<u8>,
+    width: Option<u32>,
+    height: Option<u32>,
+    duration_secs: Option<u32>,
+    jpeg_thumbnail: Option<Vec<u8>>,
+}
+
+fn parse_ffmpeg_duration_secs(stderr: &str) -> Option<u32> {
+    let idx = stderr.find("Duration: ")?;
+    let rest = &stderr[idx + 10..];
+    let end = rest.find(',')?;
+    let parts: Vec<&str> = rest[..end].trim().split(':').collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    let h: f64 = parts[0].parse().ok()?;
+    let m: f64 = parts[1].parse().ok()?;
+    let s: f64 = parts[2].parse().ok()?;
+    let total = (h * 3600.0 + m * 60.0 + s).round() as u32;
+    Some(total.max(1))
+}
+
+fn parse_ffmpeg_dimensions(stderr: &str) -> Option<(u32, u32)> {
+    for line in stderr.lines() {
+        if !line.contains("Video:") {
+            continue;
+        }
+        for token in line.split(|c: char| c == ',' || c == ' ') {
+            if let Some((ws, hs)) = token.split_once('x') {
+                if !ws.is_empty()
+                    && !hs.is_empty()
+                    && ws.bytes().all(|b| b.is_ascii_digit())
+                    && hs.bytes().all(|b| b.is_ascii_digit())
+                {
+                    if let (Ok(w), Ok(h)) = (ws.parse::<u32>(), hs.parse::<u32>()) {
+                        if w >= 16 && h >= 16 && w <= 8192 && h <= 8192 {
+                            return Some((w, h));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Ensures outgoing videos and GIFs are WhatsApp-compatible H.264/AAC MP4 (`video/mp4`)
+/// with real `width`, `height`, `duration_secs`, and `jpeg_thumbnail`.
+fn prepare_video_for_whatsapp(
+    path: &Path,
+    force_gif_mp4: bool,
+    hint_duration: Option<u32>,
+) -> Result<PreparedVideo, String> {
+    let orig_bytes = std::fs::read(path).map_err(|e| format!("No se pudo leer el vídeo: {e}"))?;
+    let is_mp4_header = orig_bytes.len() >= 12 && &orig_bytes[4..8] == b"ftyp";
+    let ext_lower = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let is_mp4_ext = ext_lower == "mp4" || ext_lower == "m4v";
+
+    let Some(ffmpeg) = find_ffmpeg() else {
+        if force_gif_mp4 && !is_mp4_header {
+            return Err("Se necesita ffmpeg.exe para convertir archivos GIF a formato de WhatsApp.".to_owned());
+        }
+        return Ok(PreparedVideo {
+            mp4_bytes: orig_bytes,
+            width: None,
+            height: None,
+            duration_secs: hint_duration,
+            jpeg_thumbnail: None,
+        });
+    };
+
+    let work_dir = real_ffmpeg_temp_dir();
+    let _ = std::fs::create_dir_all(&work_dir);
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+
+    // Stage source into non-MSIX temp if ffmpeg can't read virtualized paths directly
+    let staged_src = work_dir.join(format!("vid_in_{stamp}.{}", if ext_lower.is_empty() { "bin" } else { &ext_lower }));
+    let _ = std::fs::write(&staged_src, &orig_bytes);
+
+    let needs_transcode = force_gif_mp4 && !is_mp4_header || (!is_mp4_ext && !is_mp4_header);
+    let mut final_video_path = staged_src.clone();
+    let mut transcoded_path: Option<PathBuf> = None;
+
+    if needs_transcode {
+        let out_mp4 = work_dir.join(format!("vid_out_{stamp}.mp4"));
+        let mut cmd = std::process::Command::new(&ffmpeg);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        cmd.arg("-y")
+            .arg("-i")
+            .arg(&staged_src)
+            .arg("-c:v")
+            .arg("libx264")
+            .arg("-preset")
+            .arg("veryfast")
+            .arg("-crf")
+            .arg("23")
+            .arg("-pix_fmt")
+            .arg("yuv420p")
+            .arg("-vf")
+            .arg("scale='min(1280,trunc(iw/2)*2)':-2")
+            .arg("-movflags")
+            .arg("+faststart");
+        if force_gif_mp4 {
+            cmd.arg("-an");
+        } else {
+            cmd.arg("-c:a").arg("aac").arg("-b:a").arg("128k");
+        }
+        cmd.arg(&out_mp4);
+        if let Ok(out) = cmd.output() {
+            if out.status.success() && out_mp4.exists() {
+                final_video_path = out_mp4.clone();
+                transcoded_path = Some(out_mp4);
+            } else if force_gif_mp4 && !is_mp4_header {
+                let _ = std::fs::remove_file(&staged_src);
+                return Err("No se pudo convertir el GIF a MP4 compatible con WhatsApp.".to_owned());
+            }
+        }
+    }
+
+    // Extract first-frame JPEG thumbnail + probe duration/dimensions from ffmpeg stderr
+    let thumb_path = work_dir.join(format!("vid_thumb_{stamp}.jpg"));
+    let mut probe_stderr = String::new();
+    for seek in ["0.1", "0"] {
+        let mut cmd = std::process::Command::new(&ffmpeg);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        cmd.arg("-y")
+            .arg("-ss")
+            .arg(seek)
+            .arg("-i")
+            .arg(&final_video_path)
+            .arg("-vframes")
+            .arg("1")
+            .arg("-q:v")
+            .arg("6")
+            .arg("-vf")
+            .arg("scale='min(240,iw)':-2")
+            .arg(&thumb_path);
+        if let Ok(out) = cmd.output() {
+            probe_stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+            if thumb_path.exists() && std::fs::metadata(&thumb_path).map(|m| m.len() > 64).unwrap_or(false) {
+                break;
+            }
+        }
+    }
+
+    let jpeg_thumbnail = std::fs::read(&thumb_path).ok().filter(|b| b.len() > 64);
+    let mut dims = parse_ffmpeg_dimensions(&probe_stderr);
+    if dims.is_none() {
+        if let Some(ref tb) = jpeg_thumbnail {
+            if let Ok(img) = image::load_from_memory(tb) {
+                dims = Some((img.width(), img.height()));
+            }
+        }
+    }
+    let duration_secs = hint_duration
+        .filter(|&d| d > 0)
+        .or_else(|| parse_ffmpeg_duration_secs(&probe_stderr));
+    let mp4_bytes = if let Some(ref tp) = transcoded_path {
+        std::fs::read(tp).unwrap_or(orig_bytes)
+    } else {
+        orig_bytes
+    };
+
+    let _ = std::fs::remove_file(&staged_src);
+    if let Some(tp) = transcoded_path {
+        let _ = std::fs::remove_file(tp);
+    }
+    let _ = std::fs::remove_file(&thumb_path);
+
+    Ok(PreparedVideo {
+        mp4_bytes,
+        width: dims.map(|(w, _)| w),
+        height: dims.map(|(_, h)| h),
+        duration_secs,
+        jpeg_thumbnail,
+    })
+}
+
+struct PreparedVoice {
+    ogg_bytes: Vec<u8>,
+    mime: String,
+    duration_secs: u32,
+    waveform: Vec<u8>,
+}
+
+fn compute_audio_waveform(ffmpeg: &Path, input_path: &Path) -> Option<Vec<u8>> {
+    let mut cmd = std::process::Command::new(ffmpeg);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd.arg("-i")
+        .arg(input_path)
+        .arg("-ac")
+        .arg("1")
+        .arg("-ar")
+        .arg("8000")
+        .arg("-f")
+        .arg("s16le")
+        .arg("pipe:1");
+    let out = cmd.output().ok()?;
+    if !out.status.success() || out.stdout.len() < 128 {
+        return None;
+    }
+    let sample_count = out.stdout.len() / 2;
+    let buckets = 64usize;
+    let step = (sample_count / buckets).max(1);
+    let mut peaks = Vec::with_capacity(buckets);
+    let mut max_rms = 1.0f64;
+    for b in 0..buckets {
+        let start = (b * step).min(sample_count);
+        let end = ((b + 1) * step).min(sample_count);
+        if start >= end {
+            peaks.push(0.0f64);
+            continue;
+        }
+        let mut sum_sq = 0.0f64;
+        for i in start..end {
+            let s = i16::from_le_bytes([out.stdout[i * 2], out.stdout[i * 2 + 1]]) as f64 / 32768.0;
+            sum_sq += s * s;
+        }
+        let rms = (sum_sq / (end - start) as f64).sqrt();
+        if rms > max_rms {
+            max_rms = rms;
+        }
+        peaks.push(rms);
+    }
+    let scale = if max_rms > 0.01 { 96.0 / max_rms } else { 1.0 };
+    Some(
+        peaks
+            .into_iter()
+            .map(|v| (v * scale).round().clamp(4.0, 100.0) as u8)
+            .collect(),
+    )
+}
+
+/// Ensures outgoing voice notes are WhatsApp-native OGG/Opus (`audio/ogg; codecs=opus`)
+/// with a real 64-byte waveform so iOS and Android render and play them reliably.
+fn prepare_voice_for_whatsapp(path: &Path, hint_duration: u32) -> Result<PreparedVoice, String> {
+    let orig_bytes = std::fs::read(path).map_err(|e| format!("No se pudo leer la nota de voz: {e}"))?;
+    let is_ogg = orig_bytes.len() >= 4 && &orig_bytes[0..4] == b"OggS";
+    let fallback_wave = (0..64u8)
+        .map(|i| {
+            let t = i as f64 / 63.0;
+            let env = (t * std::f64::consts::PI).sin();
+            (18.0 + 52.0 * env).round() as u8
+        })
+        .collect::<Vec<u8>>();
+
+    let Some(ffmpeg) = find_ffmpeg() else {
+        return Ok(PreparedVoice {
+            mime: if is_ogg {
+                "audio/ogg; codecs=opus".to_owned()
+            } else {
+                "audio/mp4".to_owned()
+            },
+            ogg_bytes: orig_bytes,
+            duration_secs: hint_duration.max(1),
+            waveform: fallback_wave,
+        });
+    };
+
+    let work_dir = real_ffmpeg_temp_dir();
+    let _ = std::fs::create_dir_all(&work_dir);
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("bin");
+    let staged_src = work_dir.join(format!("voice_in_{stamp}.{ext}"));
+    let _ = std::fs::write(&staged_src, &orig_bytes);
+
+    let mut out_bytes = orig_bytes;
+    let mut mime = if is_ogg {
+        "audio/ogg; codecs=opus".to_owned()
+    } else {
+        "audio/mp4".to_owned()
+    };
+    let mut final_path = staged_src.clone();
+    let mut encoded_ogg: Option<PathBuf> = None;
+
+    if !is_ogg {
+        let dst = work_dir.join(format!("voice_out_{stamp}.ogg"));
+        let mut cmd = std::process::Command::new(&ffmpeg);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        cmd.arg("-y")
+            .arg("-i")
+            .arg(&staged_src)
+            .arg("-vn")
+            .arg("-c:a")
+            .arg("libopus")
+            .arg("-b:a")
+            .arg("32k")
+            .arg("-vbr")
+            .arg("on")
+            .arg("-application")
+            .arg("voip")
+            .arg("-ar")
+            .arg("48000")
+            .arg("-ac")
+            .arg("1")
+            .arg(&dst);
+        if let Ok(out) = cmd.output() {
+            if out.status.success() && dst.exists() {
+                if let Ok(b) = std::fs::read(&dst) {
+                    if b.len() >= 4 && &b[0..4] == b"OggS" {
+                        out_bytes = b;
+                        mime = "audio/ogg; codecs=opus".to_owned();
+                        final_path = dst.clone();
+                        encoded_ogg = Some(dst);
+                    }
+                }
+            }
+        }
+    }
+
+    let waveform = compute_audio_waveform(&ffmpeg, &final_path).unwrap_or(fallback_wave);
+    let _ = std::fs::remove_file(&staged_src);
+    if let Some(ep) = encoded_ogg {
+        let _ = std::fs::remove_file(ep);
+    }
+
+    Ok(PreparedVoice {
+        ogg_bytes: out_bytes,
+        mime,
+        duration_secs: hint_duration.max(1),
+        waveform,
+    })
+}
+
+fn persist_outgoing_media(
+    data_dir: &Path,
+    chat_id: &str,
+    msg_id: &str,
+    ext: &str,
+    bytes: &[u8],
+) -> Option<String> {
+    let media_dir = data_dir.join("media").join(short_hash(chat_id));
+    std::fs::create_dir_all(&media_dir).ok()?;
+    let clean_id: String = msg_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect();
+    let target = media_dir.join(format!("{clean_id}.{ext}"));
+    std::fs::write(&target, bytes).ok()?;
+    Some(target.to_string_lossy().into_owned())
+}
+
+/// Detects WhatsApp dual-upload / HD / motion-photo companion child messages
+/// (`associated_child_message` paired with `message_context_info.message_association`).
+/// Returns `Some((parent_message_id, is_hd_media_upgrade))` so they NEVER spawn a duplicate bubble.
+fn extract_dual_upload_parent_id(msg: &wa::Message) -> Option<(String, bool)> {
+    use wa::message_association::AssociationType;
+    let base = msg.get_base_message();
+    let assoc = msg
+        .message_context_info
+        .as_option()
+        .or_else(|| base.message_context_info.as_option())
+        .and_then(|c| c.message_association.as_option())?;
+    let is_hd_upgrade = matches!(
+        assoc.association_type,
+        Some(
+            AssociationType::HD_IMAGE_DUAL_UPLOAD
+                | AssociationType::ORIGINAL_IMAGE_DUAL_UPLOAD
+                | AssociationType::HD_VIDEO_DUAL_UPLOAD
+                | AssociationType::ORIGINAL_VIDEO_DUAL_UPLOAD
+        )
+    );
+    let is_companion_dup = is_hd_upgrade
+        || matches!(
+            assoc.association_type,
+            Some(
+                AssociationType::MOTION_PHOTO
+                    | AssociationType::HEVC_VIDEO_DUAL_UPLOAD
+                    | AssociationType::AV1_VIDEO_DUAL_UPLOAD
+                    | AssociationType::STREAMED_HD_VIDEO_DUAL_UPLOAD
+                    | AssociationType::EVENT_COVER_IMAGE
+                    | AssociationType::STICKER_ANNOTATION
+            )
+        );
+    if !is_companion_dup {
+        return None;
+    }
+    let parent_id = assoc
+        .parent_message_key
+        .as_option()
+        .and_then(|k| k.id.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_default();
+    Some((parent_id, is_hd_upgrade))
+}
+
 fn extract_poll_secret(msg: &wa::Message, poll: &wa::message::PollCreationMessage) -> Option<Vec<u8>> {
     let base = msg.get_base_message();
     msg.message_context_info
@@ -982,6 +1473,9 @@ fn unwrap_message_layers<'a>(mut msg: &'a wa::Message) -> &'a wa::Message {
 }
 
 fn extract_message(msg: &wa::Message) -> Option<ExtractedMessage> {
+    if extract_dual_upload_parent_id(msg).is_some() {
+        return None;
+    }
     let base = unwrap_message_layers(msg);
 
     if let Some(conv) = &base.conversation {
@@ -1613,6 +2107,35 @@ impl Worker {
                 Ok(())
             });
         }
+        if archive.get_meta("fix_dual_upload_dups_v1").is_none() {
+            let _ = archive.with_transaction(|arch| {
+                if let Ok(candidates) = arch.list_dual_upload_candidates() {
+                    for (chat_id, child_id, child_path, child_size, raw) in candidates {
+                        if let Ok(wa_msg) = wa::Message::decode_from_slice(&raw) {
+                            if let Some((parent_id, is_hd_upgrade)) =
+                                extract_dual_upload_parent_id(&wa_msg)
+                            {
+                                let clean_raw = if is_hd_upgrade {
+                                    Some(unwrap_message_layers(&wa_msg).encode_to_vec())
+                                } else {
+                                    None
+                                };
+                                let _ = arch.remove_duplicate_dual_upload_row(
+                                    &chat_id,
+                                    &child_id,
+                                    &parent_id,
+                                    clean_raw.as_deref(),
+                                    if is_hd_upgrade { child_size } else { None },
+                                    if is_hd_upgrade { child_path.as_deref() } else { None },
+                                );
+                            }
+                        }
+                    }
+                }
+                let _ = arch.set_meta("fix_dual_upload_dups_v1", "1");
+                Ok(())
+            });
+        }
         Ok(Self {
             data_dir,
             archive,
@@ -2212,7 +2735,7 @@ impl Worker {
             }
             return;
         };
-        let base = wa_msg.get_base_message();
+        let base = unwrap_message_layers(&wa_msg);
         let mut sticker_audio_dl: Option<wa::message::AudioMessage> = None;
         let (downloadable, mime, fname, is_sticker): (Box<dyn Downloadable>, String, Option<String>, bool) =
             if let Some(img) = base.image_message.as_option() {
@@ -3013,14 +3536,33 @@ impl Worker {
                 let internal_tx = self.internal_tx.clone();
                 let chat_clone = chat_id.clone();
                 let id_clone = id.clone();
+                let data_dir = self.data_dir.clone();
                 let ctx = build_reply_context(&chat_id, reply_to_id.as_deref(), reply_to_text.as_deref());
                 tokio::spawn(async move {
                     let result = async {
+                        let prepared = tokio::task::spawn_blocking(move || prepare_image_for_whatsapp(&bytes))
+                            .await
+                            .map_err(|e| format!("Error preparando imagen: {e}"))??;
+                        let final_size = prepared.jpeg_bytes.len() as u64;
+                        if let Some(saved_path) =
+                            persist_outgoing_media(&data_dir, &chat_clone, &id_clone, "jpg", &prepared.jpeg_bytes)
+                        {
+                            let _ = internal_tx.send(InternalEvent::SentMediaPersisted {
+                                chat_id: chat_clone.clone(),
+                                id: id_clone.clone(),
+                                path: saved_path,
+                                mime: "image/jpeg".to_owned(),
+                                size: final_size,
+                                duration_secs: None,
+                            });
+                        }
                         let upload = client
-                            .upload(bytes, MediaType::Image, UploadOptions::default())
+                            .upload(prepared.jpeg_bytes, MediaType::Image, UploadOptions::default())
                             .await
                             .map_err(|e| e.to_string())?;
-                        let mut opts = ImageOptions::default().with_mimetype(mime);
+                        let mut opts = ImageOptions::default()
+                            .with_mimetype("image/jpeg")
+                            .with_jpeg_thumbnail(prepared.jpeg_thumbnail);
                         if let Some(cap) = clean_caption {
                             opts = opts.with_caption(cap);
                         }
@@ -3028,6 +3570,10 @@ impl Worker {
                             opts.context_info = Some(Box::new(ctx));
                         }
                         let mut wa_msg = image_message(upload, opts);
+                        if let Some(img) = wa_msg.image_message.as_option_mut() {
+                            img.width = Some(prepared.width);
+                            img.height = Some(prepared.height);
+                        }
                         if view_once {
                             wa_msg = wrap_view_once(wa_msg, false);
                         }
@@ -3120,6 +3666,7 @@ impl Worker {
                     .clone()
                     .unwrap_or_else(|| if gif_playback { "🎞️ GIF".to_owned() } else { "🎬 Vídeo".to_owned() });
 
+                let video_src = PathBuf::from(stored_path.clone());
                 let dto = MessageDto {
                     id: id.clone(),
                     chat_id: chat_id.clone(),
@@ -3166,16 +3713,38 @@ impl Worker {
                 let internal_tx = self.internal_tx.clone();
                 let chat_clone = chat_id.clone();
                 let id_clone = id.clone();
+                let data_dir = self.data_dir.clone();
                 let ctx = build_reply_context(&chat_id, reply_to_id.as_deref(), reply_to_text.as_deref());
                 tokio::spawn(async move {
                     let result = async {
+                        let prepared = tokio::task::spawn_blocking(move || {
+                            prepare_video_for_whatsapp(&video_src, gif_playback, duration_secs)
+                        })
+                        .await
+                        .map_err(|e| format!("Error preparando vídeo: {e}"))??;
+                        let final_size = prepared.mp4_bytes.len() as u64;
+                        if let Some(saved_path) =
+                            persist_outgoing_media(&data_dir, &chat_clone, &id_clone, "mp4", &prepared.mp4_bytes)
+                        {
+                            let _ = internal_tx.send(InternalEvent::SentMediaPersisted {
+                                chat_id: chat_clone.clone(),
+                                id: id_clone.clone(),
+                                path: saved_path,
+                                mime: "video/mp4".to_owned(),
+                                size: final_size,
+                                duration_secs: prepared.duration_secs,
+                            });
+                        }
                         let upload = client
-                            .upload(bytes, MediaType::Video, UploadOptions::default())
+                            .upload(prepared.mp4_bytes, MediaType::Video, UploadOptions::default())
                             .await
                             .map_err(|e| e.to_string())?;
-                        let mut opts = VideoOptions::default().with_mimetype(mime);
-                        if let Some(secs) = duration_secs {
+                        let mut opts = VideoOptions::default().with_mimetype("video/mp4");
+                        if let Some(secs) = prepared.duration_secs {
                             opts = opts.with_duration_seconds(secs);
+                        }
+                        if let Some(thumb) = prepared.jpeg_thumbnail {
+                            opts = opts.with_jpeg_thumbnail(thumb);
                         }
                         if gif_playback {
                             opts = opts.with_gif_playback(true);
@@ -3187,6 +3756,14 @@ impl Worker {
                             opts.context_info = Some(Box::new(ctx));
                         }
                         let mut wa_msg = video_message(upload, opts);
+                        if let Some(vid) = wa_msg.video_message.as_option_mut() {
+                            if let Some(w) = prepared.width {
+                                vid.width = Some(w);
+                            }
+                            if let Some(h) = prepared.height {
+                                vid.height = Some(h);
+                            }
+                        }
                         if view_once && !gif_playback {
                             wa_msg = wrap_view_once(wa_msg, false);
                         }
@@ -3297,22 +3874,43 @@ impl Worker {
                 let internal_tx = self.internal_tx.clone();
                 let chat_clone = chat_id.clone();
                 let id_clone = id.clone();
+                let doc_src = PathBuf::from(path.clone());
                 let ctx = build_reply_context(&chat_id, reply_to_id.as_deref(), reply_to_text.as_deref());
                 tokio::spawn(async move {
                     let result = async {
                         let wa_msg = if is_video_view_once {
+                            let prepared = tokio::task::spawn_blocking(move || {
+                                prepare_video_for_whatsapp(&doc_src, false, None)
+                            })
+                            .await
+                            .map_err(|e| format!("Error preparando vídeo: {e}"))??;
                             let upload = client
-                                .upload(bytes, MediaType::Video, UploadOptions::default())
+                                .upload(prepared.mp4_bytes, MediaType::Video, UploadOptions::default())
                                 .await
                                 .map_err(|e| e.to_string())?;
-                            let mut opts = VideoOptions::default().with_mimetype(mime);
+                            let mut opts = VideoOptions::default().with_mimetype("video/mp4");
+                            if let Some(secs) = prepared.duration_secs {
+                                opts = opts.with_duration_seconds(secs);
+                            }
+                            if let Some(thumb) = prepared.jpeg_thumbnail {
+                                opts = opts.with_jpeg_thumbnail(thumb);
+                            }
                             if let Some(cap) = clean_caption {
                                 opts = opts.with_caption(cap);
                             }
                             if let Some(ctx) = ctx {
                                 opts.context_info = Some(Box::new(ctx));
                             }
-                            wrap_view_once(video_message(upload, opts), false)
+                            let mut vm = video_message(upload, opts);
+                            if let Some(vid) = vm.video_message.as_option_mut() {
+                                if let Some(w) = prepared.width {
+                                    vid.width = Some(w);
+                                }
+                                if let Some(h) = prepared.height {
+                                    vid.height = Some(h);
+                                }
+                            }
+                            wrap_view_once(vm, false)
                         } else {
                             let upload = client
                                 .upload(bytes, MediaType::Document, UploadOptions::default())
@@ -3423,16 +4021,38 @@ impl Worker {
                 let internal_tx = self.internal_tx.clone();
                 let chat_clone = chat_id.clone();
                 let id_clone = id.clone();
+                let data_dir = self.data_dir.clone();
+                let voice_src = PathBuf::from(path.clone());
                 tokio::spawn(async move {
                     let result = async {
+                        let prepared = tokio::task::spawn_blocking(move || {
+                            prepare_voice_for_whatsapp(&voice_src, duration_secs.max(1))
+                        })
+                        .await
+                        .map_err(|e| format!("Error preparando nota de voz: {e}"))??;
+                        let final_size = prepared.ogg_bytes.len() as u64;
+                        let ext = if prepared.mime.contains("ogg") { "ogg" } else { "m4a" };
+                        if let Some(saved_path) =
+                            persist_outgoing_media(&data_dir, &chat_clone, &id_clone, ext, &prepared.ogg_bytes)
+                        {
+                            let _ = internal_tx.send(InternalEvent::SentMediaPersisted {
+                                chat_id: chat_clone.clone(),
+                                id: id_clone.clone(),
+                                path: saved_path,
+                                mime: prepared.mime.clone(),
+                                size: final_size,
+                                duration_secs: Some(prepared.duration_secs),
+                            });
+                        }
                         let upload = client
-                            .upload(bytes, MediaType::Audio, UploadOptions::default())
+                            .upload(prepared.ogg_bytes, MediaType::Audio, UploadOptions::default())
                             .await
                             .map_err(|e| e.to_string())?;
                         let opts = AudioOptions::default()
-                            .with_mimetype(mime)
-                            .with_duration_seconds(duration_secs.max(1))
-                            .with_ptt(true);
+                            .with_mimetype(prepared.mime)
+                            .with_duration_seconds(prepared.duration_secs)
+                            .with_ptt(true)
+                            .with_waveform(prepared.waveform);
                         let mut wa_msg = audio_message(upload, opts);
                         if view_once {
                             wa_msg = wrap_view_once(wa_msg, true);
@@ -3521,7 +4141,6 @@ impl Worker {
                         return true;
                     }
                 };
-                let is_mp4 = path.to_lowercase().ends_with(".mp4");
                 let file_size = bytes.len() as u64;
                 let id = client.generate_message_id().into_string();
                 let clean_caption = caption.filter(|c| !c.trim().is_empty());
@@ -3535,12 +4154,12 @@ impl Worker {
                     from_me: true,
                     timestamp: now_unix(),
                     text: display_text,
-                    kind: if is_mp4 { "gif" } else { "image" }.to_owned(),
+                    kind: "gif".to_owned(),
                     status: "pending".to_owned(),
                     quoted: None,
                     reactions: Vec::new(),
                     media_path: Some(path.clone()),
-                    media_mime: Some(if is_mp4 { "video/mp4" } else { "image/gif" }.to_owned()),
+                    media_mime: Some("video/mp4".to_owned()),
                     media_filename: Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned()),
                     media_size: Some(file_size),
                     media_duration_secs: None,
@@ -3573,31 +4192,53 @@ impl Worker {
                 let internal_tx = self.internal_tx.clone();
                 let chat_clone = chat_id.clone();
                 let id_clone = id.clone();
+                let data_dir = self.data_dir.clone();
+                let gif_src = PathBuf::from(path.clone());
                 tokio::spawn(async move {
                     let result = async {
-                        let wa_msg = if is_mp4 {
-                            let upload = client
-                                .upload(bytes, MediaType::Video, UploadOptions::default())
-                                .await
-                                .map_err(|e| e.to_string())?;
-                            let mut opts = VideoOptions::default()
-                                .with_mimetype("video/mp4")
-                                .with_gif_playback(true);
-                            if let Some(cap) = clean_caption {
-                                opts = opts.with_caption(cap);
+                        let prepared = tokio::task::spawn_blocking(move || {
+                            prepare_video_for_whatsapp(&gif_src, true, None)
+                        })
+                        .await
+                        .map_err(|e| format!("Error preparando GIF: {e}"))??;
+                        let final_size = prepared.mp4_bytes.len() as u64;
+                        if let Some(saved_path) =
+                            persist_outgoing_media(&data_dir, &chat_clone, &id_clone, "mp4", &prepared.mp4_bytes)
+                        {
+                            let _ = internal_tx.send(InternalEvent::SentMediaPersisted {
+                                chat_id: chat_clone.clone(),
+                                id: id_clone.clone(),
+                                path: saved_path,
+                                mime: "video/mp4".to_owned(),
+                                size: final_size,
+                                duration_secs: prepared.duration_secs,
+                            });
+                        }
+                        let upload = client
+                            .upload(prepared.mp4_bytes, MediaType::Video, UploadOptions::default())
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        let mut opts = VideoOptions::default()
+                            .with_mimetype("video/mp4")
+                            .with_gif_playback(true);
+                        if let Some(secs) = prepared.duration_secs {
+                            opts = opts.with_duration_seconds(secs);
+                        }
+                        if let Some(thumb) = prepared.jpeg_thumbnail {
+                            opts = opts.with_jpeg_thumbnail(thumb);
+                        }
+                        if let Some(cap) = clean_caption {
+                            opts = opts.with_caption(cap);
+                        }
+                        let mut wa_msg = video_message(upload, opts);
+                        if let Some(vid) = wa_msg.video_message.as_option_mut() {
+                            if let Some(w) = prepared.width {
+                                vid.width = Some(w);
                             }
-                            video_message(upload, opts)
-                        } else {
-                            let upload = client
-                                .upload(bytes, MediaType::Image, UploadOptions::default())
-                                .await
-                                .map_err(|e| e.to_string())?;
-                            let mut opts = ImageOptions::default().with_mimetype("image/gif");
-                            if let Some(cap) = clean_caption {
-                                opts = opts.with_caption(cap);
+                            if let Some(h) = prepared.height {
+                                vid.height = Some(h);
                             }
-                            image_message(upload, opts)
-                        };
+                        }
                         let msg_id = whatsapp_rust::MessageId::new(&id_clone).map_err(|e| e.to_string())?;
                         let options = SendOptions::default().with_message_id(msg_id);
                         client
@@ -3907,15 +4548,18 @@ impl Worker {
                 let tx = self.internal_tx.clone();
                 tokio::spawn(async move {
                     let res = async {
+                        let prepared = tokio::task::spawn_blocking(move || prepare_image_for_whatsapp(&bytes))
+                            .await
+                            .map_err(|e| format!("Error preparando imagen de estado: {e}"))??;
                         let upload = client
-                            .upload(bytes, MediaType::Image, UploadOptions::default())
+                            .upload(prepared.jpeg_bytes, MediaType::Image, UploadOptions::default())
                             .await
                             .map_err(|e| e.to_string())?;
                         client
                             .status()
                             .send_image(
                                 upload,
-                                Vec::new(),
+                                prepared.jpeg_thumbnail,
                                 caption.as_deref(),
                                 &recipients,
                                 StatusSendOptions::default(),
@@ -5178,6 +5822,25 @@ impl Worker {
 
     fn handle_internal(&mut self, ev: InternalEvent) {
         match ev {
+            InternalEvent::SentMediaPersisted {
+                chat_id,
+                id,
+                path,
+                mime,
+                size,
+                duration_secs,
+            } => {
+                if let Ok(Some(updated)) = self.archive.set_sent_media_meta(
+                    &chat_id,
+                    &id,
+                    &path,
+                    &mime,
+                    size,
+                    duration_secs,
+                ) {
+                    emit(&OutgoingEvent::MessageUpdated { message: updated });
+                }
+            }
             InternalEvent::Sent { chat_id, id, error } => {
                 let updated_res = if error.is_some() {
                     self.archive.update_message_status(&chat_id, &id, "failed")
@@ -6747,6 +7410,39 @@ impl Worker {
                             }
                         }
 
+                        if let Some((parent_id, is_hd_upgrade)) =
+                            extract_dual_upload_parent_id(&inbound.message)
+                        {
+                            if is_hd_upgrade && !parent_id.is_empty() {
+                                let inner = unwrap_message_layers(&inbound.message);
+                                let hd_size = inner
+                                    .image_message
+                                    .as_option()
+                                    .and_then(|m| m.file_length)
+                                    .or_else(|| inner.video_message.as_option().and_then(|m| m.file_length));
+                                let is_hd_img = inner.image_message.is_set();
+                                let clean_raw = inner.encode_to_vec();
+                                if let Ok(Some(upgraded)) = archive.upgrade_dual_upload_media(
+                                    &chat_id,
+                                    &parent_id,
+                                    &clean_raw,
+                                    hd_size,
+                                    None,
+                                ) {
+                                    let cid = upgraded.chat_id.clone();
+                                    let pid = upgraded.id.clone();
+                                    events_to_emit.push(OutgoingEvent::MessageUpdated { message: upgraded });
+                                    if auto_download_enabled
+                                        && is_hd_img
+                                        && hd_size.unwrap_or(0) <= AUTO_DOWNLOAD_LIMIT_BYTES
+                                    {
+                                        auto_downloads.push((cid, pid));
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+
                         let Some(ext) = extract_message(&inbound.message) else {
                             continue;
                         };
@@ -8099,6 +8795,8 @@ fn parse_history_chunk(compressed: &[u8], data_dir: &Path) -> Result<HistoryBatc
         let marked_unread = conv.marked_as_unread.unwrap_or(false);
         let mut latest_ts = conv.conversation_timestamp.unwrap_or(0) as i64;
 
+        let mut hd_upgrades: HashMap<String, (Vec<u8>, Option<u64>)> = HashMap::new();
+        let conv_msg_start = messages.len();
         for entry in &conv.messages {
             let Some(web_msg) = entry.message.as_option() else {
                 continue;
@@ -8112,6 +8810,18 @@ fn parse_history_chunk(compressed: &[u8], data_dir: &Path) -> Result<HistoryBatc
             let Some(body) = web_msg.message.as_option() else {
                 continue;
             };
+            if let Some((parent_id, is_hd_upgrade)) = extract_dual_upload_parent_id(body) {
+                if is_hd_upgrade && !parent_id.is_empty() {
+                    let inner = unwrap_message_layers(body);
+                    let hd_size = inner
+                        .image_message
+                        .as_option()
+                        .and_then(|m| m.file_length)
+                        .or_else(|| inner.video_message.as_option().and_then(|m| m.file_length));
+                    hd_upgrades.insert(parent_id, (inner.encode_to_vec(), hd_size));
+                }
+                continue;
+            }
             let Some(ext) = extract_message(body) else {
                 continue;
             };
@@ -8220,6 +8930,18 @@ fn parse_history_chunk(compressed: &[u8], data_dir: &Path) -> Result<HistoryBatc
                 raw,
                 if mask_vo { None } else { ext.poll },
             ));
+        }
+        if !hd_upgrades.is_empty() {
+            for (dto, raw_opt, _) in &mut messages[conv_msg_start..] {
+                if let Some((hd_raw, hd_size)) = hd_upgrades.remove(&dto.id) {
+                    if !dto.is_view_once {
+                        *raw_opt = Some(hd_raw);
+                        if hd_size.is_some() {
+                            dto.media_size = hd_size;
+                        }
+                    }
+                }
+            }
         }
         chats.push((
             chat_id,

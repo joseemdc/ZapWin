@@ -2115,6 +2115,165 @@ impl Archive {
         self.get_message(chat_id, id)
     }
 
+    pub fn set_sent_media_meta(
+        &self,
+        chat_id: &str,
+        id: &str,
+        path: &str,
+        mime: &str,
+        size: u64,
+        duration_secs: Option<u32>,
+    ) -> Result<Option<MessageDto>> {
+        self.conn.execute(
+            "UPDATE messages
+             SET media_path = ?3,
+                 media_mime = ?4,
+                 media_size = ?5,
+                 media_duration_secs = COALESCE(?6, media_duration_secs)
+             WHERE chat_id = ?1 AND id = ?2",
+            params![chat_id, id, path, mime, size as i64, duration_secs.map(|d| d as i64)],
+        )?;
+        self.get_message(chat_id, id)
+    }
+
+    /// Upgrades an existing parent message's downloadable media payload when a WhatsApp
+    /// HD / original dual-upload child stanza arrives for it.
+    pub fn upgrade_dual_upload_media(
+        &self,
+        chat_id: &str,
+        parent_id: &str,
+        raw_proto: &[u8],
+        media_size: Option<u64>,
+        media_path: Option<&str>,
+    ) -> Result<Option<MessageDto>> {
+        if parent_id.is_empty() {
+            return Ok(None);
+        }
+        let canon = self.canonical_chat_id(chat_id);
+        let related = self.related_chat_ids(&canon);
+        let mut target_chat: Option<String> = None;
+        for cid in &related {
+            let exists: Option<i64> = self
+                .conn
+                .query_row(
+                    "SELECT 1 FROM messages WHERE chat_id = ?1 AND id = ?2 LIMIT 1",
+                    params![cid, parent_id],
+                    |r| r.get(0),
+                )
+                .ok();
+            if exists.is_some() {
+                target_chat = Some(cid.clone());
+                break;
+            }
+        }
+        let Some(cid) = target_chat else {
+            return Ok(None);
+        };
+        self.conn.execute(
+            "UPDATE messages
+             SET raw_proto = ?3,
+                 media_size = COALESCE(?4, media_size),
+                 media_path = COALESCE(?5, media_path),
+                 has_media = 1
+             WHERE chat_id = ?1 AND id = ?2",
+            params![cid, parent_id, raw_proto, media_size.map(|s| s as i64), media_path],
+        )?;
+        self.get_message(&cid, parent_id)
+    }
+
+    /// Returns existing rows whose `raw_proto` contains protobuf field 91 (`associated_child_message`,
+    /// wire tag `0xDA 0x05`) so startup migration can deduplicate historical HD dual-upload copies.
+    pub fn list_dual_upload_candidates(
+        &self,
+    ) -> Result<Vec<(String, String, Option<String>, Option<u64>, Vec<u8>)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT chat_id, id, media_path, media_size, raw_proto
+             FROM messages
+             WHERE raw_proto IS NOT NULL AND instr(raw_proto, X'DA05') > 0",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                let sz: Option<i64> = r.get(3)?;
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    sz.map(|v| v.max(0) as u64),
+                    r.get::<_, Vec<u8>>(4)?,
+                ))
+            })?
+            .filter_map(|r| r.ok())
+            .collect();
+        Ok(rows)
+    }
+
+    /// Merges a duplicate HD dual-upload child row into its parent message and deletes the child row.
+    /// Returns `Ok(true)` if the duplicate row was merged and deleted.
+    pub fn remove_duplicate_dual_upload_row(
+        &self,
+        chat_id: &str,
+        child_id: &str,
+        parent_id: &str,
+        upgrade_raw: Option<&[u8]>,
+        child_size: Option<u64>,
+        child_media_path: Option<&str>,
+    ) -> Result<bool> {
+        if parent_id.is_empty() || child_id == parent_id {
+            return Ok(false);
+        }
+        let existing_parent: Option<(Option<String>, Option<i64>)> = self
+            .conn
+            .query_row(
+                "SELECT media_path, media_size FROM messages WHERE chat_id = ?1 AND id = ?2",
+                params![chat_id, parent_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .ok();
+        let Some((parent_path, parent_size)) = existing_parent else {
+            return Ok(false);
+        };
+        let keep_child_path = match (&parent_path, child_media_path) {
+            (_, None) => None,
+            (None, Some(cp)) => Some(cp),
+            (Some(_), Some(cp)) => {
+                if child_size.unwrap_or(0) > parent_size.unwrap_or(0).max(0) as u64
+                    && std::path::Path::new(cp).exists()
+                {
+                    Some(cp)
+                } else {
+                    None
+                }
+            }
+        };
+        if upgrade_raw.is_some() || keep_child_path.is_some() {
+            let _ = self.conn.execute(
+                "UPDATE messages
+                 SET raw_proto = COALESCE(?3, raw_proto),
+                     media_size = COALESCE(?4, media_size),
+                     media_path = COALESCE(?5, media_path),
+                     has_media = 1
+                 WHERE chat_id = ?1 AND id = ?2",
+                params![
+                    chat_id,
+                    parent_id,
+                    upgrade_raw,
+                    child_size.map(|s| s as i64),
+                    keep_child_path
+                ],
+            );
+        }
+        self.conn.execute(
+            "DELETE FROM messages WHERE chat_id = ?1 AND id = ?2",
+            params![chat_id, child_id],
+        )?;
+        self.conn.execute(
+            "DELETE FROM reactions WHERE chat_id = ?1 AND message_id = ?2",
+            params![chat_id, child_id],
+        )?;
+        let _ = self.refresh_chat_preview(chat_id);
+        Ok(true)
+    }
+
     pub fn set_media_and_sticker_audio(
         &self,
         chat_id: &str,
