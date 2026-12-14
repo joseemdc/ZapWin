@@ -97,6 +97,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     public ObservableCollection<ChatItem> FilteredChats { get; } = [];
     public ObservableCollection<MessageItem> Messages { get; } = [];
     public ObservableCollection<SearchResultItem> MessageSearchResults { get; } = [];
+    public ObservableCollection<SearchResultItem> GlobalMessageSearchResults { get; } = [];
     public ObservableCollection<AccountProfile> Accounts { get; } = [];
     public ObservableCollection<CallEntryItem> CallHistory { get; } = [];
     public ObservableCollection<MessageItem> StarredMessages { get; } = [];
@@ -313,7 +314,39 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     public partial int ActiveSearchResultIndex { get; set; } = -1;
 
     private string? _pendingJumpMessageId;
+    private string? _nextChatJumpMessageId;
     private int _pendingJumpAttempts;
+    private CancellationTokenSource? _globalSearchCts;
+
+    [ObservableProperty]
+    public partial bool IsGlobalMessageSearching { get; set; }
+
+    public bool IsMainSearchActive => !string.IsNullOrWhiteSpace(SearchQuery);
+    public bool HasFilteredChats => FilteredChats.Count > 0;
+    public bool HasGlobalMessageResults => GlobalMessageSearchResults.Count > 0;
+    public bool ShowGlobalChatsSection => IsMainSearchActive && HasFilteredChats;
+    public bool ShowGlobalMessagesSection => IsMainSearchActive && (HasGlobalMessageResults || IsGlobalMessageSearching);
+    public bool ShowGlobalSearchDivider => ShowGlobalChatsSection && ShowGlobalMessagesSection;
+    public bool ShowGlobalSearchHint => IsMainSearchActive && SearchQuery.Trim().Length < 2;
+    public bool ShowGlobalSearchEmptyState => IsMainSearchActive && SearchQuery.Trim().Length >= 2 && !HasFilteredChats && !HasGlobalMessageResults && !IsGlobalMessageSearching;
+    public string GlobalChatsSectionHeader => $"CHATS ({FilteredChats.Count})";
+    public string GlobalMessagesSectionHeader => $"MENSAJES ({GlobalMessageSearchResults.Count})";
+
+    partial void OnIsGlobalMessageSearchingChanged(bool value) => NotifyGlobalSearchStateChanged();
+
+    private void NotifyGlobalSearchStateChanged()
+    {
+        OnPropertyChanged(nameof(IsMainSearchActive));
+        OnPropertyChanged(nameof(HasFilteredChats));
+        OnPropertyChanged(nameof(HasGlobalMessageResults));
+        OnPropertyChanged(nameof(ShowGlobalChatsSection));
+        OnPropertyChanged(nameof(ShowGlobalMessagesSection));
+        OnPropertyChanged(nameof(ShowGlobalSearchDivider));
+        OnPropertyChanged(nameof(ShowGlobalSearchHint));
+        OnPropertyChanged(nameof(ShowGlobalSearchEmptyState));
+        OnPropertyChanged(nameof(GlobalChatsSectionHeader));
+        OnPropertyChanged(nameof(GlobalMessagesSectionHeader));
+    }
 
     [ObservableProperty]
     public partial bool HasMoreOlderMessages { get; set; }
@@ -4981,7 +5014,136 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
             _ = _core.LoadChannelMessagesAsync(value.Id);
         }
     }
-    partial void OnSearchQueryChanged(string value) => RefreshFilteredChats();
+    partial void OnSearchQueryChanged(string value)
+    {
+        RefreshFilteredChats();
+        _ = RunGlobalMessageSearchDebouncedAsync(value);
+    }
+
+    private async Task RunGlobalMessageSearchDebouncedAsync(string rawQuery)
+    {
+        try
+        {
+            _globalSearchCts?.Cancel();
+            _globalSearchCts?.Dispose();
+        }
+        catch { }
+
+        var q = (rawQuery ?? string.Empty).Trim();
+        if (q.Length < 2)
+        {
+            GlobalMessageSearchResults.Clear();
+            IsGlobalMessageSearching = false;
+            NotifyGlobalSearchStateChanged();
+            return;
+        }
+
+        var cts = new CancellationTokenSource();
+        _globalSearchCts = cts;
+        IsGlobalMessageSearching = true;
+        NotifyGlobalSearchStateChanged();
+
+        try
+        {
+            await Task.Delay(180, cts.Token);
+        }
+        catch (TaskCanceledException)
+        {
+            return;
+        }
+
+        if (cts.IsCancellationRequested || !string.Equals(SearchQuery.Trim(), q, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        if (IsDemoMode)
+        {
+            var normQ = NormalizeForSearch(q);
+            GlobalMessageSearchResults.Clear();
+            foreach (var (chatId, list) in _demoMessages)
+            {
+                var chat = _allChats.FirstOrDefault(c => c.Id == chatId);
+                foreach (var m in list
+                    .Where(x => NormalizeForSearch(x.Text).Contains(normQ, StringComparison.Ordinal))
+                    .OrderByDescending(x => x.Timestamp))
+                {
+                    GlobalMessageSearchResults.Add(new SearchResultItem
+                    {
+                        ChatId = m.ChatId,
+                        ChatName = chat?.Name ?? chatId,
+                        ChatAvatarPath = chat?.AvatarPath,
+                        IsGroup = chat?.IsGroup ?? chatId.EndsWith("@g.us", StringComparison.OrdinalIgnoreCase),
+                        FromMe = m.FromMe,
+                        MessageId = m.Id,
+                        SenderName = m.SenderName,
+                        Text = m.Text,
+                        Timestamp = m.Timestamp
+                    });
+                }
+            }
+            IsGlobalMessageSearching = false;
+            NotifyGlobalSearchStateChanged();
+            return;
+        }
+
+        await _core.SearchMessagesAsync(q, chatId: null);
+    }
+
+    public void OpenGlobalChatSearchResult(ChatItem chat)
+    {
+        if (chat is null) return;
+        if (chat.IsArchived && ActiveSection != NavSection.Archived)
+        {
+            ActiveSection = NavSection.Archived;
+        }
+        else if (!chat.IsArchived && ActiveSection == NavSection.Archived)
+        {
+            ActiveSection = NavSection.Chats;
+        }
+        SelectedChat = chat;
+    }
+
+    public void OpenGlobalMessageSearchResult(SearchResultItem result)
+    {
+        if (result is null) return;
+        var targetChat = _allChats.FirstOrDefault(c => c.Id == result.ChatId);
+        if (targetChat is null) return;
+
+        if (SelectedChat?.Id == targetChat.Id)
+        {
+            JumpToMessageById(result.MessageId);
+            return;
+        }
+
+        if (targetChat.IsArchived && ActiveSection != NavSection.Archived)
+        {
+            ActiveSection = NavSection.Archived;
+        }
+        else if (!targetChat.IsArchived && ActiveSection == NavSection.Archived)
+        {
+            ActiveSection = NavSection.Chats;
+        }
+
+        _nextChatJumpMessageId = result.MessageId;
+        SelectedChat = targetChat;
+    }
+
+    private static string NormalizeForSearch(string? input)
+    {
+        if (string.IsNullOrWhiteSpace(input)) return string.Empty;
+        var formD = input.Normalize(System.Text.NormalizationForm.FormD);
+        var sb = new System.Text.StringBuilder(formD.Length);
+        foreach (var ch in formD)
+        {
+            var cat = System.Globalization.CharUnicodeInfo.GetUnicodeCategory(ch);
+            if (cat == System.Globalization.UnicodeCategory.NonSpacingMark) continue;
+            if (ch == 'ß') { sb.Append("ss"); continue; }
+            if (ch == 'ı' || ch == 'İ') { sb.Append('i'); continue; }
+            sb.Append(char.ToLowerInvariant(ch));
+        }
+        return sb.ToString();
+    }
     partial void OnSelectedFilterIndexChanged(int value) => RefreshFilteredChats();
     partial void OnComposerTextChanged(string value)
     {
@@ -5228,7 +5390,8 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         ChatSearchQuery = string.Empty;
         MessageSearchResults.Clear();
         ActiveSearchResultIndex = -1;
-        _pendingJumpMessageId = null;
+        _pendingJumpMessageId = _nextChatJumpMessageId;
+        _nextChatJumpMessageId = null;
         _pendingJumpAttempts = 0;
         NotifySearchStateChanged();
 
@@ -6096,25 +6259,58 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                 case "search_results":
                     if (ev.Results is not null)
                     {
-                        MessageSearchResults.Clear();
-                        foreach (var m in ev.Results)
+                        if (string.IsNullOrEmpty(ev.ChatId))
                         {
-                            var chatName = _allChats.FirstOrDefault(c => c.Id == m.ChatId)?.Name ?? m.ChatId;
-                            MessageSearchResults.Add(new SearchResultItem
+                            // Global sidebar message search results (never collide with in-chat search!)
+                            if (string.Equals((ev.Query ?? string.Empty).Trim(), SearchQuery.Trim(), StringComparison.OrdinalIgnoreCase))
                             {
-                                ChatId = m.ChatId,
-                                ChatName = chatName,
-                                MessageId = m.Id,
-                                SenderName = m.SenderName,
-                                Text = m.Text,
-                                Timestamp = m.Timestamp
-                            });
+                                GlobalMessageSearchResults.Clear();
+                                foreach (var m in ev.Results)
+                                {
+                                    var chat = _allChats.FirstOrDefault(c => c.Id == m.ChatId);
+                                    if (chat is null) continue;
+                                    GlobalMessageSearchResults.Add(new SearchResultItem
+                                    {
+                                        ChatId = m.ChatId,
+                                        ChatName = chat.Name,
+                                        ChatAvatarPath = chat.AvatarPath,
+                                        IsGroup = chat.IsGroup,
+                                        FromMe = m.FromMe,
+                                        MessageId = m.Id,
+                                        SenderName = m.SenderName,
+                                        Text = m.Text,
+                                        Timestamp = m.Timestamp
+                                    });
+                                }
+                                IsGlobalMessageSearching = false;
+                                NotifyGlobalSearchStateChanged();
+                            }
                         }
-                        ActiveSearchResultIndex = MessageSearchResults.Count > 0 ? 0 : -1;
-                        NotifySearchStateChanged();
-                        if (ActiveSearchResultIndex >= 0)
+                        else if (SelectedChat?.Id == ev.ChatId)
                         {
-                            JumpToSearchResultAt(0);
+                            MessageSearchResults.Clear();
+                            foreach (var m in ev.Results)
+                            {
+                                var chat = _allChats.FirstOrDefault(c => c.Id == m.ChatId);
+                                MessageSearchResults.Add(new SearchResultItem
+                                {
+                                    ChatId = m.ChatId,
+                                    ChatName = chat?.Name ?? m.ChatId,
+                                    ChatAvatarPath = chat?.AvatarPath,
+                                    IsGroup = chat?.IsGroup ?? m.ChatId.EndsWith("@g.us", StringComparison.OrdinalIgnoreCase),
+                                    FromMe = m.FromMe,
+                                    MessageId = m.Id,
+                                    SenderName = m.SenderName,
+                                    Text = m.Text,
+                                    Timestamp = m.Timestamp
+                                });
+                            }
+                            ActiveSearchResultIndex = MessageSearchResults.Count > 0 ? 0 : -1;
+                            NotifySearchStateChanged();
+                            if (ActiveSearchResultIndex >= 0)
+                            {
+                                JumpToSearchResultAt(0);
+                            }
                         }
                     }
                     break;
@@ -6676,10 +6872,13 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
 
         if (!string.IsNullOrWhiteSpace(SearchQuery))
         {
-            var needle = SearchQuery.Trim();
+            var needle = NormalizeForSearch(SearchQuery.Trim());
+            var digitsNeedle = new string(SearchQuery.Where(char.IsDigit).ToArray());
             query = query.Where(c =>
-                c.Name.Contains(needle, StringComparison.OrdinalIgnoreCase) ||
-                c.LastMessage.Contains(needle, StringComparison.OrdinalIgnoreCase));
+                NormalizeForSearch(c.Name).Contains(needle, StringComparison.Ordinal) ||
+                (!string.IsNullOrEmpty(digitsNeedle) && digitsNeedle.Length >= 3 &&
+                 ((c.Phone is not null && new string(c.Phone.Where(char.IsDigit).ToArray()).Contains(digitsNeedle, StringComparison.Ordinal)) ||
+                  c.Id.Contains(digitsNeedle, StringComparison.OrdinalIgnoreCase))));
         }
 
         var ordered = query
@@ -6703,6 +6902,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
             {
                 UpdateTotalUnread();
                 SyncCommunitiesWithChats();
+                NotifyGlobalSearchStateChanged();
                 return;
             }
         }
@@ -6757,7 +6957,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                     SelectedChat = previousSelected;
                 }
             }
-            else if (previousSelected is not null && ActiveSection != NavSection.Communities)
+            else if (previousSelected is not null && ActiveSection != NavSection.Communities && string.IsNullOrWhiteSpace(SearchQuery))
             {
                 SelectedChat = ordered.FirstOrDefault(c => c.Id == previousSelected.Id);
             }
@@ -6768,6 +6968,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         }
 
         SyncCommunitiesWithChats();
+        NotifyGlobalSearchStateChanged();
 
         if (!ReferenceEquals(SelectedChat, previousSelected))
         {

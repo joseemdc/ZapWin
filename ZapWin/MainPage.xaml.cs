@@ -462,6 +462,11 @@ public sealed partial class MainPage : Page
                 // Hide the inner TextBox chrome completely so the floating composer reads as one seamless piece
                 border.Visibility = Visibility.Collapsed;
             }
+            else if (cur is ScrollViewer sv && string.Equals(sv.Name, "ContentElement", StringComparison.Ordinal))
+            {
+                // Keep internal TextBox ScrollViewer completely transparent when expanded & scrolling
+                sv.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0, 0, 0, 0));
+            }
             int count = VisualTreeHelper.GetChildrenCount(cur);
             for (int i = 0; i < count; i++)
             {
@@ -3573,6 +3578,22 @@ public sealed partial class MainPage : Page
         if (e.ClickedItem is SearchResultItem result)
         {
             Vm.SelectSearchResult(result);
+        }
+    }
+
+    private void OnGlobalSearchChatClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && ((fe.Tag as ChatItem) ?? (fe.DataContext as ChatItem)) is { } chat)
+        {
+            Vm.OpenGlobalChatSearchResult(chat);
+        }
+    }
+
+    private void OnGlobalSearchMessageClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && ((fe.Tag as SearchResultItem) ?? (fe.DataContext as SearchResultItem)) is { } result)
+        {
+            Vm.OpenGlobalMessageSearchResult(result);
         }
     }
 

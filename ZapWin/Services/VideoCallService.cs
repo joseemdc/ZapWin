@@ -19,6 +19,7 @@ public sealed class VideoCallService : IDisposable
     private const int TargetWidth = 480;
     private const int TargetHeight = 360;
     private const int MinFrameIntervalMs = 66; // ~15 fps
+    private static readonly Guid MfMtVideoRotation = new("C380465D-2271-428C-9B83-ECEA3B4A85C1");
 
     private MediaCapture? _capture;
     private MediaFrameReader? _frameReader;
@@ -28,6 +29,7 @@ public sealed class VideoCallService : IDisposable
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private long _lastFrameTicks;
     private volatile bool _cameraEnabled = true;
+    private int _sensorRotationDegrees;
     private bool _disposed;
 
     public event Action<int, int, byte[]>? LocalFrameReady;
@@ -71,7 +73,7 @@ public sealed class VideoCallService : IDisposable
         CameraStatusChanged?.Invoke("Iniciando cámara…");
         try
         {
-            var attempts = new List<(string Label, MediaCaptureInitializationSettings Settings, string? PreferredSourceId)>();
+            var attempts = new List<(string Label, MediaCaptureInitializationSettings Settings, string? PreferredSourceId, int SensorRotation)>();
 
             // 1. Enumerate standard VideoCapture devices, prioritizing real RGB webcams over IR/Windows Hello cameras
             var videoDevices = await DeviceInformation.FindAllAsync(DeviceClass.VideoCapture);
@@ -82,20 +84,21 @@ public sealed class VideoCallService : IDisposable
 
             foreach (var dev in orderedDevices)
             {
+                int rot = NormalizeRotationDegrees((int)(dev.EnclosureLocation?.RotationAngleInDegreesClockwise ?? 0));
                 attempts.Add((dev.Name, new MediaCaptureInitializationSettings
                 {
                     VideoDeviceId = dev.Id,
                     StreamingCaptureMode = StreamingCaptureMode.Video,
                     MemoryPreference = MediaCaptureMemoryPreference.Cpu,
                     SharingMode = MediaCaptureSharingMode.ExclusiveControl
-                }, null));
+                }, null, rot));
                 attempts.Add((dev.Name, new MediaCaptureInitializationSettings
                 {
                     VideoDeviceId = dev.Id,
                     StreamingCaptureMode = StreamingCaptureMode.Video,
                     MemoryPreference = MediaCaptureMemoryPreference.Cpu,
                     SharingMode = MediaCaptureSharingMode.SharedReadOnly
-                }, null));
+                }, null, rot));
             }
 
             // 2. Fallback: MediaFrameSourceGroup (again preferring non-IR Color streams)
@@ -112,22 +115,24 @@ public sealed class VideoCallService : IDisposable
                     s.SourceKind == MediaFrameSourceKind.Color);
                 if (info is not null)
                 {
+                    int rot = NormalizeRotationDegrees((int)(info.DeviceInformation?.EnclosureLocation?.RotationAngleInDegreesClockwise ?? 0));
                     attempts.Add((group.DisplayName, new MediaCaptureInitializationSettings
                     {
                         SourceGroup = group,
                         StreamingCaptureMode = StreamingCaptureMode.Video,
                         MemoryPreference = MediaCaptureMemoryPreference.Cpu,
                         SharingMode = MediaCaptureSharingMode.ExclusiveControl
-                    }, info.Id));
+                    }, info.Id, rot));
                 }
             }
 
             MediaCapture? capture = null;
             string? chosenSourceId = null;
             string activeLabel = "Cámara";
+            int activeRotation = 0;
             Exception? lastError = null;
 
-            foreach (var (label, settings, sourceId) in attempts)
+            foreach (var (label, settings, sourceId, rot) in attempts)
             {
                 var candidate = new MediaCapture();
                 try
@@ -136,6 +141,7 @@ public sealed class VideoCallService : IDisposable
                     capture = candidate;
                     chosenSourceId = sourceId;
                     activeLabel = string.IsNullOrWhiteSpace(label) ? "Cámara" : label;
+                    activeRotation = rot;
                     break;
                 }
                 catch (UnauthorizedAccessException ua)
@@ -236,6 +242,7 @@ public sealed class VideoCallService : IDisposable
 
             _capture = capture;
             _frameReader = reader;
+            _sensorRotationDegrees = activeRotation;
             CameraStatusChanged?.Invoke($"Cámara activa ({activeLabel})");
         }
         catch (UnauthorizedAccessException)
@@ -279,6 +286,23 @@ public sealed class VideoCallService : IDisposable
 
                 var srcBytes = new byte[srcW * srcH * 4];
                 bmp.CopyToBuffer(srcBytes.AsBuffer());
+
+                int frameRotation = _sensorRotationDegrees;
+                try
+                {
+                    if (frameRef?.Properties is not null && frameRef.Properties.TryGetValue(MfMtVideoRotation, out var rotObj))
+                    {
+                        frameRotation = NormalizeRotationDegrees(Convert.ToInt32(rotObj));
+                    }
+                }
+                catch
+                {
+                }
+
+                if (frameRotation != 0)
+                {
+                    (srcW, srcH, srcBytes) = RotateBgra(srcBytes, srcW, srcH, frameRotation);
+                }
 
                 var (outW, outH, outBytes) = DownscaleBgra(srcBytes, srcW, srcH, TargetWidth, TargetHeight);
                 LocalFrameReady?.Invoke(outW, outH, outBytes);
@@ -439,6 +463,83 @@ public sealed class VideoCallService : IDisposable
             }
         }
         return (dstW, dstH, dst);
+    }
+
+    private static int NormalizeRotationDegrees(int degrees)
+    {
+        int norm = ((degrees % 360) + 360) % 360;
+        return norm is 90 or 180 or 270 ? norm : 0;
+    }
+
+    private static (int Width, int Height, byte[] Bytes) RotateBgra(byte[] src, int w, int h, int degreesCw)
+    {
+        if (degreesCw == 180)
+        {
+            var dst = new byte[w * h * 4];
+            for (int y = 0; y < h; y++)
+            {
+                int srcRow = y * w * 4;
+                int dstRow = (h - 1 - y) * w * 4;
+                for (int x = 0; x < w; x++)
+                {
+                    int s = srcRow + x * 4;
+                    int d = dstRow + (w - 1 - x) * 4;
+                    dst[d] = src[s];
+                    dst[d + 1] = src[s + 1];
+                    dst[d + 2] = src[s + 2];
+                    dst[d + 3] = src[s + 3];
+                }
+            }
+            return (w, h, dst);
+        }
+
+        if (degreesCw == 90)
+        {
+            int dstW = h;
+            int dstH = w;
+            var dst = new byte[dstW * dstH * 4];
+            for (int y = 0; y < h; y++)
+            {
+                int srcRow = y * w * 4;
+                for (int x = 0; x < w; x++)
+                {
+                    int s = srcRow + x * 4;
+                    int dx = h - 1 - y;
+                    int dy = x;
+                    int d = (dy * dstW + dx) * 4;
+                    dst[d] = src[s];
+                    dst[d + 1] = src[s + 1];
+                    dst[d + 2] = src[s + 2];
+                    dst[d + 3] = src[s + 3];
+                }
+            }
+            return (dstW, dstH, dst);
+        }
+
+        if (degreesCw == 270)
+        {
+            int dstW = h;
+            int dstH = w;
+            var dst = new byte[dstW * dstH * 4];
+            for (int y = 0; y < h; y++)
+            {
+                int srcRow = y * w * 4;
+                for (int x = 0; x < w; x++)
+                {
+                    int s = srcRow + x * 4;
+                    int dx = y;
+                    int dy = w - 1 - x;
+                    int d = (dy * dstW + dx) * 4;
+                    dst[d] = src[s];
+                    dst[d + 1] = src[s + 1];
+                    dst[d + 2] = src[s + 2];
+                    dst[d + 3] = src[s + 3];
+                }
+            }
+            return (dstW, dstH, dst);
+        }
+
+        return (w, h, src);
     }
 
     public async Task StopAsync()

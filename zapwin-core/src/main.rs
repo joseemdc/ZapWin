@@ -1599,6 +1599,20 @@ impl Worker {
         internal_tx: mpsc::UnboundedSender<InternalEvent>,
     ) -> Result<Self> {
         let archive = Archive::open(&data_dir.join("archive.db"))?;
+        if archive.get_meta("fix_sent_from_receipts_v1").is_none() {
+            let _ = archive.with_transaction(|arch| {
+                let _ = arch.repair_statuses_from_receipts(&[]);
+                let _ = arch.set_meta("fix_sent_from_receipts_v1", "1");
+                Ok(())
+            });
+        }
+        if archive.get_meta("fix_contacto_senders_v1").is_none() {
+            let _ = archive.with_transaction(|arch| {
+                let _ = arch.repair_fallback_sender_names();
+                let _ = arch.set_meta("fix_contacto_senders_v1", "1");
+                Ok(())
+            });
+        }
         Ok(Self {
             data_dir,
             archive,
@@ -5116,8 +5130,13 @@ impl Worker {
                 });
             }
             IncomingCommand::SearchMessages { query, chat_id } => {
-                if let Ok(results) = self.archive.search_messages(&query, chat_id.as_deref(), 50) {
-                    emit(&OutgoingEvent::SearchResults { query, results });
+                let limit = if chat_id.is_none() { 60 } else { 80 };
+                if let Ok(results) = self.archive.search_messages(&query, chat_id.as_deref(), limit) {
+                    emit(&OutgoingEvent::SearchResults {
+                        query,
+                        chat_id,
+                        results,
+                    });
                 }
             }
             IncomingCommand::Reconnect => {
@@ -5160,9 +5179,17 @@ impl Worker {
     fn handle_internal(&mut self, ev: InternalEvent) {
         match ev {
             InternalEvent::Sent { chat_id, id, error } => {
-                let status = if error.is_some() { "failed" } else { "sent" };
-                if let Ok(Some(updated)) = self.archive.update_message_status(&chat_id, &id, status) {
+                let updated_res = if error.is_some() {
+                    self.archive.update_message_status(&chat_id, &id, "failed")
+                } else {
+                    self.archive.promote_message_status(&chat_id, &id, "sent")
+                };
+                if let Ok(Some(updated)) = updated_res {
+                    let cid = updated.chat_id.clone();
                     emit(&OutgoingEvent::MessageUpdated { message: updated });
+                    if let Ok(Some(chat)) = self.archive.get_chat(&cid) {
+                        emit(&OutgoingEvent::ChatUpdated { chat });
+                    }
                 }
                 if let Some(err) = error {
                     emit(&OutgoingEvent::Error {
@@ -5601,6 +5628,7 @@ impl Worker {
                     .unwrap_or(false);
                 if any {
                     let _ = self.archive.apply_known_contact_names();
+                    let _ = self.archive.repair_fallback_sender_names();
                     let _ = self.archive.fix_quoted_senders(&self.me_jids());
                     let _ = self.archive.fix_raw_mentions(&self.me_jids());
                     self.emit_chats();
@@ -6725,10 +6753,15 @@ impl Worker {
 
                         let sender_name = if from_me {
                             me_name.clone().unwrap_or_else(|| "Tú".to_owned())
+                        } else if chat_id.ends_with("@g.us") {
+                            let mut tmp_cache = HashMap::new();
+                            archive.format_group_sender_name(&sender, &info.push_name, &mut tmp_cache)
                         } else if let Some(saved) = archive.contact_name(&sender) {
                             saved
                         } else if !info.push_name.is_empty() {
                             info.push_name.to_string()
+                        } else if let Some(phone) = archive.resolve_phone_for_jid(&sender) {
+                            archive::format_phone_pretty(&phone)
                         } else {
                             pretty_jid(&sender)
                         };
@@ -6874,7 +6907,13 @@ impl Worker {
                         let is_viewing_foreground = active_foreground_chat_id
                             .as_deref()
                             .is_some_and(|open| open == chat_id || archive.related_chat_ids(open).iter().any(|a| a == &chat_id));
+                        let mut dto = dto;
                         let _ = archive.upsert_message(&dto, raw.as_deref(), poll_ref, !from_me && !is_viewing_foreground);
+                        if from_me {
+                            if let Ok(Some(stored)) = archive.get_message(&chat_id, &msg_id) {
+                                dto.status = stored.status;
+                            }
+                        }
                         if !from_me && is_viewing_foreground {
                             let _ = archive.mark_read_through(&chat_id, msg_ts);
                             open_chat_read_ids.push((chat_id.clone(), dto.sender.clone(), msg_id.clone()));
@@ -7091,12 +7130,15 @@ impl Worker {
 
                     let sender_name = if from_me {
                         self.me_name.clone().unwrap_or_else(|| "Tú".to_owned())
+                    } else if chat_id.ends_with("@g.us") {
+                        let mut tmp_cache = HashMap::new();
+                        self.archive.format_group_sender_name(&sender, &info.push_name, &mut tmp_cache)
                     } else if let Some(saved) = self.archive.contact_name(&sender) {
                         saved
                     } else if !info.push_name.is_empty() {
                         info.push_name.to_string()
                     } else if let Some(phone) = self.archive.resolve_phone_for_jid(&sender) {
-                        phone
+                        archive::format_phone_pretty(&phone)
                     } else {
                         pretty_jid(&sender)
                     };
@@ -7205,6 +7247,14 @@ impl Worker {
                         let _ = self.archive.upsert_lid_pn(&sender_jid, &alt_str);
                     } else if alt_str.ends_with("@lid") && sender_jid.ends_with("@s.whatsapp.net") {
                         let _ = self.archive.upsert_lid_pn(&alt_str, &sender_jid);
+                    }
+                }
+                if let Some(alt) = &receipt.source.recipient_alt {
+                    let alt_str = alt.to_non_ad_string();
+                    if raw_chat_id.ends_with("@lid") && alt_str.ends_with("@s.whatsapp.net") {
+                        let _ = self.archive.upsert_lid_pn(&raw_chat_id, &alt_str);
+                    } else if alt_str.ends_with("@lid") && raw_chat_id.ends_with("@s.whatsapp.net") {
+                        let _ = self.archive.upsert_lid_pn(&alt_str, &raw_chat_id);
                     }
                 }
                 let chat_id = self.archive.canonical_chat_id(&raw_chat_id);
@@ -7493,6 +7543,7 @@ impl Worker {
                             .map(|cid| archive.related_chat_ids(cid))
                             .unwrap_or_default();
 
+                        let mut history_sender_cache: HashMap<String, String> = HashMap::new();
                         for (mut msg, raw, poll) in messages {
                             msg.chat_id = archive.canonical_chat_id(&msg.chat_id);
                             if let Some(st_val) = pending_stars.remove(&(msg.chat_id.clone(), msg.id.clone())) {
@@ -7502,7 +7553,13 @@ impl Worker {
                                 any_starred = true;
                             }
                             if !msg.from_me {
-                                if let Some(resolved_sender) = archive.contact_name(&msg.sender) {
+                                if msg.chat_id.ends_with("@g.us") {
+                                    msg.sender_name = archive.format_group_sender_name(
+                                        &msg.sender,
+                                        &msg.sender_name,
+                                        &mut history_sender_cache,
+                                    );
+                                } else if let Some(resolved_sender) = archive.contact_name(&msg.sender) {
                                     msg.sender_name = resolved_sender;
                                 }
                             }
@@ -7988,6 +8045,7 @@ fn extract_status_from_web_msg(
 fn parse_history_chunk(compressed: &[u8], data_dir: &Path) -> Result<HistoryBatch, String> {
     let mut stream = HistorySyncStream::new(compressed, MAX_DECOMPRESSED);
     let mut lid_pns = Vec::new();
+    let mut msg_pushnames: Vec<(String, String)> = Vec::new();
     let mut chats = Vec::new();
     let mut messages = Vec::new();
     let mut statuses = Vec::new();
@@ -8068,12 +8126,16 @@ fn parse_history_chunk(compressed: &[u8], data_dir: &Path) -> Result<HistoryBatc
             };
             let sender_name = if from_me {
                 "Tú".to_owned()
+            } else if let Some(pn_name) = web_msg
+                .push_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                msg_pushnames.push((normalize_jid(&sender, "s.whatsapp.net"), pn_name.to_owned()));
+                pn_name.to_owned()
             } else {
-                web_msg
-                    .push_name
-                    .clone()
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| pretty_jid(&sender))
+                pretty_jid(&sender)
             };
             let is_vo = body.is_view_once();
             let mask_vo = is_vo && !from_me;
@@ -8179,11 +8241,20 @@ fn parse_history_chunk(compressed: &[u8], data_dir: &Path) -> Result<HistoryBatc
             }
         }
     }
-    let contacts = remainder
+    let mut contacts: Vec<(String, String)> = remainder
         .pushnames
         .iter()
-        .filter_map(|p| Some((p.id.clone()?, p.pushname.clone()?)))
+        .filter_map(|p| {
+            let raw_id = p.id.as_deref()?.trim();
+            let pn_name = p.pushname.as_deref()?.trim();
+            if raw_id.is_empty() || pn_name.is_empty() {
+                return None;
+            }
+            let norm_id = normalize_jid(raw_id, "s.whatsapp.net");
+            Some((norm_id, pn_name.to_owned()))
+        })
         .collect();
+    contacts.extend(msg_pushnames);
     for entry in &remainder.phone_number_to_lid_mappings {
         if let (Some(lid), Some(pn)) = (entry.lid_jid.as_ref(), entry.pn_jid.as_ref()) {
             lid_pns.push((lid.clone(), pn.clone()));

@@ -417,6 +417,8 @@ pub enum OutgoingEvent {
     },
     SearchResults {
         query: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        chat_id: Option<String>,
         results: Vec<MessageDto>,
     },
     Typing {

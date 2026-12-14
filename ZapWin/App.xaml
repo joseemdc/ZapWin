@@ -30,13 +30,23 @@
                     <SolidColorBrush x:Key="RailSurfaceBrush" Color="#09000000" />
                     <SolidColorBrush x:Key="ChatListSurfaceBrush" Color="#75FFFFFF" />
                     <SolidColorBrush x:Key="ConversationSurfaceBrush" Color="#55F5F7F9" />
-                    <SolidColorBrush x:Key="ReactionPillBrush" Color="#EEFFFFFF" />
+                    <helpers:SmoothGlassBrush
+                        x:Key="ReactionPillBrush"
+                        BlurAmount="14"
+                        FallbackColor="#EEFFFFFF"
+                        TintColor="#F7FAFC"
+                        TintOpacity="0.78" />
                     <SolidColorBrush x:Key="ReactionPillBorderBrush" Color="#18000000" />
                     <SolidColorBrush x:Key="CallAcceptBrush" Color="#107C10" />
                     <SolidColorBrush x:Key="CallDangerBrush" Color="#C42B1C" />
                     <SolidColorBrush x:Key="StarAccentBrush" Color="#D98A00" />
                     <SolidColorBrush x:Key="MentionAccentBrush" Color="#027EB5" />
-                    <SolidColorBrush x:Key="CallBannerSurfaceBrush" Color="#F2ECF9F5" />
+                    <helpers:SmoothGlassBrush
+                        x:Key="CallBannerSurfaceBrush"
+                        BlurAmount="22"
+                        FallbackColor="#F2ECF9F5"
+                        TintColor="#E6F7F2"
+                        TintOpacity="0.76" />
                     <SolidColorBrush x:Key="NativeContextMenuSurfaceBrush" Color="#FAF9F9F9" />
                     <helpers:SmoothGlassBrush
                         x:Key="FloatingBarAcrylicBrush"
@@ -45,11 +55,53 @@
                         TintColor="#F7FAFC"
                         TintOpacity="0.72" />
                     <helpers:SmoothGlassBrush
+                        x:Key="ComposerBarGlassBrush"
+                        BlurAmount="24"
+                        FallbackColor="#F0F7FAFC"
+                        TintColor="#F7FAFC"
+                        TintOpacity="0.72" />
+                    <helpers:SmoothGlassBrush
+                        x:Key="ScrollToBottomGlassBrush"
+                        BlurAmount="22"
+                        FallbackColor="#F0F7FAFC"
+                        TintColor="#F7FAFC"
+                        TintOpacity="0.74" />
+                    <helpers:SmoothGlassBrush
                         x:Key="ContextMenuGlassBrush"
+                        BlurAmount="26"
+                        FallbackColor="#F6F9FB"
+                        TintColor="#F8FAFC"
+                        TintOpacity="0.80" />
+                    <helpers:SmoothGlassBrush
+                        x:Key="DarkStageGlassBrush"
                         BlurAmount="28"
-                        FallbackColor="#F6FFFFFF"
-                        TintColor="#F9FBFC"
-                        TintOpacity="0.88" />
+                        FallbackColor="#EA0C1318"
+                        TintColor="#0B1318"
+                        TintOpacity="0.74" />
+                    <helpers:SmoothGlassBrush
+                        x:Key="DarkControlGlassBrush"
+                        BlurAmount="22"
+                        FallbackColor="#CC162026"
+                        TintColor="#18232B"
+                        TintOpacity="0.54" />
+                    <helpers:SmoothGlassBrush
+                        x:Key="DarkButtonGlassBrush"
+                        BlurAmount="18"
+                        FallbackColor="#BA222E37"
+                        TintColor="#26333D"
+                        TintOpacity="0.46" />
+                    <helpers:SmoothGlassBrush
+                        x:Key="DarkButtonGlassHoverBrush"
+                        BlurAmount="18"
+                        FallbackColor="#D632424F"
+                        TintColor="#394A57"
+                        TintOpacity="0.58" />
+                    <helpers:SmoothGlassBrush
+                        x:Key="DarkPillGlassBrush"
+                        BlurAmount="14"
+                        FallbackColor="#AA0C1216"
+                        TintColor="#0C1216"
+                        TintOpacity="0.48" />
                 </ResourceDictionary>
 
                 <ResourceDictionary x:Key="Dark">
@@ -70,13 +122,23 @@
                     <SolidColorBrush x:Key="RailSurfaceBrush" Color="#1A000000" />
                     <SolidColorBrush x:Key="ChatListSurfaceBrush" Color="#40202020" />
                     <SolidColorBrush x:Key="ConversationSurfaceBrush" Color="#32181B1E" />
-                    <SolidColorBrush x:Key="ReactionPillBrush" Color="#E02B3135" />
+                    <helpers:SmoothGlassBrush
+                        x:Key="ReactionPillBrush"
+                        BlurAmount="14"
+                        FallbackColor="#E02B3135"
+                        TintColor="#242B30"
+                        TintOpacity="0.72" />
                     <SolidColorBrush x:Key="ReactionPillBorderBrush" Color="#24FFFFFF" />
                     <SolidColorBrush x:Key="CallAcceptBrush" Color="#25D366" />
                     <SolidColorBrush x:Key="CallDangerBrush" Color="#FF5A5F" />
                     <SolidColorBrush x:Key="StarAccentBrush" Color="#F5B82E" />
                     <SolidColorBrush x:Key="MentionAccentBrush" Color="#53BDEB" />
-                    <SolidColorBrush x:Key="CallBannerSurfaceBrush" Color="#E8142E27" />
+                    <helpers:SmoothGlassBrush
+                        x:Key="CallBannerSurfaceBrush"
+                        BlurAmount="22"
+                        FallbackColor="#E8142E27"
+                        TintColor="#142E27"
+                        TintOpacity="0.74" />
                     <SolidColorBrush x:Key="NativeContextMenuSurfaceBrush" Color="#FA2C2C2C" />
                     <helpers:SmoothGlassBrush
                         x:Key="FloatingBarAcrylicBrush"
@@ -85,11 +147,53 @@
                         TintColor="#1D2327"
                         TintOpacity="0.74" />
                     <helpers:SmoothGlassBrush
+                        x:Key="ComposerBarGlassBrush"
+                        BlurAmount="24"
+                        FallbackColor="#F01D2327"
+                        TintColor="#1D2327"
+                        TintOpacity="0.74" />
+                    <helpers:SmoothGlassBrush
+                        x:Key="ScrollToBottomGlassBrush"
+                        BlurAmount="22"
+                        FallbackColor="#F01D2327"
+                        TintColor="#1D2327"
+                        TintOpacity="0.74" />
+                    <helpers:SmoothGlassBrush
                         x:Key="ContextMenuGlassBrush"
+                        BlurAmount="26"
+                        FallbackColor="#F21F2429"
+                        TintColor="#20262B"
+                        TintOpacity="0.80" />
+                    <helpers:SmoothGlassBrush
+                        x:Key="DarkStageGlassBrush"
                         BlurAmount="28"
-                        FallbackColor="#F61F2429"
-                        TintColor="#1F2429"
-                        TintOpacity="0.88" />
+                        FallbackColor="#EA0C1318"
+                        TintColor="#0B1318"
+                        TintOpacity="0.74" />
+                    <helpers:SmoothGlassBrush
+                        x:Key="DarkControlGlassBrush"
+                        BlurAmount="22"
+                        FallbackColor="#CC162026"
+                        TintColor="#18232B"
+                        TintOpacity="0.54" />
+                    <helpers:SmoothGlassBrush
+                        x:Key="DarkButtonGlassBrush"
+                        BlurAmount="18"
+                        FallbackColor="#BA222E37"
+                        TintColor="#26333D"
+                        TintOpacity="0.46" />
+                    <helpers:SmoothGlassBrush
+                        x:Key="DarkButtonGlassHoverBrush"
+                        BlurAmount="18"
+                        FallbackColor="#D632424F"
+                        TintColor="#394A57"
+                        TintOpacity="0.58" />
+                    <helpers:SmoothGlassBrush
+                        x:Key="DarkPillGlassBrush"
+                        BlurAmount="14"
+                        FallbackColor="#AA0C1216"
+                        TintColor="#0C1216"
+                        TintOpacity="0.48" />
                 </ResourceDictionary>
 
                 <ResourceDictionary x:Key="HighContrast">
@@ -118,8 +222,15 @@
                     <SolidColorBrush x:Key="StarAccentBrush" Color="{ThemeResource SystemColorHotlightColor}" />
                     <SolidColorBrush x:Key="CallBannerSurfaceBrush" Color="{ThemeResource SystemColorWindowColor}" />
                     <SolidColorBrush x:Key="FloatingBarAcrylicBrush" Color="{ThemeResource SystemColorWindowColor}" />
+                    <SolidColorBrush x:Key="ComposerBarGlassBrush" Color="{ThemeResource SystemColorWindowColor}" />
+                    <SolidColorBrush x:Key="ScrollToBottomGlassBrush" Color="{ThemeResource SystemColorWindowColor}" />
                     <SolidColorBrush x:Key="ContextMenuGlassBrush" Color="{ThemeResource SystemColorWindowColor}" />
                     <SolidColorBrush x:Key="NativeContextMenuSurfaceBrush" Color="{ThemeResource SystemColorWindowColor}" />
+                    <SolidColorBrush x:Key="DarkStageGlassBrush" Color="{ThemeResource SystemColorWindowColor}" />
+                    <SolidColorBrush x:Key="DarkControlGlassBrush" Color="{ThemeResource SystemColorWindowColor}" />
+                    <SolidColorBrush x:Key="DarkButtonGlassBrush" Color="{ThemeResource SystemColorButtonFaceColor}" />
+                    <SolidColorBrush x:Key="DarkButtonGlassHoverBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+                    <SolidColorBrush x:Key="DarkPillGlassBrush" Color="{ThemeResource SystemColorWindowColor}" />
                 </ResourceDictionary>
             </ResourceDictionary.ThemeDictionaries>
 

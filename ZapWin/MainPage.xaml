@@ -72,6 +72,141 @@
             <Setter Property="VerticalContentAlignment" Value="Center" />
         </Style>
 
+        <!-- Frosted-glass dark overlay button (preserves real GPU backdrop blur on hover & press!) -->
+        <Style x:Key="GlassDarkButtonStyle" TargetType="Button">
+            <Setter Property="Foreground" Value="White" />
+            <Setter Property="BorderBrush" Value="#3AFFFFFF" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="16,10" />
+            <Setter Property="CornerRadius" Value="22" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="UseSystemFocusVisuals" Value="True" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Grid x:Name="RootGrid" CornerRadius="{TemplateBinding CornerRadius}">
+                            <VisualStateManager.VisualStateGroups>
+                                <VisualStateGroup x:Name="CommonStates">
+                                    <VisualState x:Name="Normal" />
+                                    <VisualState x:Name="PointerOver">
+                                        <VisualState.Setters>
+                                            <Setter Target="HoverTint.Opacity" Value="0.16" />
+                                            <Setter Target="BorderChrome.BorderBrush" Value="#66FFFFFF" />
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                    <VisualState x:Name="Pressed">
+                                        <VisualState.Setters>
+                                            <Setter Target="HoverTint.Opacity" Value="0.26" />
+                                            <Setter Target="BorderChrome.BorderBrush" Value="#80FFFFFF" />
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                    <VisualState x:Name="Disabled">
+                                        <VisualState.Setters>
+                                            <Setter Target="RootGrid.Opacity" Value="0.5" />
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                </VisualStateGroup>
+                            </VisualStateManager.VisualStateGroups>
+                            <Border
+                                Background="{ThemeResource DarkButtonGlassBrush}"
+                                CornerRadius="{TemplateBinding CornerRadius}"
+                                IsHitTestVisible="False" />
+                            <Border
+                                x:Name="HoverTint"
+                                Background="White"
+                                CornerRadius="{TemplateBinding CornerRadius}"
+                                IsHitTestVisible="False"
+                                Opacity="0" />
+                            <Border
+                                x:Name="BorderChrome"
+                                Padding="{TemplateBinding Padding}"
+                                Background="Transparent"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="{TemplateBinding CornerRadius}">
+                                <ContentPresenter
+                                    x:Name="ContentPresenter"
+                                    HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                    VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
+                                    AutomationProperties.AccessibilityView="Raw"
+                                    Content="{TemplateBinding Content}"
+                                    ContentTemplate="{TemplateBinding ContentTemplate}"
+                                    ContentTransitions="{TemplateBinding ContentTransitions}"
+                                    Foreground="{TemplateBinding Foreground}" />
+                            </Border>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Frosted-glass theme-aware floating circle button (ScrollToBottomButton) -->
+        <Style x:Key="GlassFloatingCircleButtonStyle" TargetType="Button">
+            <Setter Property="Foreground" Value="{ThemeResource TextFillColorPrimaryBrush}" />
+            <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="CornerRadius" Value="20" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="UseSystemFocusVisuals" Value="True" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Grid x:Name="RootGrid" CornerRadius="{TemplateBinding CornerRadius}">
+                            <VisualStateManager.VisualStateGroups>
+                                <VisualStateGroup x:Name="CommonStates">
+                                    <VisualState x:Name="Normal" />
+                                    <VisualState x:Name="PointerOver">
+                                        <VisualState.Setters>
+                                            <Setter Target="HoverTint.Opacity" Value="1" />
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                    <VisualState x:Name="Pressed">
+                                        <VisualState.Setters>
+                                            <Setter Target="PressedTint.Opacity" Value="1" />
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                </VisualStateGroup>
+                            </VisualStateManager.VisualStateGroups>
+                            <Border
+                                Background="{ThemeResource ScrollToBottomGlassBrush}"
+                                CornerRadius="{TemplateBinding CornerRadius}"
+                                IsHitTestVisible="False" />
+                            <Border
+                                x:Name="HoverTint"
+                                Background="{ThemeResource SubtleFillColorSecondaryBrush}"
+                                CornerRadius="{TemplateBinding CornerRadius}"
+                                IsHitTestVisible="False"
+                                Opacity="0" />
+                            <Border
+                                x:Name="PressedTint"
+                                Background="{ThemeResource SubtleFillColorTertiaryBrush}"
+                                CornerRadius="{TemplateBinding CornerRadius}"
+                                IsHitTestVisible="False"
+                                Opacity="0" />
+                            <Border
+                                Padding="{TemplateBinding Padding}"
+                                Background="Transparent"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="{TemplateBinding CornerRadius}">
+                                <ContentPresenter
+                                    HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                    VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
+                                    AutomationProperties.AccessibilityView="Raw"
+                                    Content="{TemplateBinding Content}"
+                                    ContentTemplate="{TemplateBinding ContentTemplate}"
+                                    ContentTransitions="{TemplateBinding ContentTransitions}"
+                                    Foreground="{TemplateBinding Foreground}" />
+                            </Border>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <!-- Outgoing message bubble template -->
         <DataTemplate x:Key="OutgoingMessageTemplate" x:DataType="models:MessageItem">
             <StackPanel HorizontalAlignment="Stretch" Spacing="0">
@@ -143,7 +278,7 @@
                                     Padding="7,4"
                                     HorizontalAlignment="Left"
                                     VerticalAlignment="Bottom"
-                                    Background="#CC0F171A"
+                                    Background="{ThemeResource DarkPillGlassBrush}"
                                     BorderBrush="#8825D366"
                                     BorderThickness="1"
                                     CornerRadius="12"
@@ -173,18 +308,7 @@
                                     FontSize="11"
                                     Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                     Text="{x:Bind TimestampLabel, Mode=OneWay}" />
-                                <TextBlock
-                                    FontSize="11"
-                                    FontWeight="SemiBold"
-                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                    Text="{x:Bind StatusGlyph, Mode=OneWay}"
-                                    Visibility="{x:Bind local:MainPage.InvertBoolToVisibility(IsRead), Mode=OneWay}" />
-                                <TextBlock
-                                    FontSize="11"
-                                    FontWeight="SemiBold"
-                                    Foreground="{ThemeResource ReadTickBrush}"
-                                    Text="{x:Bind StatusGlyph, Mode=OneWay}"
-                                    Visibility="{x:Bind local:MainPage.BoolToVisibility(IsRead), Mode=OneWay}" />
+                                <controls:StatusTickIcon Status="{x:Bind Status, Mode=OneWay}" />
                             </StackPanel>
                         </Border>
                     </StackPanel>
@@ -292,7 +416,7 @@
                                     Padding="6,2"
                                     HorizontalAlignment="Right"
                                     VerticalAlignment="Bottom"
-                                    Background="#99000000"
+                                    Background="{ThemeResource DarkPillGlassBrush}"
                                     CornerRadius="10"
                                     Visibility="{x:Bind local:MainPage.BoolToVisibility(IsPhotoWithoutCaption), Mode=OneWay}">
                                     <StackPanel Orientation="Horizontal" Spacing="4">
@@ -305,18 +429,7 @@
                                             FontSize="11"
                                             Foreground="White"
                                             Text="{x:Bind TimestampLabel, Mode=OneWay}" />
-                                        <TextBlock
-                                            FontSize="11"
-                                            FontWeight="SemiBold"
-                                            Foreground="White"
-                                            Text="{x:Bind StatusGlyph, Mode=OneWay}"
-                                            Visibility="{x:Bind local:MainPage.InvertBoolToVisibility(IsRead), Mode=OneWay}" />
-                                        <TextBlock
-                                            FontSize="11"
-                                            FontWeight="SemiBold"
-                                            Foreground="{ThemeResource ReadTickBrush}"
-                                            Text="{x:Bind StatusGlyph, Mode=OneWay}"
-                                            Visibility="{x:Bind local:MainPage.BoolToVisibility(IsRead), Mode=OneWay}" />
+                                        <controls:StatusTickIcon Status="{x:Bind Status, Mode=OneWay}" TickForeground="White" />
                                     </StackPanel>
                                 </Border>
                             </Grid>
@@ -344,7 +457,7 @@
                                     Padding="6,2"
                                     HorizontalAlignment="Left"
                                     VerticalAlignment="Top"
-                                    Background="#99000000"
+                                    Background="{ThemeResource DarkPillGlassBrush}"
                                     CornerRadius="6">
                                     <TextBlock FontSize="10" FontWeight="Bold" Foreground="White" Text="GIF" />
                                 </Border>
@@ -353,13 +466,12 @@
                                     Padding="6,2"
                                     HorizontalAlignment="Right"
                                     VerticalAlignment="Bottom"
-                                    Background="#99000000"
+                                    Background="{ThemeResource DarkPillGlassBrush}"
                                     CornerRadius="10"
                                     Visibility="{x:Bind local:MainPage.BoolToVisibility(IsPhotoWithoutCaption), Mode=OneWay}">
                                     <StackPanel Orientation="Horizontal" Spacing="4">
                                         <TextBlock FontSize="11" Foreground="White" Text="{x:Bind TimestampLabel, Mode=OneWay}" />
-                                        <TextBlock FontSize="11" FontWeight="SemiBold" Foreground="White" Text="{x:Bind StatusGlyph, Mode=OneWay}" Visibility="{x:Bind local:MainPage.InvertBoolToVisibility(IsRead), Mode=OneWay}" />
-                                        <TextBlock FontSize="11" FontWeight="SemiBold" Foreground="{ThemeResource ReadTickBrush}" Text="{x:Bind StatusGlyph, Mode=OneWay}" Visibility="{x:Bind local:MainPage.BoolToVisibility(IsRead), Mode=OneWay}" />
+                                        <controls:StatusTickIcon Status="{x:Bind Status, Mode=OneWay}" TickForeground="White" />
                                     </StackPanel>
                                 </Border>
                             </Grid>
@@ -725,18 +837,7 @@
                                         FontSize="11"
                                         Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                         Text="{x:Bind TimestampLabel, Mode=OneWay}" />
-                                    <TextBlock
-                                        FontSize="11"
-                                        FontWeight="SemiBold"
-                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                        Text="{x:Bind StatusGlyph, Mode=OneWay}"
-                                        Visibility="{x:Bind local:MainPage.InvertBoolToVisibility(IsRead), Mode=OneWay}" />
-                                    <TextBlock
-                                        FontSize="11"
-                                        FontWeight="SemiBold"
-                                        Foreground="{ThemeResource ReadTickBrush}"
-                                        Text="{x:Bind StatusGlyph, Mode=OneWay}"
-                                        Visibility="{x:Bind local:MainPage.BoolToVisibility(IsRead), Mode=OneWay}" />
+                                    <controls:StatusTickIcon Status="{x:Bind Status, Mode=OneWay}" />
                                 </StackPanel>
                             </Grid>
 
@@ -798,18 +899,7 @@
                                     FontSize="11"
                                     Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                     Text="{x:Bind TimestampLabel, Mode=OneWay}" />
-                                <TextBlock
-                                    FontSize="11"
-                                    FontWeight="SemiBold"
-                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                    Text="{x:Bind StatusGlyph, Mode=OneWay}"
-                                    Visibility="{x:Bind local:MainPage.InvertBoolToVisibility(IsRead), Mode=OneWay}" />
-                                <TextBlock
-                                    FontSize="11"
-                                    FontWeight="SemiBold"
-                                    Foreground="{ThemeResource ReadTickBrush}"
-                                    Text="{x:Bind StatusGlyph, Mode=OneWay}"
-                                    Visibility="{x:Bind local:MainPage.BoolToVisibility(IsRead), Mode=OneWay}" />
+                                <controls:StatusTickIcon Status="{x:Bind Status, Mode=OneWay}" />
                             </StackPanel>
                             </StackPanel>
                         </StackPanel>
@@ -971,7 +1061,7 @@
                                     Padding="7,4"
                                     HorizontalAlignment="Left"
                                     VerticalAlignment="Bottom"
-                                    Background="#CC0F171A"
+                                    Background="{ThemeResource DarkPillGlassBrush}"
                                     BorderBrush="#8825D366"
                                     BorderThickness="1"
                                     CornerRadius="12"
@@ -1117,7 +1207,7 @@
                                     Padding="6,2"
                                     HorizontalAlignment="Right"
                                     VerticalAlignment="Bottom"
-                                    Background="#99000000"
+                                    Background="{ThemeResource DarkPillGlassBrush}"
                                     CornerRadius="10"
                                     Visibility="{x:Bind local:MainPage.BoolToVisibility(IsPhotoWithoutCaption), Mode=OneWay}">
                                     <StackPanel Orientation="Horizontal" Spacing="4">
@@ -1157,7 +1247,7 @@
                                     Padding="6,2"
                                     HorizontalAlignment="Left"
                                     VerticalAlignment="Top"
-                                    Background="#99000000"
+                                    Background="{ThemeResource DarkPillGlassBrush}"
                                     CornerRadius="6">
                                     <TextBlock FontSize="10" FontWeight="Bold" Foreground="White" Text="GIF" />
                                 </Border>
@@ -1166,7 +1256,7 @@
                                     Padding="6,2"
                                     HorizontalAlignment="Right"
                                     VerticalAlignment="Bottom"
-                                    Background="#99000000"
+                                    Background="{ThemeResource DarkPillGlassBrush}"
                                     CornerRadius="10"
                                     Visibility="{x:Bind local:MainPage.BoolToVisibility(IsPhotoWithoutCaption), Mode=OneWay}">
                                     <TextBlock FontSize="11" Foreground="White" Text="{x:Bind TimestampLabel, Mode=OneWay}" />
@@ -1959,17 +2049,18 @@
                         Margin="12,4,12,6"
                         AutomationProperties.AutomationId="ChatSearchBox"
                         AutomationProperties.Name="Buscar chats o mensajes"
-                        PlaceholderText="Buscar chats…"
+                        PlaceholderText="Buscar chats o mensajes…"
                         QueryIcon="Find"
                         Text="{x:Bind Vm.SearchQuery, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
 
-                    <!-- Filter SelectorBar -->
+                    <!-- Filter SelectorBar (hidden while global search is active) -->
                     <StackPanel Grid.Row="2" Spacing="4">
                         <SelectorBar
                             x:Name="ChatFilterBar"
                             Margin="8,0,8,4"
                             AutomationProperties.AutomationId="ChatFilterBar"
-                            SelectionChanged="OnChatFilterSelectionChanged">
+                            SelectionChanged="OnChatFilterSelectionChanged"
+                            Visibility="{x:Bind local:MainPage.InvertBoolToVisibility(Vm.IsMainSearchActive), Mode=OneWay}">
                             <SelectorBarItem x:Name="FilterAll" IsSelected="True" Tag="0" Text="Todos" />
                             <SelectorBarItem x:Name="FilterUnread" Tag="1" Text="No leídos" />
                             <SelectorBarItem x:Name="FilterGroups" Tag="2" Text="Grupos" />
@@ -1982,7 +2073,7 @@
                             Value="{x:Bind Vm.SyncProgress, Mode=OneWay}" />
                     </StackPanel>
 
-                    <!-- Chats ListView -->
+                    <!-- Normal Chats ListView (hidden while global search is active) -->
                     <ListView
                         x:Name="ChatsListView"
                         Grid.Row="3"
@@ -1992,7 +2083,8 @@
                         ContainerContentChanging="OnChatsContainerContentChanging"
                         ItemsSource="{x:Bind Vm.FilteredChats, Mode=OneWay}"
                         SelectedItem="{x:Bind Vm.SelectedChat, Mode=TwoWay}"
-                        SelectionMode="Single">
+                        SelectionMode="Single"
+                        Visibility="{x:Bind local:MainPage.InvertBoolToVisibility(Vm.IsMainSearchActive), Mode=OneWay}">
                         <ListView.ItemsPanel>
                             <ItemsPanelTemplate>
                                 <ItemsStackPanel CacheLength="1.5" />
@@ -2079,22 +2171,10 @@
                                                 <ColumnDefinition Width="Auto" />
                                                 <ColumnDefinition Width="*" />
                                             </Grid.ColumnDefinitions>
-                                            <TextBlock
+                                            <controls:StatusTickIcon
                                                 Grid.Column="0"
-                                                VerticalAlignment="Center"
-                                                FontSize="11"
-                                                FontWeight="SemiBold"
-                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                                Text="{x:Bind LastStatusGlyph, Mode=OneWay}"
-                                                Visibility="{x:Bind local:MainPage.BoolToVisibility(ShowLastUnreadTick), Mode=OneWay}" />
-                                            <TextBlock
-                                                Grid.Column="0"
-                                                VerticalAlignment="Center"
-                                                FontSize="11"
-                                                FontWeight="SemiBold"
-                                                Foreground="{ThemeResource ReadTickBrush}"
-                                                Text="{x:Bind LastStatusGlyph, Mode=OneWay}"
-                                                Visibility="{x:Bind local:MainPage.BoolToVisibility(ShowLastReadTick), Mode=OneWay}" />
+                                                Status="{x:Bind LastStatus, Mode=OneWay}"
+                                                Visibility="{x:Bind local:MainPage.BoolToVisibility(ShowLastStatusTick), Mode=OneWay}" />
                                             <TextBlock
                                                 Grid.Column="1"
                                                 FontSize="12"
@@ -2136,6 +2216,229 @@
                             </DataTemplate>
                         </ListView.ItemTemplate>
                     </ListView>
+
+                    <!-- Global Main Search Results: Separated CHATS & MENSAJES sections (ZapFast-style) -->
+                    <ScrollViewer
+                        x:Name="GlobalSearchScrollViewer"
+                        Grid.Row="3"
+                        Padding="8,4,8,12"
+                        AutomationProperties.AutomationId="GlobalSearchScrollViewer"
+                        VerticalScrollBarVisibility="Auto"
+                        Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.IsMainSearchActive), Mode=OneWay}">
+                        <StackPanel Spacing="10">
+                            <!-- SECTION 1: MATCHING CHATS -->
+                            <StackPanel
+                                Spacing="4"
+                                Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.ShowGlobalChatsSection), Mode=OneWay}">
+                                <TextBlock
+                                    Margin="8,4,8,2"
+                                    AutomationProperties.AutomationId="GlobalSearchChatsHeader"
+                                    FontSize="11"
+                                    FontWeight="SemiBold"
+                                    Foreground="{ThemeResource BrandAccentBrush}"
+                                    Text="{x:Bind Vm.GlobalChatsSectionHeader, Mode=OneWay}" />
+                                <ItemsRepeater
+                                    AutomationProperties.AutomationId="GlobalSearchChatsList"
+                                    ItemsSource="{x:Bind Vm.FilteredChats, Mode=OneWay}">
+                                    <ItemsRepeater.Layout>
+                                        <StackLayout Spacing="2" />
+                                    </ItemsRepeater.Layout>
+                                    <ItemsRepeater.ItemTemplate>
+                                        <DataTemplate x:DataType="models:ChatItem">
+                                            <Button
+                                                Padding="8,7"
+                                                HorizontalAlignment="Stretch"
+                                                HorizontalContentAlignment="Stretch"
+                                                Click="OnGlobalSearchChatClick"
+                                                CornerRadius="8"
+                                                Style="{StaticResource SubtleButtonStyle}"
+                                                Tag="{x:Bind}">
+                                                <Grid ColumnSpacing="10">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <PersonPicture
+                                                        Grid.Column="0"
+                                                        Width="38"
+                                                        Height="38"
+                                                        DisplayName="{x:Bind Name, Mode=OneWay}"
+                                                        Initials="{x:Bind Initials, Mode=OneWay}"
+                                                        ProfilePicture="{x:Bind AvatarImage, Mode=OneWay}" />
+                                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
+                                                        <TextBlock
+                                                            FontSize="13.5"
+                                                            FontWeight="SemiBold"
+                                                            MaxLines="1"
+                                                            Text="{x:Bind Name, Mode=OneWay}"
+                                                            TextTrimming="CharacterEllipsis" />
+                                                        <Grid ColumnSpacing="4">
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="Auto" />
+                                                                <ColumnDefinition Width="*" />
+                                                            </Grid.ColumnDefinitions>
+                                                            <controls:StatusTickIcon
+                                                                Grid.Column="0"
+                                                                Status="{x:Bind LastStatus, Mode=OneWay}"
+                                                                Visibility="{x:Bind local:MainPage.BoolToVisibility(ShowLastStatusTick), Mode=OneWay}" />
+                                                            <TextBlock
+                                                                Grid.Column="1"
+                                                                FontSize="12"
+                                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                                MaxLines="1"
+                                                                Text="{x:Bind SubtitlePreview, Mode=OneWay}"
+                                                                TextTrimming="CharacterEllipsis" />
+                                                        </Grid>
+                                                    </StackPanel>
+                                                    <StackPanel Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center" Spacing="3">
+                                                        <TextBlock
+                                                            HorizontalAlignment="Right"
+                                                            FontSize="11"
+                                                            Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                                            Text="{x:Bind FormattedTime, Mode=OneWay}" />
+                                                        <Border
+                                                            MinWidth="18"
+                                                            Height="18"
+                                                            Padding="5,0"
+                                                            HorizontalAlignment="Right"
+                                                            Background="{ThemeResource UnreadBadgeBrush}"
+                                                            CornerRadius="9"
+                                                            Visibility="{x:Bind local:MainPage.BoolToVisibility(HasUnread), Mode=OneWay}">
+                                                            <TextBlock
+                                                                HorizontalAlignment="Center"
+                                                                VerticalAlignment="Center"
+                                                                FontSize="10.5"
+                                                                FontWeight="SemiBold"
+                                                                Foreground="{ThemeResource UnreadBadgeForegroundBrush}"
+                                                                Text="{x:Bind UnreadCount, Mode=OneWay}" />
+                                                        </Border>
+                                                    </StackPanel>
+                                                </Grid>
+                                            </Button>
+                                        </DataTemplate>
+                                    </ItemsRepeater.ItemTemplate>
+                                </ItemsRepeater>
+                            </StackPanel>
+
+                            <Border
+                                Height="1"
+                                Margin="8,2"
+                                Background="{ThemeResource DividerStrokeColorDefaultBrush}"
+                                Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.ShowGlobalSearchDivider), Mode=OneWay}" />
+
+                            <!-- SECTION 2: MATCHING MESSAGES ACROSS ALL CHATS -->
+                            <StackPanel
+                                Spacing="4"
+                                Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.ShowGlobalMessagesSection), Mode=OneWay}">
+                                <Grid Margin="8,4,8,2">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock
+                                        AutomationProperties.AutomationId="GlobalSearchMessagesHeader"
+                                        FontSize="11"
+                                        FontWeight="SemiBold"
+                                        Foreground="{ThemeResource BrandAccentBrush}"
+                                        Text="{x:Bind Vm.GlobalMessagesSectionHeader, Mode=OneWay}" />
+                                    <ProgressRing
+                                        Grid.Column="1"
+                                        Width="14"
+                                        Height="14"
+                                        IsActive="{x:Bind Vm.IsGlobalMessageSearching, Mode=OneWay}"
+                                        Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.IsGlobalMessageSearching), Mode=OneWay}" />
+                                </Grid>
+
+                                <ItemsRepeater
+                                    AutomationProperties.AutomationId="GlobalSearchMessagesList"
+                                    ItemsSource="{x:Bind Vm.GlobalMessageSearchResults, Mode=OneWay}">
+                                    <ItemsRepeater.Layout>
+                                        <StackLayout Spacing="2" />
+                                    </ItemsRepeater.Layout>
+                                    <ItemsRepeater.ItemTemplate>
+                                        <DataTemplate x:DataType="models:SearchResultItem">
+                                            <Button
+                                                Padding="8,7"
+                                                HorizontalAlignment="Stretch"
+                                                HorizontalContentAlignment="Stretch"
+                                                Click="OnGlobalSearchMessageClick"
+                                                CornerRadius="8"
+                                                Style="{StaticResource SubtleButtonStyle}"
+                                                Tag="{x:Bind}">
+                                                <Grid ColumnSpacing="10">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="*" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <PersonPicture
+                                                        Grid.Column="0"
+                                                        Width="34"
+                                                        Height="34"
+                                                        VerticalAlignment="Center"
+                                                        DisplayName="{x:Bind ChatName, Mode=OneWay}"
+                                                        Initials="{x:Bind ChatInitials, Mode=OneWay}"
+                                                        ProfilePicture="{x:Bind ChatAvatarImage, Mode=OneWay}" />
+                                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                                        <Grid ColumnSpacing="6">
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="*" />
+                                                                <ColumnDefinition Width="Auto" />
+                                                            </Grid.ColumnDefinitions>
+                                                            <TextBlock
+                                                                Grid.Column="0"
+                                                                FontSize="13"
+                                                                FontWeight="SemiBold"
+                                                                MaxLines="1"
+                                                                Text="{x:Bind ChatName, Mode=OneWay}"
+                                                                TextTrimming="CharacterEllipsis" />
+                                                            <TextBlock
+                                                                Grid.Column="1"
+                                                                VerticalAlignment="Center"
+                                                                FontSize="11"
+                                                                Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                                                Text="{x:Bind SmartFormattedTime, Mode=OneWay}" />
+                                                        </Grid>
+                                                        <TextBlock
+                                                            FontSize="12"
+                                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                            MaxLines="2"
+                                                            Text="{x:Bind PreviewLine, Mode=OneWay}"
+                                                            TextTrimming="CharacterEllipsis"
+                                                            TextWrapping="Wrap" />
+                                                    </StackPanel>
+                                                </Grid>
+                                            </Button>
+                                        </DataTemplate>
+                                    </ItemsRepeater.ItemTemplate>
+                                </ItemsRepeater>
+                            </StackPanel>
+
+                            <TextBlock
+                                Margin="12,8"
+                                FontSize="12"
+                                Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                Text="Escribe al menos 2 caracteres para buscar también dentro de los mensajes."
+                                TextAlignment="Center"
+                                TextWrapping="Wrap"
+                                Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.ShowGlobalSearchHint), Mode=OneWay}" />
+
+                            <StackPanel
+                                Padding="16,28"
+                                HorizontalAlignment="Center"
+                                Spacing="6"
+                                Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.ShowGlobalSearchEmptyState), Mode=OneWay}">
+                                <FontIcon FontSize="28" Foreground="{ThemeResource TextFillColorTertiaryBrush}" Glyph="&#xE721;" />
+                                <TextBlock HorizontalAlignment="Center" FontWeight="SemiBold" Text="Sin resultados" />
+                                <TextBlock
+                                    FontSize="12"
+                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                    Text="No se encontraron chats ni mensajes con esa búsqueda."
+                                    TextAlignment="Center"
+                                    TextWrapping="Wrap" />
+                            </StackPanel>
+                        </StackPanel>
+                    </ScrollViewer>
                 </Grid>
 
                 <!-- ZapFast-Style Communities & Channels Sidebar (replaces normal chats when Comunidades is selected) -->
@@ -2743,12 +3046,17 @@
                             Canvas.ZIndex="10"
                             SizeChanged="OnFloatingHeaderSizeChanged"
                             Spacing="6">
-                            <Border
-                                Padding="4,3,6,3"
-                                Background="{ThemeResource FloatingBarAcrylicBrush}"
-                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                                BorderThickness="1"
-                                CornerRadius="12">
+                            <Grid CornerRadius="12">
+                                <Border
+                                    Background="{ThemeResource FloatingBarAcrylicBrush}"
+                                    CornerRadius="12"
+                                    IsHitTestVisible="False" />
+                                <Border
+                                    Padding="4,3,6,3"
+                                    Background="Transparent"
+                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="12">
                                 <Grid ColumnSpacing="4">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="Auto" />
@@ -2949,16 +3257,23 @@
                                     </StackPanel>
                                 </Grid>
                             </Border>
+                            </Grid>
 
                             <!-- Floating In-Chat Search Drawer -->
-                            <Border
+                            <Grid
                                 x:Name="InChatSearchBorder"
-                                Padding="10,7"
-                                Background="{ThemeResource FloatingBarAcrylicBrush}"
-                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                                BorderThickness="1"
                                 CornerRadius="12"
                                 Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.IsChatSearchOpen), Mode=OneWay}">
+                                <Border
+                                    Background="{ThemeResource FloatingBarAcrylicBrush}"
+                                    CornerRadius="12"
+                                    IsHitTestVisible="False" />
+                                <Border
+                                    Padding="10,7"
+                                    Background="Transparent"
+                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="12">
                                 <StackPanel Spacing="6">
                                     <Grid ColumnSpacing="4">
                                         <Grid.ColumnDefinitions>
@@ -3054,6 +3369,7 @@
                                     </ListView>
                                 </StackPanel>
                             </Border>
+                            </Grid>
                         </StackPanel>
 
                         <!-- FLOATING BLURRED BOTTOM COMPOSER STACK (SCROLL BTN + MENTIONS + BANNERS + COMPOSER/VOICE) -->
@@ -3066,17 +3382,23 @@
                             Spacing="8">
                             <Grid>
                                 <!-- Floating @Mention Autocomplete Popup (Group Chats) -->
-                                <Border
+                                <Grid
                                     Width="320"
                                     MaxHeight="250"
-                                    Padding="4"
                                     HorizontalAlignment="Left"
                                     VerticalAlignment="Bottom"
-                                    Background="{ThemeResource FloatingBarAcrylicBrush}"
-                                    BorderBrush="{ThemeResource SurfaceStrokeColorFlyoutBrush}"
-                                    BorderThickness="1"
                                     CornerRadius="12"
                                     Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.IsMentionPopupOpen), Mode=OneWay}">
+                                    <Border
+                                        Background="{ThemeResource FloatingBarAcrylicBrush}"
+                                        CornerRadius="12"
+                                        IsHitTestVisible="False" />
+                                    <Border
+                                        Padding="4"
+                                        Background="Transparent"
+                                        BorderBrush="{ThemeResource SurfaceStrokeColorFlyoutBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="12">
                                     <ListView
                                         x:Name="MentionSuggestionsList"
                                         AutomationProperties.AutomationId="MentionSuggestionsList"
@@ -3130,6 +3452,7 @@
                                         </ListView.ItemTemplate>
                                     </ListView>
                                 </Border>
+                                </Grid>
 
                                 <!-- Floating Scroll-to-Bottom Button -->
                                 <Button
@@ -3137,30 +3460,32 @@
                                     Width="40"
                                     Height="40"
                                     Margin="0,0,6,0"
-                                    Padding="0"
                                     HorizontalAlignment="Right"
                                     VerticalAlignment="Bottom"
                                     helpers:FluentMotion.HoverEffect="Bounce"
                                     AutomationProperties.AutomationId="ScrollToBottomButton"
                                     AutomationProperties.Name="Ir al último mensaje"
-                                    Background="{ThemeResource FloatingBarAcrylicBrush}"
-                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                                    BorderThickness="1"
                                     Click="OnScrollToBottomButtonClick"
-                                    CornerRadius="20"
+                                    Style="{StaticResource GlassFloatingCircleButtonStyle}"
                                     ToolTipService.ToolTip="Ir al último mensaje"
                                     Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.ShowScrollToBottomButton), Mode=OneWay}">
                                     <FontIcon FontSize="14" Glyph="&#xE74B;" />
                                 </Button>
                             </Grid>
 
-                            <!-- Floating Unified Blurred Composer Bar -->
-                            <Border
-                                Padding="6,6"
-                                Background="{ThemeResource FloatingBarAcrylicBrush}"
-                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                                BorderThickness="1"
-                                CornerRadius="16">
+                            <!-- Floating Unified Blurred Composer Bar (isolated sibling leaf backdrop so blur NEVER drops when TextBox expands/scrolls!) -->
+                            <Grid x:Name="FloatingComposerShell" CornerRadius="16">
+                                <Border
+                                    x:Name="ComposerGlassBackdrop"
+                                    Background="{ThemeResource ComposerBarGlassBrush}"
+                                    CornerRadius="16"
+                                    IsHitTestVisible="False" />
+                                <Border
+                                    Padding="6,6"
+                                    Background="Transparent"
+                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="16">
                                 <StackPanel Spacing="6">
                                     <!-- Reply / Edit Context Banner -->
                                     <Border
@@ -3751,7 +4076,7 @@
                                                                                         Padding="4,2"
                                                                                         HorizontalAlignment="Right"
                                                                                         VerticalAlignment="Bottom"
-                                                                                        Background="#D90F171A"
+                                                                                        Background="{ThemeResource DarkPillGlassBrush}"
                                                                                         BorderBrush="#8825D366"
                                                                                         BorderThickness="1"
                                                                                         CornerRadius="8"
@@ -4098,6 +4423,7 @@
                                 </Grid>
                                 </StackPanel>
                             </Border>
+                            </Grid>
                         </StackPanel>
                         </Grid>
 
@@ -4350,7 +4676,7 @@
                                                                         HorizontalAlignment="Right"
                                                                         VerticalAlignment="Bottom"
                                                                         Margin="4"
-                                                                        Background="#99000000"
+                                                                        Background="{ThemeResource DarkPillGlassBrush}"
                                                                         CornerRadius="4"
                                                                         Visibility="{x:Bind local:MainPage.BoolToVisibility(IsVideoMedia), Mode=OneWay}">
                                                                         <FontIcon FontSize="10" Foreground="White" Glyph="&#xE768;" />
@@ -7072,10 +7398,10 @@
             </Border>
         </Grid>
 
-        <!-- ACTIVE VIDEO CALL STAGE OVERLAY -->
+        <!-- ACTIVE VIDEO CALL STAGE OVERLAY (Full GPU Frosted Glass Stage + Controls + Mirrored Self-View) -->
         <Grid
             AutomationProperties.AutomationId="VideoCallStageOverlay"
-            Background="#E80D1418"
+            Background="{ThemeResource DarkStageGlassBrush}"
             Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.ShowVideoCallOverlay), Mode=OneWay}">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
@@ -7083,29 +7409,37 @@
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
 
-            <!-- Top Bar: Peer & Timer -->
-            <Grid Grid.Row="0" Padding="24,18">
-                <StackPanel Spacing="2">
-                    <TextBlock
-                        FontSize="18"
-                        FontWeight="SemiBold"
-                        Foreground="White"
-                        Text="{x:Bind Vm.ActiveCallPeerName, Mode=OneWay}" />
-                    <TextBlock
-                        FontFamily="Cascadia Mono, Consolas"
-                        FontSize="13"
-                        Foreground="#B8FFFFFF"
-                        Text="{x:Bind Vm.CallStatusText, Mode=OneWay}" />
-                </StackPanel>
+            <!-- Top Floating Glass Bar: Peer & Timer -->
+            <Grid Grid.Row="0" Margin="24,16,24,10">
+                <Border
+                    Padding="16,10"
+                    HorizontalAlignment="Left"
+                    Background="{ThemeResource DarkControlGlassBrush}"
+                    BorderBrush="#2EFFFFFF"
+                    BorderThickness="1"
+                    CornerRadius="14">
+                    <StackPanel Spacing="2">
+                        <TextBlock
+                            FontSize="17"
+                            FontWeight="SemiBold"
+                            Foreground="White"
+                            Text="{x:Bind Vm.ActiveCallPeerName, Mode=OneWay}" />
+                        <TextBlock
+                            FontFamily="Cascadia Mono, Consolas"
+                            FontSize="12.5"
+                            Foreground="#CCFFFFFF"
+                            Text="{x:Bind Vm.CallStatusText, Mode=OneWay}" />
+                    </StackPanel>
+                </Border>
             </Grid>
 
             <!-- Center Stage: Remote Video + Local Webcam PiP -->
             <Grid Grid.Row="1" Margin="24,0">
                 <Border
-                    Background="#FF161D22"
-                    BorderBrush="#26FFFFFF"
+                    Background="{ThemeResource DarkControlGlassBrush}"
+                    BorderBrush="#2EFFFFFF"
                     BorderThickness="1"
-                    CornerRadius="14">
+                    CornerRadius="16">
                     <Grid>
                         <Image
                             x:Name="RemoteVideoImage"
@@ -7138,34 +7472,39 @@
                             <TextBlock
                                 HorizontalAlignment="Center"
                                 FontSize="12"
-                                Foreground="#B0FFFFFF"
+                                Foreground="#B8FFFFFF"
                                 Text="{x:Bind Vm.CallStatusText, Mode=OneWay}" />
                         </StackPanel>
                     </Grid>
                 </Border>
 
-                <!-- Local Camera PiP -->
+                <!-- Local Camera PiP (horizontally mirrored for natural selfie preview) -->
                 <Border
                     Width="220"
                     Height="140"
                     Margin="20"
                     HorizontalAlignment="Right"
                     VerticalAlignment="Bottom"
-                    Background="#FF1F272D"
+                    Background="{ThemeResource DarkControlGlassBrush}"
                     BorderBrush="#55FFFFFF"
                     BorderThickness="1.5"
-                    CornerRadius="10">
+                    CornerRadius="12">
                     <Grid>
                         <Image
                             x:Name="LocalVideoPreviewImage"
+                            RenderTransformOrigin="0.5,0.5"
                             Stretch="UniformToFill"
-                            Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.HasLocalVideoFrame), Mode=OneWay}" />
+                            Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.HasLocalVideoFrame), Mode=OneWay}">
+                            <Image.RenderTransform>
+                                <ScaleTransform ScaleX="-1" />
+                            </Image.RenderTransform>
+                        </Image>
                         <StackPanel
                             HorizontalAlignment="Center"
                             VerticalAlignment="Center"
                             Spacing="4"
                             Visibility="{x:Bind local:MainPage.InvertBoolToVisibility(Vm.HasLocalVideoFrame), Mode=OneWay}">
-                            <FontIcon FontSize="20" Foreground="#AAFFFFFF" Glyph="&#xE714;" />
+                            <FontIcon FontSize="20" Foreground="#CCFFFFFF" Glyph="&#xE714;" />
                             <TextBlock
                                 Padding="8,0"
                                 FontSize="11"
@@ -7178,54 +7517,68 @@
                 </Border>
             </Grid>
 
-            <!-- Bottom Floating Call Controls -->
-            <StackPanel
+            <!-- Bottom Floating Blurred Glass Call Controls Dock -->
+            <Grid
                 Grid.Row="2"
-                Margin="0,18,0,26"
+                Margin="0,16,0,24"
                 HorizontalAlignment="Center"
-                Orientation="Horizontal"
-                Spacing="14">
-                <Button
-                    Padding="18,12"
-                    AutomationProperties.AutomationId="VideoCallMuteButton"
-                    Command="{x:Bind Vm.ToggleCallMuteCommand}"
-                    CornerRadius="24">
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <FontIcon FontSize="16" Glyph="{x:Bind Vm.CallMuteGlyph, Mode=OneWay}" />
-                        <TextBlock Text="{x:Bind Vm.CallMuteLabel, Mode=OneWay}" />
-                    </StackPanel>
-                </Button>
+                CornerRadius="32">
+                <Border
+                    Background="{ThemeResource DarkControlGlassBrush}"
+                    CornerRadius="32"
+                    IsHitTestVisible="False" />
+                <Border
+                    Padding="10,8"
+                    Background="Transparent"
+                    BorderBrush="#33FFFFFF"
+                    BorderThickness="1"
+                    CornerRadius="32">
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                        <Button
+                            Padding="18,11"
+                            AutomationProperties.AutomationId="VideoCallMuteButton"
+                            Command="{x:Bind Vm.ToggleCallMuteCommand}"
+                            CornerRadius="22"
+                            Style="{StaticResource GlassDarkButtonStyle}">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <FontIcon FontSize="16" Glyph="{x:Bind Vm.CallMuteGlyph, Mode=OneWay}" />
+                                <TextBlock Text="{x:Bind Vm.CallMuteLabel, Mode=OneWay}" />
+                            </StackPanel>
+                        </Button>
 
-                <Button
-                    Padding="18,12"
-                    AutomationProperties.AutomationId="VideoCallCameraToggleButton"
-                    Command="{x:Bind Vm.ToggleCallCameraCommand}"
-                    CornerRadius="24">
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <FontIcon FontSize="16" Glyph="{x:Bind Vm.CallCameraGlyph, Mode=OneWay}" />
-                        <TextBlock Text="{x:Bind Vm.CallCameraLabel, Mode=OneWay}" />
-                    </StackPanel>
-                </Button>
+                        <Button
+                            Padding="18,11"
+                            AutomationProperties.AutomationId="VideoCallCameraToggleButton"
+                            Command="{x:Bind Vm.ToggleCallCameraCommand}"
+                            CornerRadius="22"
+                            Style="{StaticResource GlassDarkButtonStyle}">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <FontIcon FontSize="16" Glyph="{x:Bind Vm.CallCameraGlyph, Mode=OneWay}" />
+                                <TextBlock Text="{x:Bind Vm.CallCameraLabel, Mode=OneWay}" />
+                            </StackPanel>
+                        </Button>
 
-                <Button
-                    Padding="22,12"
-                    AutomationProperties.AutomationId="VideoCallHangupButton"
-                    Background="{ThemeResource CallDangerBrush}"
-                    Command="{x:Bind Vm.HangupCallCommand}"
-                    CornerRadius="24"
-                    Foreground="White">
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <FontIcon FontSize="16" Glyph="&#xE778;" />
-                        <TextBlock Text="Colgar" />
+                        <Button
+                            Padding="22,11"
+                            AutomationProperties.AutomationId="VideoCallHangupButton"
+                            Background="{ThemeResource CallDangerBrush}"
+                            Command="{x:Bind Vm.HangupCallCommand}"
+                            CornerRadius="22"
+                            Foreground="White">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <FontIcon FontSize="16" Glyph="&#xE778;" />
+                                <TextBlock Text="Colgar" />
+                            </StackPanel>
+                        </Button>
                     </StackPanel>
-                </Button>
-            </StackPanel>
+                </Border>
+            </Grid>
         </Grid>
 
         <!-- STATUS STORY VIEWER OVERLAY -->
         <Grid
             AutomationProperties.AutomationId="StatusViewerOverlay"
-            Background="#EE0B141A"
+            Background="{ThemeResource DarkStageGlassBrush}"
             Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.IsStatusViewerOpen), Mode=OneWay}">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
@@ -7250,9 +7603,12 @@
                 </StackPanel>
                 <Button
                     Grid.Column="1"
+                    Padding="10,8"
                     AutomationProperties.AutomationId="CloseStatusViewerButton"
                     AutomationProperties.Name="Cerrar estado"
-                    Command="{x:Bind Vm.CloseStatusViewerCommand}">
+                    Command="{x:Bind Vm.CloseStatusViewerCommand}"
+                    CornerRadius="18"
+                    Style="{StaticResource GlassDarkButtonStyle}">
                     <FontIcon FontSize="14" Glyph="&#xE711;" />
                 </Button>
             </Grid>
@@ -7287,7 +7643,7 @@
                     <Border
                         Padding="20,12"
                         VerticalAlignment="Bottom"
-                        Background="#99000000"
+                        Background="{ThemeResource DarkPillGlassBrush}"
                         CornerRadius="0,0,16,16"
                         Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.ActiveStatusHasCaption), Mode=OneWay}">
                         <TextBlock
@@ -7301,17 +7657,23 @@
         </Grid>
 
         <!-- FLOATING ON-DEMAND YOUTUBE MINI-PLAYER (PiP) -->
-        <Border
+        <Grid
             x:Name="YouTubeMiniPlayerCard"
             Width="390"
             Margin="0,0,22,82"
             HorizontalAlignment="Right"
             VerticalAlignment="Bottom"
-            Background="{ThemeResource SolidBackgroundFillColorSecondaryBrush}"
-            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-            BorderThickness="1"
             CornerRadius="12"
             Visibility="Collapsed">
+            <Border
+                Background="{ThemeResource FloatingBarAcrylicBrush}"
+                CornerRadius="12"
+                IsHitTestVisible="False" />
+            <Border
+                Background="Transparent"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1"
+                CornerRadius="12">
             <Grid>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="36" />
@@ -7390,11 +7752,12 @@
                     <Grid x:Name="YouTubeWebViewHost" />
                 </Border>
             </Grid>
-        </Border>
+            </Border>
+        </Grid>
 
         <!-- IMAGE LIGHTBOX OVERLAY -->
         <Grid
-            Background="#CC000000"
+            Background="{ThemeResource DarkStageGlassBrush}"
             Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.IsLightboxOpen), Mode=OneWay}">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
@@ -7418,13 +7781,19 @@
 
                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
                     <Button
+                        Padding="14,8"
                         AutomationProperties.AutomationId="LightboxOpenExternalButton"
                         Command="{x:Bind Vm.OpenLightboxExternallyCommand}"
-                        Content="Abrir en visor de Windows" />
+                        Content="Abrir en visor de Windows"
+                        CornerRadius="18"
+                        Style="{StaticResource GlassDarkButtonStyle}" />
                     <Button
+                        Padding="10,8"
                         AutomationProperties.AutomationId="LightboxCloseButton"
                         AutomationProperties.Name="Cerrar vista previa"
-                        Command="{x:Bind Vm.CloseLightboxCommand}">
+                        Command="{x:Bind Vm.CloseLightboxCommand}"
+                        CornerRadius="18"
+                        Style="{StaticResource GlassDarkButtonStyle}">
                         <FontIcon FontSize="14" Glyph="&#xE711;" />
                     </Button>
                 </StackPanel>
@@ -7456,8 +7825,10 @@
                 Padding="14,10"
                 HorizontalAlignment="Center"
                 VerticalAlignment="Center"
-                Background="#CC0B1014"
-                CornerRadius="8"
+                Background="{ThemeResource DarkPillGlassBrush}"
+                BorderBrush="#2EFFFFFF"
+                BorderThickness="1"
+                CornerRadius="10"
                 IsHitTestVisible="False"
                 Visibility="Collapsed">
                 <StackPanel Orientation="Horizontal" Spacing="10">
@@ -7481,7 +7852,7 @@
         <!-- VIDEO TRIMMER / STICKER STUDIO MODAL OVERLAY (in main visual tree so MediaPlayerElement renders natively) -->
         <Grid
             x:Name="VideoEditorOverlay"
-            Background="#B0000000"
+            Background="{ThemeResource DarkStageGlassBrush}"
             Visibility="Collapsed">
             <Border
                 Width="544"
@@ -7613,7 +7984,7 @@
                     x:Name="ReactionPillBorder"
                     Padding="8,5"
                     HorizontalAlignment="Left"
-                    Background="{ThemeResource NativeContextMenuSurfaceBrush}"
+                    Background="{ThemeResource ContextMenuGlassBrush}"
                     BorderBrush="{ThemeResource SurfaceStrokeColorFlyoutBrush}"
                     BorderThickness="1"
                     CornerRadius="22"
@@ -7719,7 +8090,7 @@
                         Padding="4"
                         HorizontalAlignment="Left"
                         VerticalAlignment="Top"
-                        Background="{ThemeResource NativeContextMenuSurfaceBrush}"
+                        Background="{ThemeResource ContextMenuGlassBrush}"
                         BorderBrush="{ThemeResource SurfaceStrokeColorFlyoutBrush}"
                         BorderThickness="1"
                         CornerRadius="8"
@@ -7805,7 +8176,7 @@
                         Padding="8"
                         HorizontalAlignment="Left"
                         VerticalAlignment="Top"
-                        Background="{ThemeResource NativeContextMenuSurfaceBrush}"
+                        Background="{ThemeResource ContextMenuGlassBrush}"
                         BorderBrush="{ThemeResource SurfaceStrokeColorFlyoutBrush}"
                         BorderThickness="1"
                         CornerRadius="10"
@@ -7905,7 +8276,7 @@
                 x:Name="ReactionsDetailCard"
                 Width="292"
                 Padding="10"
-                Background="{ThemeResource NativeContextMenuSurfaceBrush}"
+                Background="{ThemeResource ContextMenuGlassBrush}"
                 BorderBrush="{ThemeResource SurfaceStrokeColorFlyoutBrush}"
                 BorderThickness="1"
                 CornerRadius="10"

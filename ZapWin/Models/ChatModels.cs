@@ -57,11 +57,75 @@ public sealed class SearchResultItem : ObservableObject
     public required string SenderName { get; init; }
     public required string Text { get; init; }
     public required long Timestamp { get; init; }
+    public bool FromMe { get; init; }
+    public bool IsGroup { get; init; }
+    public string? ChatAvatarPath { get; init; }
+
+    private ImageSource? _chatAvatarImage;
+    private bool _chatAvatarResolved;
+
+    public ImageSource? ChatAvatarImage
+    {
+        get
+        {
+            if (!_chatAvatarResolved)
+            {
+                _chatAvatarResolved = true;
+                _chatAvatarImage = Helpers.ImageCache.GetOrLoad(ChatAvatarPath, decodePixelWidth: 84);
+            }
+            return _chatAvatarImage;
+        }
+    }
+
+    public string ChatInitials
+    {
+        get
+        {
+            var trimmed = ChatName.Trim();
+            if (string.IsNullOrEmpty(trimmed)) return "?";
+            var parts = trimmed
+                .Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                .Select(p => new string(p.Where(char.IsLetterOrDigit).ToArray()))
+                .Where(p => p.Length > 0)
+                .ToArray();
+            if (parts.Length >= 2) return $"{char.ToUpperInvariant(parts[0][0])}{char.ToUpperInvariant(parts[1][0])}";
+            if (parts.Length == 1) return parts[0].Length >= 2 ? parts[0][..2].ToUpperInvariant() : parts[0].ToUpperInvariant();
+            return "#";
+        }
+    }
+
+    public string PreviewLine
+    {
+        get
+        {
+            var clean = Text.Replace('\r', ' ').Replace('\n', ' ').Trim();
+            if (FromMe) return $"Tú: {clean}";
+            if (IsGroup && !string.IsNullOrWhiteSpace(SenderName))
+            {
+                return $"{SenderName.Trim()}: {clean}";
+            }
+            return clean;
+        }
+    }
 
     public string FormattedTime =>
         Timestamp > 0
             ? DateTimeOffset.FromUnixTimeSeconds(Timestamp).ToLocalTime().ToString("dd/MM HH:mm")
             : string.Empty;
+
+    public string SmartFormattedTime
+    {
+        get
+        {
+            if (Timestamp <= 0) return string.Empty;
+            var dt = DateTimeOffset.FromUnixTimeSeconds(Timestamp).ToLocalTime();
+            var now = DateTimeOffset.Now;
+            if (dt.Date == now.Date) return dt.ToString("HH:mm");
+            if (dt.Date == now.Date.AddDays(-1)) return "Ayer";
+            if ((now.Date - dt.Date).TotalDays < 7) return dt.ToString("ddd");
+            return dt.ToString("dd/MM/yy");
+        }
+    }
 }
 
 public sealed class ReactionDetailItem : ObservableObject
