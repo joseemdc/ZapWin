@@ -175,6 +175,13 @@ pub enum IncomingCommand {
         chat_id: String,
         message_id: String,
     },
+    PinMessage {
+        chat_id: String,
+        message_id: String,
+        pin: bool,
+        #[serde(default)]
+        duration_seconds: Option<u32>,
+    },
     ListStarred,
     ListCalls,
     ListCommunities,
@@ -485,6 +492,15 @@ pub enum OutgoingEvent {
     },
     SyncProgress {
         progress: u32,
+    },
+    PinnedMessageUpdated {
+        chat_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        message_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        preview: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        sender_name: Option<String>,
     },
     Error {
         message: String,

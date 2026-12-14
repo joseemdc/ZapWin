@@ -3301,6 +3301,23 @@ impl Worker {
                                 prepend: before_timestamp.is_some(),
                                 has_more: can_fetch_more,
                             });
+                            if before_timestamp.is_none() {
+                                if let Some((pmid, pprev, psender)) = self.archive.get_pinned_message(&chat_id) {
+                                    emit(&OutgoingEvent::PinnedMessageUpdated {
+                                        chat_id: chat_id.clone(),
+                                        message_id: Some(pmid),
+                                        preview: Some(pprev),
+                                        sender_name: Some(psender),
+                                    });
+                                } else {
+                                    emit(&OutgoingEvent::PinnedMessageUpdated {
+                                        chat_id: chat_id.clone(),
+                                        message_id: None,
+                                        preview: None,
+                                        sender_name: None,
+                                    });
+                                }
+                            }
                         }
 
                         // Ensure this chat's own avatar (group/contact) and group participant avatars are loaded
@@ -4795,6 +4812,80 @@ impl Worker {
                     mentioned_jids: Vec::new(),
                 }))
                 .await;
+            }
+            IncomingCommand::PinMessage {
+                chat_id,
+                message_id,
+                pin,
+                duration_seconds,
+            } => {
+                let dur = duration_seconds.unwrap_or(7 * 86400);
+                let target_msg = self.archive.get_message(&chat_id, &message_id).ok().flatten();
+                let from_me = target_msg.as_ref().map(|m| m.from_me).unwrap_or(false);
+                let sender_jid = target_msg.as_ref().map(|m| m.sender.clone()).unwrap_or_default();
+                let sender_name = target_msg
+                    .as_ref()
+                    .map(|m| if m.from_me { "Tú".to_owned() } else { m.sender_name.clone() })
+                    .unwrap_or_else(|| "Mensaje".to_owned());
+                let preview = target_msg
+                    .as_ref()
+                    .map(|m| {
+                        let t = m.text.trim();
+                        if !t.is_empty() {
+                            t.chars().take(120).collect::<String>()
+                        } else if let Some(ref mt) = m.media_mime {
+                            format!("[{mt}]")
+                        } else {
+                            "Mensaje fijado".to_owned()
+                        }
+                    })
+                    .unwrap_or_else(|| "Mensaje fijado".to_owned());
+
+                if pin {
+                    let expires_at = now_unix() + dur as i64;
+                    let _ = self.archive.set_pinned_message(&chat_id, &message_id, &preview, &sender_name, expires_at);
+                    emit(&OutgoingEvent::PinnedMessageUpdated {
+                        chat_id: chat_id.clone(),
+                        message_id: Some(message_id.clone()),
+                        preview: Some(preview),
+                        sender_name: Some(sender_name),
+                    });
+                } else {
+                    let _ = self.archive.clear_pinned_message(&chat_id);
+                    emit(&OutgoingEvent::PinnedMessageUpdated {
+                        chat_id: chat_id.clone(),
+                        message_id: None,
+                        preview: None,
+                        sender_name: None,
+                    });
+                }
+
+                if let (Some(client), Ok(chat_jid)) = (self.client.clone(), chat_id.parse::<Jid>()) {
+                    let participant = if chat_jid.is_group() && !from_me && !sender_jid.is_empty() {
+                        Some(sender_jid)
+                    } else {
+                        None
+                    };
+                    let pin_type = if pin {
+                        wa::message::pin_in_chat_message::Type::PIN_FOR_ALL
+                    } else {
+                        wa::message::pin_in_chat_message::Type::UNPIN_FOR_ALL
+                    };
+                    let mut wa_msg = wa::Message::default();
+                    let pin_payload = wa_msg.pin_in_chat_message.get_or_insert_default();
+                    let key = pin_payload.key.get_or_insert_default();
+                    key.remote_jid = Some(chat_id.clone());
+                    key.from_me = Some(from_me);
+                    key.id = Some(message_id);
+                    key.participant = participant;
+                    pin_payload.r#type = Some(pin_type);
+                    pin_payload.sender_timestamp_ms = Some(now_unix() * 1000);
+                    let mctx = wa_msg.message_context_info.get_or_insert_default();
+                    mctx.message_add_on_duration_in_secs = Some(dur);
+                    tokio::spawn(async move {
+                        let _ = client.send_message(chat_jid, wa_msg).await;
+                    });
+                }
             }
             IncomingCommand::ToggleStar { chat_id, message_id } => {
                 if let Ok(Some(updated)) = self.archive.toggle_star(&chat_id, &message_id) {
@@ -7419,6 +7510,52 @@ impl Worker {
                                     _ => {}
                                 }
                             }
+                        }
+
+                        if let Some(pin_msg) = inbound.message.pin_in_chat_message.as_option() {
+                            let target_id = pin_msg
+                                .key
+                                .as_option()
+                                .and_then(|k| k.id.clone())
+                                .unwrap_or_default();
+                            if pin_msg.r#type == Some(wa::message::pin_in_chat_message::Type::PIN_FOR_ALL)
+                                && !target_id.is_empty()
+                            {
+                                let target = archive.get_message(&chat_id, &target_id).ok().flatten();
+                                let sender_name = target
+                                    .as_ref()
+                                    .map(|m| if m.from_me { "Tú".to_owned() } else { m.sender_name.clone() })
+                                    .unwrap_or_else(|| "Mensaje".to_owned());
+                                let preview = target
+                                    .as_ref()
+                                    .map(|m| {
+                                        let t = m.text.trim();
+                                        if !t.is_empty() {
+                                            t.chars().take(120).collect::<String>()
+                                        } else if let Some(ref mt) = m.media_mime {
+                                            format!("[{mt}]")
+                                        } else {
+                                            "Mensaje fijado".to_owned()
+                                        }
+                                    })
+                                    .unwrap_or_else(|| "Mensaje fijado".to_owned());
+                                let _ = archive.set_pinned_message(&chat_id, &target_id, &preview, &sender_name, 0);
+                                events_to_emit.push(OutgoingEvent::PinnedMessageUpdated {
+                                    chat_id: chat_id.clone(),
+                                    message_id: Some(target_id),
+                                    preview: Some(preview),
+                                    sender_name: Some(sender_name),
+                                });
+                            } else {
+                                let _ = archive.clear_pinned_message(&chat_id);
+                                events_to_emit.push(OutgoingEvent::PinnedMessageUpdated {
+                                    chat_id: chat_id.clone(),
+                                    message_id: None,
+                                    preview: None,
+                                    sender_name: None,
+                                });
+                            }
+                            continue;
                         }
 
                         if let Some((parent_id, is_hd_upgrade)) =

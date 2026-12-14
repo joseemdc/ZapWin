@@ -129,6 +129,9 @@ public sealed class CoreBridgeService : IDisposable
     public Task ToggleStarAsync(string chatId, string messageId, bool starred) =>
         SendCommandAsync(new { type = "toggle_star", chat_id = chatId, message_id = messageId });
 
+    public Task PinMessageAsync(string chatId, string messageId, bool pin, int durationSeconds = 7 * 86400) =>
+        SendCommandAsync(new { type = "pin_message", chat_id = chatId, message_id = messageId, pin, duration_seconds = durationSeconds });
+
     public Task ListStarredAsync() =>
         SendCommandAsync(new { type = "list_starred" });
 

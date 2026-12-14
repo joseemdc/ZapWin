@@ -3500,6 +3500,72 @@
                                 </StackPanel>
                             </Border>
                             </Grid>
+
+                            <!-- FLOATING PINNED MESSAGE BANNER -->
+                            <Grid
+                                CornerRadius="10"
+                                Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.HasPinnedMessage), Mode=OneWay}">
+                                <Border
+                                    Background="{ThemeResource FloatingBarAcrylicBrush}"
+                                    CornerRadius="10"
+                                    IsHitTestVisible="False" />
+                                <Border
+                                    Padding="10,6,6,6"
+                                    Background="Transparent"
+                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="10">
+                                    <Grid ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <FontIcon
+                                            Grid.Column="0"
+                                            VerticalAlignment="Center"
+                                            FontSize="13"
+                                            Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
+                                            Glyph="&#xE718;" />
+                                        <Button
+                                            Grid.Column="1"
+                                            Padding="2,0"
+                                            HorizontalAlignment="Stretch"
+                                            HorizontalContentAlignment="Left"
+                                            Background="Transparent"
+                                            BorderThickness="0"
+                                            Click="OnPinnedBannerClick">
+                                            <StackPanel Spacing="1">
+                                                <TextBlock
+                                                    FontSize="11.5"
+                                                    FontWeight="SemiBold"
+                                                    Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
+                                                    MaxLines="1"
+                                                    Text="{x:Bind Vm.PinnedMessageSender, Mode=OneWay}"
+                                                    TextTrimming="CharacterEllipsis" />
+                                                <TextBlock
+                                                    FontSize="12"
+                                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                    MaxLines="1"
+                                                    Text="{x:Bind Vm.PinnedMessagePreview, Mode=OneWay}"
+                                                    TextTrimming="CharacterEllipsis" />
+                                            </StackPanel>
+                                        </Button>
+                                        <Button
+                                            Grid.Column="2"
+                                            Width="28"
+                                            Height="28"
+                                            Padding="0"
+                                            VerticalAlignment="Center"
+                                            Click="OnUnpinBannerClick"
+                                            CornerRadius="6"
+                                            Style="{StaticResource SubtleButtonStyle}"
+                                            ToolTipService.ToolTip="Desfijar mensaje">
+                                            <FontIcon FontSize="11" Glyph="&#xE711;" />
+                                        </Button>
+                                    </Grid>
+                                </Border>
+                            </Grid>
                         </StackPanel>
 
                         <!-- FLOATING BLURRED BOTTOM COMPOSER STACK (SCROLL BTN + MENTIONS + BANNERS + COMPOSER/VOICE) -->
@@ -8329,6 +8395,12 @@
                                 <StackPanel Orientation="Horizontal" Spacing="12">
                                     <FontIcon FontSize="15" Glyph="&#xE734;" />
                                     <TextBlock x:Name="CtxStarText" FontSize="13.5" Text="Destacar mensaje" />
+                                </StackPanel>
+                            </Button>
+                            <Button Click="OnContextPinClick" Style="{StaticResource ContextMenuActionItemStyle}">
+                                <StackPanel Orientation="Horizontal" Spacing="12">
+                                    <FontIcon FontSize="15" Glyph="&#xE718;" />
+                                    <TextBlock x:Name="CtxPinText" FontSize="13.5" Text="Fijar mensaje" />
                                 </StackPanel>
                             </Button>
                             <Button Click="OnContextForwardClick" Style="{StaticResource ContextMenuActionItemStyle}">

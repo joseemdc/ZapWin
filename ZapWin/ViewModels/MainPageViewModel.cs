@@ -616,6 +616,19 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     public partial string SelectedGroupDescription { get; set; } = string.Empty;
 
     [ObservableProperty]
+    public partial string? PinnedMessageId { get; set; }
+
+    [ObservableProperty]
+    public partial string PinnedMessageSender { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial string PinnedMessagePreview { get; set; } = string.Empty;
+
+    public bool HasPinnedMessage => !string.IsNullOrEmpty(PinnedMessageId);
+
+    partial void OnPinnedMessageIdChanged(string? value) => OnPropertyChanged(nameof(HasPinnedMessage));
+
+    [ObservableProperty]
     public partial string SelectedChatAbout { get; set; } = string.Empty;
 
     [ObservableProperty]
@@ -2946,6 +2959,42 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
             CallHistory.Add(MapCallEntry(c));
         }
         OnPropertyChanged(nameof(HasCallHistory));
+    }
+
+    public async Task PinOrUnpinMessageAsync(MessageItem msg)
+    {
+        if (SelectedChat is null || msg is null) return;
+        bool currentlyPinned = string.Equals(PinnedMessageId, msg.Id, StringComparison.Ordinal);
+        bool pin = !currentlyPinned;
+        if (pin)
+        {
+            PinnedMessageId = msg.Id;
+            PinnedMessageSender = msg.FromMe ? (Services.Loc.IsEnglish ? "You" : "Tú") : msg.SenderName;
+            PinnedMessagePreview = !string.IsNullOrWhiteSpace(msg.Text) ? msg.Text.Trim() : (msg.MediaFilename ?? "Mensaje fijado");
+        }
+        else
+        {
+            PinnedMessageId = null;
+            PinnedMessageSender = string.Empty;
+            PinnedMessagePreview = string.Empty;
+        }
+        if (!IsDemoMode)
+        {
+            await _core.PinMessageAsync(SelectedChat.Id, msg.Id, pin);
+        }
+    }
+
+    public async Task UnpinCurrentMessageAsync()
+    {
+        if (SelectedChat is null || string.IsNullOrEmpty(PinnedMessageId)) return;
+        var mid = PinnedMessageId;
+        PinnedMessageId = null;
+        PinnedMessageSender = string.Empty;
+        PinnedMessagePreview = string.Empty;
+        if (!IsDemoMode)
+        {
+            await _core.PinMessageAsync(SelectedChat.Id, mid, pin: false);
+        }
     }
 
     public async Task ToggleStarMessageAsync(MessageItem msg)
@@ -6948,6 +6997,24 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                         foreach (var c in ev.Contacts)
                         {
                             Contacts.Add(new ContactItem { Jid = c.Jid, Name = c.Name });
+                        }
+                    }
+                    break;
+
+                case "pinned_message_updated":
+                    if (SelectedChat is not null && ev.ChatId == SelectedChat.Id)
+                    {
+                        if (!string.IsNullOrEmpty(ev.MessageId))
+                        {
+                            PinnedMessageId = ev.MessageId;
+                            PinnedMessageSender = ev.SenderName ?? string.Empty;
+                            PinnedMessagePreview = ev.Preview ?? string.Empty;
+                        }
+                        else
+                        {
+                            PinnedMessageId = null;
+                            PinnedMessageSender = string.Empty;
+                            PinnedMessagePreview = string.Empty;
                         }
                     }
                     break;

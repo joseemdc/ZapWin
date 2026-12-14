@@ -218,6 +218,13 @@ impl Archive {
                 chat_id TEXT PRIMARY KEY,
                 member_count INTEGER NOT NULL DEFAULT 0
             );
+            CREATE TABLE IF NOT EXISTS pinned_messages (
+                chat_id TEXT PRIMARY KEY,
+                message_id TEXT NOT NULL,
+                preview TEXT NOT NULL,
+                sender_name TEXT NOT NULL,
+                expires_at INTEGER NOT NULL DEFAULT 0
+            );
             ",
         )?;
 
@@ -1542,6 +1549,61 @@ impl Archive {
             )?;
         }
         Ok(())
+    }
+
+    pub fn set_pinned_message(
+        &self,
+        chat_id: &str,
+        message_id: &str,
+        preview: &str,
+        sender_name: &str,
+        expires_at: i64,
+    ) -> Result<()> {
+        let chat_id = self.canonical_chat_id(chat_id);
+        self.conn.execute(
+            "INSERT INTO pinned_messages (chat_id, message_id, preview, sender_name, expires_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(chat_id) DO UPDATE SET
+               message_id = excluded.message_id,
+               preview = excluded.preview,
+               sender_name = excluded.sender_name,
+               expires_at = excluded.expires_at",
+            params![chat_id, message_id, preview, sender_name, expires_at],
+        )?;
+        Ok(())
+    }
+
+    pub fn clear_pinned_message(&self, chat_id: &str) -> Result<()> {
+        let chat_id = self.canonical_chat_id(chat_id);
+        self.conn.execute(
+            "DELETE FROM pinned_messages WHERE chat_id = ?1",
+            params![chat_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_pinned_message(&self, chat_id: &str) -> Option<(String, String, String)> {
+        let chat_id = self.canonical_chat_id(chat_id);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let res: Option<(String, String, String, i64)> = self
+            .conn
+            .query_row(
+                "SELECT message_id, preview, sender_name, expires_at FROM pinned_messages WHERE chat_id = ?1",
+                params![chat_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .ok();
+        match res {
+            Some((mid, prev, sender, exp)) if exp == 0 || exp > now => Some((mid, prev, sender)),
+            Some(_) => {
+                let _ = self.clear_pinned_message(&chat_id);
+                None
+            }
+            None => None,
+        }
     }
 
     pub fn toggle_star(&self, chat_id: &str, message_id: &str) -> Result<Option<MessageDto>> {

@@ -3112,6 +3112,10 @@ public sealed partial class MainPage : Page
         FluentMotion.AnimateChevronRotation(ReactionExpandChevron, expanded: false);
 
         CtxStarText.Text = msg.StarMenuText;
+        bool isPinned = string.Equals(Vm.PinnedMessageId, msg.Id, StringComparison.Ordinal);
+        CtxPinText.Text = isPinned
+            ? (Services.Loc.IsEnglish ? "Unpin message" : "Desfijar mensaje")
+            : (Services.Loc.IsEnglish ? "Pin message" : "Fijar mensaje");
         CtxEditButton.Visibility = msg.CanEdit ? Visibility.Visible : Visibility.Collapsed;
         CtxCopyButton.Visibility = (!string.IsNullOrWhiteSpace(_contextSelectedText) || !string.IsNullOrWhiteSpace(msg.Text))
             ? Visibility.Visible
@@ -3225,6 +3229,28 @@ public sealed partial class MainPage : Page
         if (_contextMenuMessage is not { } msg) return;
         MessageContextPopup.IsOpen = false;
         await Vm.ToggleStarMessageAsync(msg);
+    }
+
+    private async void OnContextPinClick(object sender, RoutedEventArgs e)
+    {
+        if (_contextMenuMessage is not { } msg) return;
+        MessageContextPopup.IsOpen = false;
+        await Vm.PinOrUnpinMessageAsync(msg);
+    }
+
+    private void OnPinnedBannerClick(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrEmpty(Vm.PinnedMessageId)) return;
+        var target = Vm.Messages.FirstOrDefault(m => string.Equals(m.Id, Vm.PinnedMessageId, StringComparison.Ordinal));
+        if (target is not null)
+        {
+            MessagesListView.ScrollIntoView(target, ScrollIntoViewAlignment.Leading);
+        }
+    }
+
+    private async void OnUnpinBannerClick(object sender, RoutedEventArgs e)
+    {
+        await Vm.UnpinCurrentMessageAsync();
     }
 
     private async void OnContextForwardClick(object sender, RoutedEventArgs e)

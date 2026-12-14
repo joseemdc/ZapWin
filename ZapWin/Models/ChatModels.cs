@@ -2084,6 +2084,7 @@ public sealed class CoreEventEnvelope
     [JsonPropertyName("has_more")] public bool HasMore { get; set; }
     [JsonPropertyName("message")] public MessageDto? Message { get; set; }
     [JsonPropertyName("message_id")] public string? MessageId { get; set; }
+    [JsonPropertyName("preview")] public string? Preview { get; set; }
     [JsonPropertyName("query")] public string? Query { get; set; }
     [JsonPropertyName("results")] public List<MessageDto>? Results { get; set; }
     [JsonPropertyName("calls")] public List<CallEntryDto>? Calls { get; set; }
