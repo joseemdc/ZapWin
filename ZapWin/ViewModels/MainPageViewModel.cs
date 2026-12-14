@@ -6063,7 +6063,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                         if (!isViewingInForeground && ev.Notify && !ev.Message.FromMe)
                         {
                             var chatMatch = _allChats.FirstOrDefault(c => c.Id == ev.Message.ChatId);
-                            if (chatMatch is not { IsMuted: true })
+                            if (chatMatch is not { IsMuted: true } && chatMatch is not { IsArchived: true })
                             {
                                 var chatName = chatMatch?.Name ?? ev.Message.SenderName;
                                 var isGroupChat = chatMatch?.IsGroup ?? ev.Message.ChatId.EndsWith("@g.us", StringComparison.OrdinalIgnoreCase);

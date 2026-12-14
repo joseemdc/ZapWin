@@ -6922,10 +6922,13 @@ impl Worker {
                         }
                         let chat_snapshot = archive.get_chat(&chat_id).ok().flatten();
                         let is_muted = chat_snapshot.as_ref().is_some_and(|c| c.is_muted);
+                        let is_archived = chat_snapshot.as_ref().is_some_and(|c| c.is_archived);
                         let is_fresh = !is_burst && now_ts.saturating_sub(msg_ts) <= 300;
-                        if !from_me && is_fresh && !keep_chats_archived && chat_snapshot.as_ref().is_some_and(|c| c.is_archived) {
+                        let unarchived_now = !from_me && is_fresh && !keep_chats_archived && is_archived;
+                        if unarchived_now {
                             let _ = archive.set_archived(&chat_id, false);
                         }
+                        let is_still_archived = is_archived && !unarchived_now;
                         if !from_me && is_fresh {
                             events_to_emit.push(OutgoingEvent::Typing {
                                 chat_id: chat_id.clone(),
@@ -6933,7 +6936,7 @@ impl Worker {
                                 activity: "paused".to_owned(),
                             });
                         }
-                        let should_notify = !from_me && !is_muted && is_fresh && !is_viewing_foreground;
+                        let should_notify = !from_me && !is_muted && !is_still_archived && is_fresh && !is_viewing_foreground;
                         let preview_path = if should_notify && !mask_view_once {
                             save_inline_jpeg_thumbnail(&inbound.message, &data_dir, &chat_id, &msg_id)
                         } else {
@@ -7194,7 +7197,8 @@ impl Worker {
                     let _ = self.archive.upsert_message(&dto, None, None, !from_me);
                     let chat_opt = self.archive.get_chat(&chat_id).ok().flatten();
                     let is_muted = chat_opt.as_ref().is_some_and(|c| c.is_muted);
-                    let should_notify = !from_me && !is_muted;
+                    let is_archived = chat_opt.as_ref().is_some_and(|c| c.is_archived);
+                    let should_notify = !from_me && !is_muted && !is_archived;
                     emit(&OutgoingEvent::MessageAdded {
                         message: dto,
                         notify: should_notify,

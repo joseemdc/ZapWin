@@ -1,7 +1,9 @@
 using System.Runtime.InteropServices;
 using System.Security;
+using Microsoft.Win32;
 using Microsoft.Windows.AppNotifications;
 using Microsoft.Windows.AppNotifications.Builder;
+using Windows.ApplicationModel;
 using Windows.Data.Xml.Dom;
 using Windows.Media.Core;
 using Windows.Media.Playback;
@@ -34,8 +36,22 @@ public sealed class NotificationService
     private MediaPlayer? _soundPlayer;
     private MediaSource? _currentSoundSource;
 
+    private const ulong WnfShelQuietHoursActiveProfileChanged = 0x0D83063EA3BF1C75UL;
+
     [DllImport("user32.dll")]
     private static extern bool MessageBeep(uint uType);
+
+    [DllImport("shell32.dll")]
+    private static extern int SHQueryUserNotificationState(out int pquns);
+
+    [DllImport("ntdll.dll")]
+    private static extern int NtQueryWnfStateData(
+        ref ulong stateName,
+        IntPtr typeId,
+        IntPtr explicitScope,
+        out uint changeStamp,
+        out int buffer,
+        ref uint bufferSize);
 
     public bool IsEnabled { get; set; } = true;
     public string DirectSoundMode { get; set; } = "receive";
@@ -86,7 +102,8 @@ public sealed class NotificationService
         bool useWindowsToastSound = !payload.SilentUpdate &&
             string.Equals(mode, "system", StringComparison.OrdinalIgnoreCase);
 
-        if (!payload.SilentUpdate && !useWindowsToastSound &&
+        bool suppressCustomSound = IsWindowsNotificationSoundSuppressed();
+        if (!payload.SilentUpdate && !useWindowsToastSound && !suppressCustomSound &&
             !string.Equals(mode, "none", StringComparison.OrdinalIgnoreCase))
         {
             PlaySoundForMode(mode);
@@ -126,7 +143,8 @@ public sealed class NotificationService
     {
         var mode = DirectSoundMode;
         bool useWindowsToastSound = string.Equals(mode, "system", StringComparison.OrdinalIgnoreCase);
-        if (!useWindowsToastSound && !string.Equals(mode, "none", StringComparison.OrdinalIgnoreCase))
+        if (!useWindowsToastSound && !IsWindowsNotificationSoundSuppressed() &&
+            !string.Equals(mode, "none", StringComparison.OrdinalIgnoreCase))
         {
             PlaySoundForMode(mode);
         }
@@ -426,6 +444,116 @@ public sealed class NotificationService
             h *= 16777619u;
         }
         return $"{raw[..Math.Max(0, maxLen - 9)]}_{h:x8}";
+    }
+
+    /// <summary>
+    /// Returns true when Windows Do Not Disturb ("No molestar"), Focus Assist,
+    /// Quiet Hours, full-screen/presentation suppression, or Windows notification/sound
+    /// settings silence notification audio.
+    /// </summary>
+    private bool IsWindowsNotificationSoundSuppressed()
+    {
+        try
+        {
+            // 1. Windows 10/11 Do Not Disturb ("No molestar") / Focus Assist profile:
+            //    0 = Off, 1 = Priority Only (DND), 2 = Alarms Only
+            ulong wnfQuiet = WnfShelQuietHoursActiveProfileChanged;
+            uint bufSize = 4;
+            if (NtQueryWnfStateData(ref wnfQuiet, IntPtr.Zero, IntPtr.Zero, out _, out int profile, ref bufSize) == 0
+                && bufSize >= 4
+                && profile != 0)
+            {
+                return true;
+            }
+        }
+        catch
+        {
+        }
+
+        try
+        {
+            // 2. Full-screen game / D3D / Presentation mode / Busy / Quiet Time
+            //    QUNS_BUSY=2, QUNS_RUNNING_D3D_FULL_SCREEN=3, QUNS_PRESENTATION_MODE=4, QUNS_QUIET_TIME=6
+            if (SHQueryUserNotificationState(out int quns) == 0 && quns is 2 or 3 or 4 or 6)
+            {
+                return true;
+            }
+        }
+        catch
+        {
+        }
+
+        try
+        {
+            // 3. App-level / user-level Windows notification enablement
+            if (_appNotificationRegistered && AppNotificationManager.Default.Setting != AppNotificationSetting.Enabled)
+            {
+                return true;
+            }
+            if (_toastNotifier is not null && _toastNotifier.Setting != NotificationSetting.Enabled)
+            {
+                return true;
+            }
+        }
+        catch
+        {
+        }
+
+        try
+        {
+            // 4. Windows Settings -> System -> Notifications global & per-app sound/toast toggles
+            using var pushKey = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\PushNotifications");
+            if (pushKey?.GetValue("ToastEnabled") is int toastEnabled && toastEnabled == 0)
+            {
+                return true;
+            }
+
+            using var notifRoot = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Notifications\Settings");
+            if (notifRoot is not null)
+            {
+                if (notifRoot.GetValue("NOC_GLOBAL_SETTING_ALLOW_NOTIFICATION_SOUND") is int allowSound && allowSound == 0)
+                {
+                    return true;
+                }
+                if (notifRoot.GetValue("NOC_GLOBAL_SETTING_TOASTS_ENABLED") is int toastsOn && toastsOn == 0)
+                {
+                    return true;
+                }
+
+                string? aumid = null;
+                try
+                {
+                    aumid = $"{Package.Current.Id.FamilyName}!App";
+                }
+                catch
+                {
+                }
+                if (!string.IsNullOrEmpty(aumid))
+                {
+                    using var appKey = notifRoot.OpenSubKey(aumid);
+                    if (appKey is not null)
+                    {
+                        if (appKey.GetValue("Enabled") is int appEnabled && appEnabled == 0)
+                        {
+                            return true;
+                        }
+                        if (appKey.GetValue("NOC_GLOBAL_SETTING_ALLOW_NOTIFICATION_SOUND") is int appSound && appSound == 0)
+                        {
+                            return true;
+                        }
+                        if (appKey.GetValue("SoundFile") is string sf && sf.Length == 0)
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        catch
+        {
+        }
+
+        return false;
     }
 
     public void PreviewSound(string mode)
