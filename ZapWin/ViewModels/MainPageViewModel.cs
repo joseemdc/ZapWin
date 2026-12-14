@@ -7697,7 +7697,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
             ? Path.Combine(Path.GetTempPath(), "ZapWinMockup")
             : _settings.GetActiveAccountDataDir();
 
-        // 1. Real map tile preview for location messages (keep local mockup map offline; otherwise fetch OSM tile)
+        // 1. Real map tile preview for location messages (fetch OSM tile)
         if (item.IsLocationMessage && item.Latitude.HasValue && item.Longitude.HasValue)
         {
             if (IsDemoMode && item.MapImage is not null)

@@ -35,3 +35,6 @@ zapwin-data/
 *.suo
 Thumbs.db
 .DS_Store
+
+# Publish profiles
+*.pubxml

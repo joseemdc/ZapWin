@@ -89,8 +89,8 @@ No certificates, no .NET runtime, and no Windows App Runtime installation requir
 # 2. Build and run ZapWin (Release)
 winapp run ZapWin -c Release --devtools off --detach
 
-# 3. Package a self-contained MSIX installer (x64 or arm64)
-.\package-msix.ps1 -Arch x64 -SelfContained
+# 3. Build a classic Windows installer (.exe) with Inno Setup 6 (x64 or arm64)
+.\build-installer.ps1 -Arch x64
 ```
 
 ## Credits & Licenses
