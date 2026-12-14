@@ -49,19 +49,11 @@ jobs:
           } elseif ("${{ inputs.release_tag }}" -ne "") {
             $tag = "${{ inputs.release_tag }}"
           }
-          $ver = if ($tag -match '^v?(\d+\.\d+\.\d+)') { "$($Matches[1]).0" } else { "1.0.0.0" }
+          $semver = if ($tag -match '^v?(\d+\.\d+\.\d+)') { $Matches[1] } else { "1.0.0" }
           $label = if ($tag) { $tag } else { "ci-$($env:GITHUB_SHA.Substring(0, 7))" }
-          "msix_version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "semver=$semver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "label=$label" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          Write-Host "Version label: $label (MSIX: $ver)"
-
-      - name: Stamp Package.appxmanifest version
-        shell: pwsh
-        run: |
-          $manifestPath = "ZapWin\Package.appxmanifest"
-          $content = Get-Content $manifestPath -Raw
-          $content = $content -replace 'Version="\d+\.\d+\.\d+\.\d+"', "Version=`"${{ steps.version.outputs.msix_version }}`""
-          Set-Content -Path $manifestPath -Value $content -NoNewline
+          Write-Host "Version: $semver (label: $label)"
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -79,136 +71,72 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
-      - name: Setup WinApp CLI
-        uses: microsoft/setup-WinAppCli@v0.3
+      - name: Ensure Inno Setup 6 is installed
+        shell: pwsh
+        run: |
+          $found = (Get-Command iscc.exe -ErrorAction SilentlyContinue) -or (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")
+          if (-not $found) {
+            Write-Host "Installing Inno Setup 6..."
+            choco install innosetup --no-progress -y
+          }
 
       - name: Build zapwin-core (${{ matrix.arch }})
         shell: pwsh
         run: .\build-core.ps1 -Arch ${{ matrix.arch }}
 
-      - name: Package self-contained MSIX (${{ matrix.arch }})
+      - name: Build classic Windows installer (${{ matrix.arch }})
         shell: pwsh
-        env:
-          ZapWinSelfContained: 'true'
         run: |
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          winapp package .\ZapWin\ZapWin.csproj --arch ${{ matrix.arch }} --self-contained -p SelfContained=true --no-sign --output .\dist\ZapWin-${{ steps.version.outputs.label }}-win-${{ matrix.arch }}.msix
-          if ($LASTEXITCODE -ne 0) {
-            throw "winapp package failed with exit code $LASTEXITCODE"
-          }
-          Get-ChildItem .\dist
+          .\build-installer.ps1 -Arch ${{ matrix.arch }} -Version ${{ steps.version.outputs.semver }} -SkipCoreBuild
+          Get-ChildItem .\dist\*.exe
 
-      - name: Upload ${{ matrix.arch }} MSIX artifact
+      - name: Upload ${{ matrix.arch }} installer artifact
         uses: actions/upload-artifact@v4
         with:
-          name: zapwin-msix-${{ matrix.arch }}
-          path: dist/*.msix
+          name: zapwin-setup-${{ matrix.arch }}
+          path: dist/ZapWin-Setup-*.exe
           if-no-files-found: error
 
   release:
-    name: Sign & Publish GitHub Release
+    name: Publish GitHub Release
     needs: build
     runs-on: windows-latest
     if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup WinApp CLI
-        uses: microsoft/setup-WinAppCli@v0.3
-
-      - name: Download x64 & ARM64 MSIX artifacts
+      - name: Download x64 & ARM64 installers
         uses: actions/download-artifact@v4
         with:
-          pattern: zapwin-msix-*
+          pattern: zapwin-setup-*
           path: release-assets
           merge-multiple: true
 
-      - name: Sign MSIX packages (x64 + ARM64) & export certificate
-        shell: pwsh
-        env:
-          MSIX_CERT_BASE64: ${{ secrets.MSIX_CERT_BASE64 }}
-          MSIX_CERT_PASSWORD: ${{ secrets.MSIX_CERT_PASSWORD }}
-        run: |
-          $pfxPath = Join-Path $PWD "signing-cert.pfx"
-          $cerPath = Join-Path $PWD "release-assets\ZapWin-Certificate.cer"
-          $certPassword = "password"
-
-          if (-not [string]::IsNullOrWhiteSpace($env:MSIX_CERT_BASE64)) {
-            Write-Host "Using repository signing certificate from MSIX_CERT_BASE64 secret."
-            [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:MSIX_CERT_BASE64))
-            if (-not [string]::IsNullOrWhiteSpace($env:MSIX_CERT_PASSWORD)) {
-              $certPassword = $env:MSIX_CERT_PASSWORD
-            }
-          } else {
-            Write-Host "Generating self-signed MSIX certificate aligned with Package.appxmanifest..."
-            winapp cert generate --manifest .\ZapWin\Package.appxmanifest --output $pfxPath --password $certPassword --if-exists overwrite
-            if ($LASTEXITCODE -ne 0) { throw "winapp cert generate failed" }
-          }
-
-          # Export public certificate (.cer) so users can trust it once before installing the MSIX
-          $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($pfxPath, $certPassword)
-          [IO.File]::WriteAllBytes($cerPath, $cert.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Cert))
-
-          foreach ($msix in Get-ChildItem .\release-assets\*.msix) {
-            Write-Host "Signing $($msix.Name)..."
-            winapp sign $msix.FullName $pfxPath --password $certPassword --timestamp http://timestamp.digicert.com
-            if ($LASTEXITCODE -ne 0) {
-              Write-Warning "Timestamped signing failed; retrying without timestamp server..."
-              winapp sign $msix.FullName $pfxPath --password $certPassword
-              if ($LASTEXITCODE -ne 0) { throw "winapp sign failed for $($msix.Name)" }
-            }
-          }
-
-          Remove-Item $pfxPath -Force -ErrorAction SilentlyContinue
-
-      - name: Create helper installer script & SHA256SUMS.txt
+      - name: Generate SHA256SUMS.txt
         shell: pwsh
         run: |
-          $installer = @'
-          #Requires -RunAsAdministrator
-          $ErrorActionPreference = 'Stop'
-          $arch = if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().Equals('Arm64', [StringComparison]::OrdinalIgnoreCase)) { 'arm64' } else { 'x64' }
-          $cer = Join-Path $PSScriptRoot "ZapWin-Certificate.cer"
-          $msix = Get-ChildItem -Path $PSScriptRoot -Filter "*-win-$arch.msix" | Select-Object -First 1
-          if (-not $msix) { throw "No se encontró el instalador MSIX para arquitectura $arch en $PSScriptRoot." }
-          if (Test-Path $cer) {
-              Write-Host "Instalando certificado de confianza de ZapWin..."
-              Import-Certificate -FilePath $cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
+          $lines = @()
+          foreach ($f in (Get-ChildItem .\release-assets -File | Sort-Object Name)) {
+            $hash = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            $lines += "$hash  $($f.Name)"
           }
-          Write-Host "Instalando $($msix.Name)..."
-          Add-AppxPackage -Path $msix.FullName -ForceApplicationShutdown
-          Write-Host "ZapWin instalado correctamente. Ya puedes abrirlo desde el menú Inicio."
-          '@
-          Set-Content -Path .\release-assets\Install-ZapWin.ps1 -Value $installer -Encoding UTF8
-
-          $hashes = Get-ChildItem .\release-assets\*.msix | Sort-Object Name | ForEach-Object {
-            $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-            "$h  $($_.Name)"
-          }
-          Set-Content -Path .\release-assets\SHA256SUMS.txt -Value $hashes -Encoding ASCII
-          Get-ChildItem .\release-assets
+          Set-Content -Path .\release-assets\SHA256SUMS.txt -Value ($lines -join "`n") -Encoding UTF8
+          Get-Content .\release-assets\SHA256SUMS.txt
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || inputs.release_tag }}
-          name: ZapWin ${{ github.ref_type == 'tag' && github.ref_name || inputs.release_tag }}
+          tag_name: ${{ inputs.release_tag != '' && inputs.release_tag || github.ref_name }}
+          name: ZapWin ${{ inputs.release_tag != '' && inputs.release_tag || github.ref_name }}
           generate_release_notes: true
-          body: |
-            ## Instaladores nativos para Windows 10 / Windows 11 (autocontenidos)
-
-            - **Windows x64 (Intel / AMD)**: `ZapWin-*-win-x64.msix`
-            - **Windows ARM64 (Snapdragon / Surface ARM)**: `ZapWin-*-win-arm64.msix`
-
-            ### Cómo instalar (1 paso)
-            1. Descarga el `.msix` de tu arquitectura (`x64` o `arm64`), `ZapWin-Certificate.cer` e `Install-ZapWin.ps1` en la misma carpeta.
-            2. Haz clic derecho en `Install-ZapWin.ps1` → **Ejecutar con PowerShell** (como administrador).
-
-            *(Si ya tienes el certificado de confianza instalado, puedes abrir directamente el archivo `.msix` con doble clic.)*
           files: |
-            release-assets/*.msix
-            release-assets/ZapWin-Certificate.cer
-            release-assets/Install-ZapWin.ps1
+            release-assets/ZapWin-Setup-*.exe
             release-assets/SHA256SUMS.txt
+          body: |
+            ## Download & Install (Windows 10 / 11)
+
+            Just download the installer for your PC and **double-click** — no certificates, no PowerShell, and no extra runtimes required:
+
+            - **Intel / AMD (64-bit):** `ZapWin-Setup-*-win-x64.exe`
+            - **ARM64 (Snapdragon / Surface ARM):** `ZapWin-Setup-*-win-arm64.exe`
+
+            *(If Windows SmartScreen shows a warning for a newly published open-source app, click **More info → Run anyway**.)*

@@ -57,13 +57,12 @@
 
 ## Install
 
-Download the self-contained installer for your architecture from [**GitHub Releases**](../../releases):
+Download the installer for your PC from [**GitHub Releases**](../../releases) and **double-click** to install:
 
-- **`ZapWin-*-win-x64.msix`** — Windows 10 / 11 Intel & AMD PCs (64-bit)
-- **`ZapWin-*-win-arm64.msix`** — Windows 11 ARM64 PCs (Snapdragon / Surface ARM)
-- **`ZapWin-Certificate.cer`** + **`Install-ZapWin.ps1`** — one-click installer script (trusts the self-signed certificate and installs the MSIX automatically)
+- **`ZapWin-Setup-*-win-x64.exe`** — Windows 10 / 11 Intel & AMD PCs (64-bit)
+- **`ZapWin-Setup-*-win-arm64.exe`** — Windows 11 ARM64 PCs (Snapdragon / Surface ARM)
 
-No separate .NET or Windows App Runtime installation is required.
+No certificates, no .NET runtime, and no Windows App Runtime installation required.
 
 ## Link your phone
 

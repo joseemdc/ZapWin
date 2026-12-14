@@ -5074,6 +5074,24 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         }
         catch
         {
+            // Unpackaged fallback: HKCU\Software\Microsoft\Windows\CurrentVersion\Run
+            try
+            {
+                using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", false);
+                bool enabled = !string.IsNullOrWhiteSpace(key?.GetValue("ZapWin") as string);
+                RunOnUi(() =>
+                {
+                    _isSyncingStartup = true;
+                    LaunchOnStartup = enabled;
+                    StartupStatusText = enabled
+                        ? "ZapWin se abrirá automáticamente al iniciar sesión."
+                        : "Abre ZapWin automáticamente al iniciar sesión en Windows.";
+                    _isSyncingStartup = false;
+                });
+            }
+            catch
+            {
+            }
         }
     }
 
@@ -5094,13 +5112,37 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         }
         catch
         {
-            RunOnUi(() =>
+            // Unpackaged fallback: HKCU\Software\Microsoft\Windows\CurrentVersion\Run
+            try
             {
-                _isSyncingStartup = true;
-                LaunchOnStartup = false;
-                StartupStatusText = "Disponible cuando ZapWin se ejecuta como app empaquetada de Windows.";
-                _isSyncingStartup = false;
-            });
+                using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true);
+                if (key is not null)
+                {
+                    if (enable)
+                    {
+                        var exe = Environment.ProcessPath;
+                        if (!string.IsNullOrWhiteSpace(exe))
+                        {
+                            key.SetValue("ZapWin", $"\"{exe}\"");
+                        }
+                    }
+                    else
+                    {
+                        key.DeleteValue("ZapWin", throwOnMissingValue: false);
+                    }
+                }
+                await SyncStartupTaskStateAsync();
+            }
+            catch
+            {
+                RunOnUi(() =>
+                {
+                    _isSyncingStartup = true;
+                    LaunchOnStartup = false;
+                    StartupStatusText = "No se pudo cambiar el inicio automático.";
+                    _isSyncingStartup = false;
+                });
+            }
         }
     }
 
