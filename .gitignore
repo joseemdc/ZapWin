@@ -11,6 +11,7 @@ ZapWin/ui-test-artifacts/
 ZapWin/test-results.json
 
 # Packaging & certificates
+dist/
 *.pfx
 *.cer
 *.msix
