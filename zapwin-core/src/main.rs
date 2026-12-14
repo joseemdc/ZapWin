@@ -7512,7 +7512,7 @@ impl Worker {
                             }
                         }
 
-                        if let Some(pin_msg) = inbound.message.pin_in_chat_message.as_option() {
+                        if let Some(pin_msg) = unwrap_message_layers(&inbound.message).pin_in_chat_message.as_option() {
                             let target_id = pin_msg
                                 .key
                                 .as_option()
