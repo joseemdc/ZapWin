@@ -6430,6 +6430,51 @@
                                 </StackPanel>
                             </Border>
 
+                            <!-- Actualizaciones -->
+                            <Border
+                                Padding="20"
+                                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                BorderThickness="1"
+                                CornerRadius="8">
+                                <StackPanel Spacing="12">
+                                    <TextBlock Style="{StaticResource SubtitleTextBlockStyle}" Text="Actualizaciones" />
+                                    <Grid ColumnSpacing="16">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Spacing="2" VerticalAlignment="Center">
+                                            <TextBlock FontWeight="SemiBold" Text="{x:Bind Vm.UpdateStatusText, Mode=OneWay}" TextWrapping="Wrap" />
+                                            <TextBlock
+                                                FontSize="12"
+                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                Text="Las actualizaciones se descargan automáticamente desde GitHub Releases."
+                                                TextWrapping="Wrap" />
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                            <Button
+                                                AutomationProperties.AutomationId="CheckUpdatesButton"
+                                                Command="{x:Bind Vm.CheckForUpdatesCommand}"
+                                                Content="Buscar actualizaciones"
+                                                IsEnabled="{x:Bind Vm.CanCheckForUpdates, Mode=OneWay}" />
+                                            <Button
+                                                AutomationProperties.AutomationId="InstallUpdateButton"
+                                                Command="{x:Bind Vm.InstallAvailableUpdateCommand}"
+                                                Content="Descargar e instalar"
+                                                IsEnabled="{x:Bind local:MainPage.InvertBool(Vm.IsDownloadingUpdate), Mode=OneWay}"
+                                                Style="{StaticResource AccentButtonStyle}"
+                                                Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.HasAvailableUpdate), Mode=OneWay}" />
+                                        </StackPanel>
+                                    </Grid>
+                                    <ProgressBar
+                                        Maximum="100"
+                                        Minimum="0"
+                                        Value="{x:Bind Vm.UpdateDownloadProgress, Mode=OneWay}"
+                                        Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.IsDownloadingUpdate), Mode=OneWay}" />
+                                </StackPanel>
+                            </Border>
+
                             <!-- Acerca de y atajos -->
                             <Border
                                 Padding="20"

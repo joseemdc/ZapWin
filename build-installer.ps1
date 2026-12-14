@@ -30,6 +30,7 @@ dotnet publish (Join-Path $repoRoot 'ZapWin\ZapWin.csproj') `
     -c Release `
     -r $rid `
     -p:Platform=$platform `
+    -p:Version=$Version `
     -p:ZapWinUnpackaged=true `
     -o $publishDir `
     -v minimal

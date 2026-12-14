@@ -371,6 +371,12 @@ public static partial class Loc
         ["Grupos en común"] = "Groups in common",
         ["Miembros"] = "Members",
         ["Mi estado"] = "My status",
-        ["Sin resultados"] = "No results"
+        ["Sin resultados"] = "No results",
+        ["Actualizaciones"] = "Updates",
+        ["Buscar actualizaciones"] = "Check for updates",
+        ["Descargar e instalar"] = "Download & install",
+        ["Comprobando actualizaciones…"] = "Checking for updates…",
+        ["Ya tienes la última versión"] = "You're up to date",
+        ["Las actualizaciones se descargan automáticamente desde GitHub Releases."] = "Updates are downloaded automatically from GitHub Releases."
     };
 }

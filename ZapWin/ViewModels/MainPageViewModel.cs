@@ -55,6 +55,8 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     private readonly HashSet<string> _requestedAvatarIds = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (IncomingNotificationPayload Payload, DateTimeOffset CreatedAt)> _pendingNotificationToasts = new(StringComparer.Ordinal);
     private readonly RichPreviewService _richPreview = new();
+    private readonly AutoUpdateService _updater = new();
+    private AppUpdateInfo? _pendingUpdate;
     private LocalTranslationService? _translator;
     private string? _pendingAutoPlayMessageId;
     private string? _pendingOpenDocumentId;
@@ -89,6 +91,127 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     public event Action<MessageItem>? ScrollToMessageRequested;
     public event Action<bool>? TypingBubbleVisibilityChanged;
     public event Action? LanguageChanged;
+
+    [ObservableProperty]
+    public partial bool IsCheckingUpdates { get; set; }
+
+    [ObservableProperty]
+    public partial bool IsDownloadingUpdate { get; set; }
+
+    [ObservableProperty]
+    public partial double UpdateDownloadProgress { get; set; }
+
+    [ObservableProperty]
+    public partial bool HasAvailableUpdate { get; set; }
+
+    [ObservableProperty]
+    public partial string UpdateStatusText { get; set; } = $"ZapWin v{AutoUpdateService.CurrentVersionString}";
+
+    public bool CanCheckForUpdates => !IsCheckingUpdates && !IsDownloadingUpdate;
+
+    partial void OnIsCheckingUpdatesChanged(bool value) => OnPropertyChanged(nameof(CanCheckForUpdates));
+    partial void OnIsDownloadingUpdateChanged(bool value) => OnPropertyChanged(nameof(CanCheckForUpdates));
+
+    private async Task CheckForUpdatesBackgroundAsync()
+    {
+        try
+        {
+            await Task.Delay(5000);
+            if (_disposed || IsDemoMode) return;
+            var (update, _) = await _updater.CheckForUpdateAsync();
+            if (update is not null && !_disposed)
+            {
+                RunOnUi(() =>
+                {
+                    _pendingUpdate = update;
+                    HasAvailableUpdate = true;
+                    UpdateStatusText = Loc.IsEnglish
+                        ? $"New version {update.VersionTag} available (current: v{AutoUpdateService.CurrentVersionString})"
+                        : $"Nueva versión {update.VersionTag} disponible (actual: v{AutoUpdateService.CurrentVersionString})";
+                });
+            }
+        }
+        catch { }
+    }
+
+    [RelayCommand]
+    public async Task CheckForUpdatesAsync()
+    {
+        if (IsCheckingUpdates || IsDownloadingUpdate) return;
+        IsCheckingUpdates = true;
+        UpdateStatusText = Loc.T("Comprobando actualizaciones…");
+        try
+        {
+            var (update, error) = await _updater.CheckForUpdateAsync();
+            if (update is not null)
+            {
+                _pendingUpdate = update;
+                HasAvailableUpdate = true;
+                UpdateStatusText = Loc.IsEnglish
+                    ? $"New version {update.VersionTag} available (current: v{AutoUpdateService.CurrentVersionString})"
+                    : $"Nueva versión {update.VersionTag} disponible (actual: v{AutoUpdateService.CurrentVersionString})";
+            }
+            else if (!string.IsNullOrEmpty(error))
+            {
+                HasAvailableUpdate = false;
+                UpdateStatusText = Loc.IsEnglish
+                    ? $"Could not check for updates ({error})"
+                    : $"No se pudieron comprobar actualizaciones ({error})";
+            }
+            else
+            {
+                HasAvailableUpdate = false;
+                UpdateStatusText = $"{Loc.T("Ya tienes la última versión")} (v{AutoUpdateService.CurrentVersionString})";
+            }
+        }
+        finally
+        {
+            IsCheckingUpdates = false;
+        }
+    }
+
+    [RelayCommand]
+    public async Task InstallAvailableUpdateAsync()
+    {
+        if (_pendingUpdate is null || IsDownloadingUpdate) return;
+        IsDownloadingUpdate = true;
+        UpdateDownloadProgress = 0;
+        UpdateStatusText = Loc.IsEnglish
+            ? $"Downloading {_pendingUpdate.VersionTag}…"
+            : $"Descargando {_pendingUpdate.VersionTag}…";
+        try
+        {
+            var progress = new Progress<double>(p =>
+            {
+                RunOnUi(() =>
+                {
+                    UpdateDownloadProgress = Math.Round(p * 100.0, 1);
+                    UpdateStatusText = Loc.IsEnglish
+                        ? $"Downloading {_pendingUpdate.VersionTag}… {(int)UpdateDownloadProgress}%"
+                        : $"Descargando {_pendingUpdate.VersionTag}… {(int)UpdateDownloadProgress}%";
+                });
+            });
+            var (ok, err) = await _updater.DownloadAndInstallAsync(_pendingUpdate, progress);
+            if (ok)
+            {
+                UpdateStatusText = Loc.IsEnglish
+                    ? "Installing update and restarting…"
+                    : "Instalando actualización y reiniciando…";
+                await Task.Delay(400);
+                ExitApplicationRequested?.Invoke();
+            }
+            else
+            {
+                UpdateStatusText = Loc.IsEnglish
+                    ? $"Update failed: {err}"
+                    : $"Error al actualizar: {err}";
+            }
+        }
+        finally
+        {
+            IsDownloadingUpdate = false;
+        }
+    }
 
     [ObservableProperty]
     public partial int SelectedLanguageIndex { get; set; }
@@ -974,6 +1097,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         _typingTimer.Interval = TimeSpan.FromSeconds(1);
         _typingTimer.Tick += (_, _) => ExpireStaleTypingIndicators();
         _typingTimer.Start();
+        _ = CheckForUpdatesBackgroundAsync();
 
         var started = await _core.StartAsync(_settings.GetActiveAccountDataDir());
         if (!started)
