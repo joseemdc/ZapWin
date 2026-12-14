@@ -48,6 +48,7 @@ public sealed class AppSettingsData
     [JsonPropertyName("active_account_id")] public string ActiveAccountId { get; set; } = "default";
     [JsonPropertyName("accounts")] public List<AccountProfile> Accounts { get; set; } = [];
     [JsonPropertyName("theme_index")] public int ThemeIndex { get; set; }
+    [JsonPropertyName("language")] public string Language { get; set; } = "system";
     [JsonPropertyName("window_material")] public string WindowMaterial { get; set; } = "mica";
     [JsonPropertyName("acrylic_opacity")] public double AcrylicOpacity { get; set; } = 0.72;
     [JsonPropertyName("klipy_api_key")] public string KlipyApiKey { get; set; } = string.Empty;

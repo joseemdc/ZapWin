@@ -66,6 +66,7 @@ public sealed partial class MainPage : Page
         Vm.ScrollToBottomRequested += OnScrollToBottomRequested;
         Vm.ScrollToMessageRequested += OnScrollToMessageRequested;
         Vm.TypingBubbleVisibilityChanged += OnTypingBubbleVisibilityChanged;
+        Vm.LanguageChanged += OnLanguageChanged;
         Vm.ThemeChangeRequested += OnThemeChangeRequested;
         Vm.WindowMaterialChangeRequested += OnWindowMaterialChangeRequested;
         Vm.AcrylicOpacityChangeRequested += OnAcrylicOpacityChangeRequested;
@@ -118,6 +119,7 @@ public sealed partial class MainPage : Page
         UpdateRailSelectionIndicator(animate: false);
         ApplySurfaceMaterialOpacity();
         UpdateInfoPaneCompactLayout();
+        if (Loc.IsEnglish) Loc.ApplyToVisualTree(this);
     }
 
     private void OnActualThemeChanged(FrameworkElement sender, object args)
@@ -787,6 +789,14 @@ public sealed partial class MainPage : Page
     }
 
     private void OnVoiceSpeedClick(object sender, RoutedEventArgs e) => Vm.CycleVoicePlaybackSpeed();
+
+    private void OnLanguageChanged()
+    {
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            Loc.ApplyToVisualTree(this);
+        });
+    }
 
     private bool _typingDotsAnimating;
 
@@ -3980,6 +3990,7 @@ public sealed partial class MainPage : Page
         Vm.ScrollToBottomRequested -= OnScrollToBottomRequested;
         Vm.ScrollToMessageRequested -= OnScrollToMessageRequested;
         Vm.TypingBubbleVisibilityChanged -= OnTypingBubbleVisibilityChanged;
+        Vm.LanguageChanged -= OnLanguageChanged;
         Vm.ThemeChangeRequested -= OnThemeChangeRequested;
         Vm.WindowMaterialChangeRequested -= OnWindowMaterialChangeRequested;
         Vm.AcrylicOpacityChangeRequested -= OnAcrylicOpacityChangeRequested;

@@ -88,6 +88,29 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     public event Action<bool>? ScrollToBottomRequested;
     public event Action<MessageItem>? ScrollToMessageRequested;
     public event Action<bool>? TypingBubbleVisibilityChanged;
+    public event Action? LanguageChanged;
+
+    [ObservableProperty]
+    public partial int SelectedLanguageIndex { get; set; }
+
+    partial void OnSelectedLanguageIndexChanged(int value)
+    {
+        var code = value switch
+        {
+            1 => "es",
+            2 => "en",
+            _ => "system"
+        };
+        Loc.SetLanguage(code);
+        if (_settingsLoaded)
+        {
+            _settings.Data.Language = code;
+            _settings.Save();
+        }
+        OnPropertyChanged(nameof(SelectedChatSubtitle));
+        OnPropertyChanged(nameof(TitleBarSubtitle));
+        LanguageChanged?.Invoke();
+    }
 
     public ObservableCollection<TypingParticipantItem> SelectedChatTypers { get; } = [];
     public bool ShowTypingBubble => SelectedChat is not null && SelectedChatTypers.Count > 0;
@@ -796,12 +819,12 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         get
         {
             if (SelectedChat is null) return string.Empty;
-            if (SelectedChat.IsTyping) return SelectedChat.TypingText;
-            if (!SelectedChat.IsGroup && !string.IsNullOrEmpty(SelectedChat.PresenceText)) return SelectedChat.PresenceText;
-            if (SelectedChat.IsGroup) return "Grupo de WhatsApp";
+            if (SelectedChat.IsTyping) return Loc.T(SelectedChat.TypingText);
+            if (!SelectedChat.IsGroup && !string.IsNullOrEmpty(SelectedChat.PresenceText)) return Loc.T(SelectedChat.PresenceText);
+            if (SelectedChat.IsGroup) return Loc.T("Grupo de WhatsApp");
             return IsDemoMode
-                ? "Cifrado de extremo a extremo"
-                : (ConnectionState == ConnectionPhase.Connected ? "Cifrado de extremo a extremo" : StatusSummary);
+                ? Loc.T("Cifrado de extremo a extremo")
+                : (ConnectionState == ConnectionPhase.Connected ? Loc.T("Cifrado de extremo a extremo") : Loc.T(StatusSummary));
         }
     }
 
@@ -893,6 +916,13 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         EnterSends = _settings.Data.EnterSends;
         AutoDownloadMedia = _settings.Data.AutoDownloadMedia;
         KeepChatsArchived = _settings.Data.KeepChatsArchived;
+        SelectedLanguageIndex = (_settings.Data.Language ?? "system").ToLowerInvariant() switch
+        {
+            "es" => 1,
+            "en" => 2,
+            _ => 0
+        };
+        Loc.SetLanguage(_settings.Data.Language);
         SendReadReceipts = _settings.Data.SendReadReceipts;
         SendTypingIndicator = _settings.Data.SendTypingIndicator;
         ShowNotificationPreview = _settings.Data.ShowNotificationPreview;

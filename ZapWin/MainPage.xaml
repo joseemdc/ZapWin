@@ -5400,6 +5400,32 @@
 
                                     <MenuFlyoutSeparator />
 
+                                    <Grid ColumnSpacing="16">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Spacing="2">
+                                            <TextBlock FontWeight="SemiBold" Text="Idioma de la aplicación" />
+                                            <TextBlock
+                                                FontSize="12"
+                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                Text="Cambia el idioma de la interfaz al instante" />
+                                        </StackPanel>
+                                        <ComboBox
+                                            Grid.Column="1"
+                                            MinWidth="140"
+                                            VerticalAlignment="Center"
+                                            AutomationProperties.AutomationId="LanguageComboBox"
+                                            SelectedIndex="{x:Bind Vm.SelectedLanguageIndex, Mode=TwoWay}">
+                                            <ComboBoxItem Content="Sistema" />
+                                            <ComboBoxItem Content="Español" />
+                                            <ComboBoxItem Content="English" />
+                                        </ComboBox>
+                                    </Grid>
+
+                                    <MenuFlyoutSeparator />
+
                                     <Grid ColumnSpacing="14">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="Auto" />
