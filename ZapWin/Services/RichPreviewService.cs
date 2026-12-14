@@ -304,30 +304,26 @@ public sealed partial class RichPreviewService
 
             var mapsDir = Path.Combine(cacheRootDir, "media", "maps");
             Directory.CreateDirectory(mapsDir);
-            var filePath = Path.Combine(mapsDir, $"z{zoom}_{xTile}_{yTile}.png");
+            var filePath = Path.Combine(mapsDir, $"osm_z{zoom}_{xTile}_{yTile}.png");
 
             if (!File.Exists(filePath) || new FileInfo(filePath).Length < 256)
             {
-                // High-DPI 512x512 Voyager street map tile (clean labels, no API key required)
-                var tileUrl = $"https://basemaps.cartocdn.com/rastertiles/voyager/{zoom}/{xTile}/{yTile}@2x.png";
-                using var resp = await Http.GetAsync(tileUrl, ct);
-                if (!resp.IsSuccessStatusCode)
+                // Standard OpenStreetMap raster tile (no API key required)
+                using var req = new HttpRequestMessage(HttpMethod.Get, $"https://tile.openstreetmap.org/{zoom}/{xTile}/{yTile}.png");
+                req.Headers.UserAgent.ParseAdd("ZapWin/1.0 (+https://github.com/zapwin)");
+                using var osmResp = await Http.SendAsync(req, ct);
+                if (!osmResp.IsSuccessStatusCode)
                 {
-                    // Fallback to standard OpenStreetMap tile
-                    using var osmResp = await Http.GetAsync($"https://tile.openstreetmap.org/{zoom}/{xTile}/{yTile}.png", ct);
-                    if (!osmResp.IsSuccessStatusCode)
-                    {
-                        _mapCache[key] = null;
-                        return null;
-                    }
-                    var osmBytes = await osmResp.Content.ReadAsByteArrayAsync(ct);
-                    await File.WriteAllBytesAsync(filePath, osmBytes, ct);
+                    _mapCache[key] = null;
+                    return null;
                 }
-                else
+                var osmBytes = await osmResp.Content.ReadAsByteArrayAsync(ct);
+                if (osmBytes.Length < 256)
                 {
-                    var bytes = await resp.Content.ReadAsByteArrayAsync(ct);
-                    await File.WriteAllBytesAsync(filePath, bytes, ct);
+                    _mapCache[key] = null;
+                    return null;
                 }
+                await File.WriteAllBytesAsync(filePath, osmBytes, ct);
             }
 
             var res = new MapTileResult(filePath, fracX, fracY);

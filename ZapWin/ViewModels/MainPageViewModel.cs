@@ -790,7 +790,9 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
             if (SelectedChat.IsTyping) return SelectedChat.TypingText;
             if (!SelectedChat.IsGroup && !string.IsNullOrEmpty(SelectedChat.PresenceText)) return SelectedChat.PresenceText;
             if (SelectedChat.IsGroup) return "Grupo de WhatsApp";
-            return IsDemoMode ? "En línea · Modo Demo" : (ConnectionState == ConnectionPhase.Connected ? "Cifrado de extremo a extremo" : StatusSummary);
+            return IsDemoMode
+                ? "Cifrado de extremo a extremo"
+                : (ConnectionState == ConnectionPhase.Connected ? "Cifrado de extremo a extremo" : StatusSummary);
         }
     }
 
@@ -902,7 +904,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
             ? _settings.Data.CustomWallpaperPath
             : string.Empty;
         HasPinConfigured = _settings.HasPinConfigured;
-        IsAppLocked = _settings.HasPinConfigured;
+        IsAppLocked = !App.IsMockupLaunch && _settings.HasPinConfigured;
         _settingsLoaded = true;
         RefreshWallpaperState();
         _ = SyncStartupTaskStateAsync();
@@ -934,11 +936,17 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         _typingTimer.Tick += (_, _) => ExpireStaleTypingIndicators();
         _typingTimer.Start();
 
+        if (App.IsMockupLaunch)
+        {
+            EnterDemoMode();
+            return;
+        }
+
         var started = await _core.StartAsync(_settings.GetActiveAccountDataDir());
         if (!started)
         {
             EnterDemoMode();
-            ShowError("Motor Rust (zapwin-core.exe) no disponible; se ha iniciado en Modo Demo.");
+            ShowError("Motor Rust (zapwin-core.exe) no disponible; se ha iniciado en modo de demostración.");
         }
         else
         {
@@ -1369,10 +1377,11 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         ClearError();
         IsDemoMode = true;
         ConnectionState = ConnectionPhase.Demo;
-        StatusSummary = "Modo Demo · Datos locales de prueba";
-        TitleBarSubtitle = "Modo Demo";
-        MeDisplayName = "Usuario Demo";
-        MeJid = "+34 600 000 000";
+        StatusSummary = "Conectado";
+        TitleBarSubtitle = "Alex · Conectado";
+        MeDisplayName = "Alex Morales";
+        MeJid = "+34 612 345 678";
+        MeAbout = "En la montaña 🏔️";
         IsSyncing = false;
         QrImage = null;
         PairCode = string.Empty;
@@ -1380,16 +1389,30 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         EditingMessage = null;
         ActiveSection = NavSection.Chats;
 
-        var (chats, msgs, calls) = DemoDataService.CreateDataset();
+        var bundle = DemoDataService.CreateShowcaseBundle();
+        _avatarCache.Clear();
+        foreach (var kv in bundle.SenderAvatars)
+        {
+            _avatarCache[kv.Key] = kv.Value;
+        }
+        MeAvatarImage = Helpers.ImageCache.GetOrLoad(bundle.MeAvatarPath, decodePixelWidth: 96);
+
         _demoMessages.Clear();
-        foreach (var kv in msgs)
+        foreach (var kv in bundle.Messages)
         {
             _demoMessages[kv.Key] = kv.Value;
         }
         _demoCalls.Clear();
-        _demoCalls.AddRange(calls);
+        _demoCalls.AddRange(bundle.Calls);
         SyncDemoCallHistory();
         RefreshStarredFromDemo();
+
+        StatusStories.Clear();
+        foreach (var st in bundle.Statuses)
+        {
+            StatusStories.Add(MapStatus(st));
+        }
+        OnPropertyChanged(nameof(HasStatuses));
 
         var (demoComms, demoChannels, demoChMsgs) = DemoDataService.CreateCommunitiesAndChannelsDemo();
         _demoChannelMessages.Clear();
@@ -1398,7 +1421,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         SetChannelsFromDtos(demoChannels);
 
         _allChats.Clear();
-        foreach (var dto in chats)
+        foreach (var dto in bundle.Chats)
         {
             _allChats.Add(MapChat(dto));
         }
@@ -2142,41 +2165,12 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     private void LoadDemoStatuses()
     {
         if (StatusStories.Count > 0 && IsDemoMode) return;
-        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var bundle = DemoDataService.CreateShowcaseBundle();
         StatusStories.Clear();
-        StatusStories.Add(new StatusStoryItem
+        foreach (var st in bundle.Statuses)
         {
-            Id = "demo-st-1",
-            SenderJid = "34611223344@s.whatsapp.net",
-            SenderName = "Elena Martínez",
-            Timestamp = now - 1800,
-            Kind = "text",
-            Text = "Probando ZapWin en Windows 11 con fondo de dibujos nativo ✨",
-            BackgroundArgb = 0xFF005C4B,
-            IsViewed = false
-        });
-        StatusStories.Add(new StatusStoryItem
-        {
-            Id = "demo-st-2",
-            SenderJid = "34622334455@s.whatsapp.net",
-            SenderName = "David Ruiz",
-            Timestamp = now - 5400,
-            Kind = "text",
-            Text = "¿Alguien se apunta a un café esta tarde? ☕",
-            BackgroundArgb = 0xFF1F4E79,
-            IsViewed = false
-        });
-        StatusStories.Add(new StatusStoryItem
-        {
-            Id = "demo-st-3",
-            SenderJid = "34633445566@s.whatsapp.net",
-            SenderName = "Sofía Navarro",
-            Timestamp = now - 14400,
-            Kind = "text",
-            Text = "Nuevo récord personal corriendo 10K 🏃‍♀️🔥",
-            BackgroundArgb = 0xFF6B2D5C,
-            IsViewed = true
-        });
+            StatusStories.Add(MapStatus(st));
+        }
         OnPropertyChanged(nameof(HasStatuses));
     }
 
@@ -2938,7 +2932,44 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         NotifyInfoPaneProperties();
 
         var chat = SelectedChat;
-        if (chat is null || IsDemoMode) return;
+        if (chat is null) return;
+        if (IsDemoMode)
+        {
+            if (!chat.IsGroup)
+            {
+                SelectedChatAbout = DemoDataService.CreateMockupContactAbout(chat.Id);
+                foreach (var g in _allChats.Where(c => c.IsGroup && !c.IsArchived).Take(2))
+                {
+                    CommonGroups.Add(g);
+                }
+            }
+            else
+            {
+                SelectedGroupMetaText = "Creado el 12/03/2026";
+                IsSelectedChatMeAdmin = true;
+            }
+
+            foreach (var m in Messages.Where(x => x.IsImageMedia || x.IsVideoMedia).Reverse())
+            {
+                InfoMediaPhotos.Add(m);
+            }
+            foreach (var m in Messages.Where(x => x.Kind is "document" or "audio" or "voice").Reverse())
+            {
+                InfoMediaDocs.Add(m);
+            }
+            foreach (var m in Messages.Where(x => !string.IsNullOrWhiteSpace(x.LinkUrl)).Reverse())
+            {
+                InfoMediaLinks.Add(new SharedLinkItem
+                {
+                    Title = string.IsNullOrWhiteSpace(m.LinkTitle) ? m.LinkUrl! : m.LinkTitle!,
+                    Url = m.LinkUrl!,
+                    Subtitle = m.LinkDescription ?? m.FormattedTime
+                });
+            }
+            SelectedChatStatsText = $"{Messages.Count} mensajes · {InfoMediaPhotos.Count + InfoMediaDocs.Count} archivos";
+            NotifyInfoPaneProperties();
+            return;
+        }
         _ = _core.FetchChatInfoAsync(chat.Id);
     }
 
@@ -3026,11 +3057,17 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
 
         if (IsDemoMode)
         {
-            SelectedGroupDescription = "Grupo de desarrollo nativo de ZapWin en WinUI 3 y whatsapp-rust.";
-            SelectedGroupMembers.Add(new GroupMemberItem { Jid = "me", Name = "Tú", IsAdmin = true });
-            SelectedGroupMembers.Add(new GroupMemberItem { Jid = "34677112233@s.whatsapp.net", Name = "Laura Gómez", IsAdmin = true });
-            SelectedGroupMembers.Add(new GroupMemberItem { Jid = "34688112233@s.whatsapp.net", Name = "Carlos Vega", IsAdmin = false });
-            SelectedGroupMembers.Add(new GroupMemberItem { Jid = "34611223344@s.whatsapp.net", Name = "Elena Martínez", IsAdmin = false });
+            var (desc, members) = DemoDataService.CreateMockupGroupInfo(chat.Id);
+            SelectedGroupDescription = desc;
+            foreach (var mem in members)
+            {
+                SelectedGroupMembers.Add(new GroupMemberItem
+                {
+                    Jid = mem.Jid,
+                    Name = mem.Name,
+                    IsAdmin = mem.IsAdmin
+                });
+            }
             OnPropertyChanged(nameof(HasGroupMembers));
             OnPropertyChanged(nameof(HasGroupDescription));
             return;
@@ -5509,14 +5546,23 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
 
     private void LoadDemoMessages(ChatItem chat)
     {
-        Messages.Clear();
-        if (_demoMessages.TryGetValue(chat.Id, out var list))
+        _suppressDateSeparatorRefresh = true;
+        try
         {
-            foreach (var dto in list)
+            Messages.Clear();
+            if (_demoMessages.TryGetValue(chat.Id, out var list))
             {
-                Messages.Add(MapMessage(dto, chat.IsGroup));
+                foreach (var dto in list)
+                {
+                    Messages.Add(MapMessage(dto, chat.IsGroup));
+                }
             }
         }
+        finally
+        {
+            _suppressDateSeparatorRefresh = false;
+        }
+        RefreshMessageDateSeparators();
         RefreshSharedMedia();
         ScrollToBottomRequested?.Invoke(false);
     }
@@ -7239,11 +7285,17 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     private void EnrichMessagePreviewsAsync(MessageItem item, CancellationToken ct, bool allowAutoDownload = true)
     {
         if (ct.IsCancellationRequested) return;
-        var dataDir = _settings.GetActiveAccountDataDir();
+        var dataDir = IsDemoMode
+            ? Path.Combine(Path.GetTempPath(), "ZapWinMockup")
+            : _settings.GetActiveAccountDataDir();
 
-        // 1. Real map tile preview for location messages (always fetch crisp Voyager/OSM map with exact pin)
+        // 1. Real map tile preview for location messages (keep local mockup map offline; otherwise fetch OSM tile)
         if (item.IsLocationMessage && item.Latitude.HasValue && item.Longitude.HasValue)
         {
+            if (IsDemoMode && item.MapImage is not null)
+            {
+                return;
+            }
             var lat = item.Latitude.Value;
             var lng = item.Longitude.Value;
             _ = Task.Run(async () =>
