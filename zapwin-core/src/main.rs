@@ -3368,8 +3368,19 @@ impl Worker {
 
                 let mut ctx = build_reply_context(&chat_id, reply_to_id.as_deref(), reply_to_text.as_deref());
                 if !mentioned_jids.is_empty() {
+                    let has_everyone = mentioned_jids.iter().any(|j| j == "__everyone__");
+                    let real_jids: Vec<String> = mentioned_jids
+                        .iter()
+                        .filter(|j| j.as_str() != "__everyone__")
+                        .cloned()
+                        .collect();
                     let c = ctx.get_or_insert_with(wa::ContextInfo::default);
-                    c.mentioned_jid = mentioned_jids.clone();
+                    if !real_jids.is_empty() {
+                        c.mentioned_jid = real_jids;
+                    }
+                    if has_everyone {
+                        c.non_jid_mentions = Some(1);
+                    }
                 }
 
                 let wa_msg = if let Some(ctx) = ctx {

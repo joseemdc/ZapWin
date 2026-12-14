@@ -4144,6 +4144,11 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
             }
         }
 
+        // Also support typing @Todos / @Everyone / @all manually in group chats
+        candidates.TryAdd("Todos", GroupMemberItem.EveryoneJid);
+        candidates.TryAdd("Everyone", GroupMemberItem.EveryoneJid);
+        candidates.TryAdd("all", GroupMemberItem.EveryoneJid);
+
         string wire = text;
         var mentionedJids = new List<string>();
         // Longest names first so "@Diego ABP" matches before "@Diego"
@@ -4155,13 +4160,10 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
             var jid = kv.Value;
             if (string.Equals(jid, GroupMemberItem.EveryoneJid, StringComparison.Ordinal))
             {
-                foreach (var member in SelectedGroupMembers)
+                wire = ReplaceMentionToken(wire, token, "@all");
+                if (!mentionedJids.Any(x => string.Equals(x, GroupMemberItem.EveryoneJid, StringComparison.Ordinal)))
                 {
-                    if (IsSelfGroupMember(member) || string.IsNullOrWhiteSpace(member.Jid)) continue;
-                    if (!mentionedJids.Any(x => string.Equals(x, member.Jid, StringComparison.OrdinalIgnoreCase)))
-                    {
-                        mentionedJids.Add(member.Jid);
-                    }
+                    mentionedJids.Add(GroupMemberItem.EveryoneJid);
                 }
                 continue;
             }

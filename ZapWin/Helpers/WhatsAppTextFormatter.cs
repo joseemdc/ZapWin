@@ -265,9 +265,13 @@ public static partial class WhatsAppTextFormatter
                 ? string.Empty
                 : match.Groups[2].Value[mentionText.Length..];
 
+            var displayMention = string.Equals(mentionText, "@all", StringComparison.OrdinalIgnoreCase)
+                ? (Services.Loc.IsEnglish ? "@Everyone" : "@Todos")
+                : mentionText;
+
             inlines.Add(new Run
             {
-                Text = mentionText,
+                Text = displayMention,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = mentionBrush
             });
