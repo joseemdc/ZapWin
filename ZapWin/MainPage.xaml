@@ -3548,13 +3548,27 @@
                                                         Height="28"
                                                         Background="{x:Bind AvatarBrush, Mode=OneWay}"
                                                         CornerRadius="14">
-                                                        <TextBlock
-                                                            HorizontalAlignment="Center"
-                                                            VerticalAlignment="Center"
-                                                            FontSize="11"
-                                                            FontWeight="SemiBold"
-                                                            Foreground="White"
-                                                            Text="{x:Bind Initials, Mode=OneWay}" />
+                                                        <Grid>
+                                                            <Image
+                                                                Source="{x:Bind AvatarImage, Mode=OneWay}"
+                                                                Stretch="UniformToFill"
+                                                                Visibility="{x:Bind local:MainPage.BoolToVisibility(HasAvatar), Mode=OneWay}" />
+                                                            <FontIcon
+                                                                HorizontalAlignment="Center"
+                                                                VerticalAlignment="Center"
+                                                                FontSize="13"
+                                                                Foreground="White"
+                                                                Glyph="&#xE716;"
+                                                                Visibility="{x:Bind local:MainPage.BoolToVisibility(IsEveryone), Mode=OneWay}" />
+                                                            <TextBlock
+                                                                HorizontalAlignment="Center"
+                                                                VerticalAlignment="Center"
+                                                                FontSize="11"
+                                                                FontWeight="SemiBold"
+                                                                Foreground="White"
+                                                                Text="{x:Bind Initials, Mode=OneWay}"
+                                                                Visibility="{x:Bind local:MainPage.BoolToVisibility(ShowInitials), Mode=OneWay}" />
+                                                        </Grid>
                                                     </Border>
                                                     <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="0">
                                                         <TextBlock

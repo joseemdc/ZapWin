@@ -731,15 +731,24 @@ public sealed class ContactItem : ObservableObject
 
 public sealed class GroupMemberItem : ObservableObject
 {
+    public const string EveryoneJid = "__everyone__";
+
     public required string Jid { get; init; }
     public required string Name { get; init; }
     public bool IsAdmin { get; init; }
+    public bool IsEveryone { get; init; }
+    public string? CustomSubtitle { get; init; }
+    public string? AvatarPath { get; set; }
+    public ImageSource? AvatarImage => Helpers.ImageCache.GetOrLoad(AvatarPath, decodePixelWidth: 64, autoPlay: false);
+    public bool HasAvatar => !IsEveryone && !string.IsNullOrWhiteSpace(AvatarPath) && File.Exists(AvatarPath);
+    public bool ShowInitials => !IsEveryone && !HasAvatar;
     public string RoleLabel => IsAdmin ? "Admin" : string.Empty;
 
     public string PhoneLabel
     {
         get
         {
+            if (IsEveryone) return string.Empty;
             if (Jid.EndsWith("@s.whatsapp.net", StringComparison.OrdinalIgnoreCase))
             {
                 var user = Jid.Split('@')[0].Split(':')[0];
@@ -757,18 +766,22 @@ public sealed class GroupMemberItem : ObservableObject
     }
 
     public string MentionSubtitle =>
-        !string.IsNullOrEmpty(PhoneLabel) && IsAdmin ? $"{PhoneLabel} · Admin"
+        !string.IsNullOrEmpty(CustomSubtitle) ? CustomSubtitle
+        : !string.IsNullOrEmpty(PhoneLabel) && IsAdmin ? $"{PhoneLabel} · Admin"
         : !string.IsNullOrEmpty(PhoneLabel) ? PhoneLabel
         : RoleLabel;
 
     public bool HasMentionSubtitle => !string.IsNullOrEmpty(MentionSubtitle);
 
-    public SolidColorBrush AvatarBrush => MessageItem.GetSenderBrush(!string.IsNullOrWhiteSpace(Jid) ? Jid : Name);
+    public SolidColorBrush AvatarBrush => IsEveryone
+        ? new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0, 168, 132))
+        : MessageItem.GetSenderBrush(!string.IsNullOrWhiteSpace(Jid) ? Jid : Name);
 
     public string Initials
     {
         get
         {
+            if (IsEveryone) return "@";
             var parts = Name.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries)
                 .Select(p => new string(p.Where(char.IsLetterOrDigit).ToArray()))
                 .Where(p => p.Length > 0).ToArray();

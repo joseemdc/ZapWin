@@ -4002,19 +4002,42 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
             return;
         }
 
-        var meUser = MeJid.Split('@')[0].Split(':')[0];
-        var matches = SelectedGroupMembers
-            .Where(m =>
+        var matches = new List<GroupMemberItem>();
+
+        bool isEn = Services.Loc.IsEnglish;
+        var everyoneName = isEn ? "Everyone" : "Todos";
+        if (string.IsNullOrEmpty(query)
+            || everyoneName.StartsWith(query, StringComparison.OrdinalIgnoreCase)
+            || "todos".StartsWith(query, StringComparison.OrdinalIgnoreCase)
+            || "everyone".StartsWith(query, StringComparison.OrdinalIgnoreCase)
+            || "all".StartsWith(query, StringComparison.OrdinalIgnoreCase))
+        {
+            matches.Add(new GroupMemberItem
             {
-                if (m.Jid == "me") return false;
-                if (!string.IsNullOrEmpty(meUser) && m.Jid.StartsWith(meUser + "@", StringComparison.OrdinalIgnoreCase)) return false;
-                if (string.IsNullOrEmpty(query)) return true;
-                return m.Name.Contains(query, StringComparison.OrdinalIgnoreCase)
-                    || m.PhoneLabel.Contains(query, StringComparison.OrdinalIgnoreCase)
-                    || m.Jid.Contains(query, StringComparison.OrdinalIgnoreCase);
-            })
-            .Take(8)
-            .ToList();
+                Jid = GroupMemberItem.EveryoneJid,
+                Name = everyoneName,
+                IsEveryone = true,
+                CustomSubtitle = isEn ? "Notify everyone in this group" : "Notificar a todos en este grupo"
+            });
+        }
+
+        foreach (var m in SelectedGroupMembers)
+        {
+            if (IsSelfGroupMember(m)) continue;
+            if (!string.IsNullOrEmpty(query)
+                && !m.Name.Contains(query, StringComparison.OrdinalIgnoreCase)
+                && !m.PhoneLabel.Contains(query, StringComparison.OrdinalIgnoreCase)
+                && !m.Jid.Contains(query, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            if (string.IsNullOrWhiteSpace(m.AvatarPath))
+            {
+                m.AvatarPath = ResolveKnownAvatarPath(m.Jid);
+            }
+            matches.Add(m);
+            if (matches.Count >= 9) break;
+        }
 
         if (matches.Count == 0)
         {
@@ -4032,6 +4055,35 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         }
         SelectedMentionIndex = 0;
         IsMentionPopupOpen = true;
+    }
+
+    private bool IsSelfGroupMember(GroupMemberItem m)
+    {
+        if (m.IsEveryone) return false;
+        if (string.Equals(m.Jid, "me", StringComparison.OrdinalIgnoreCase)) return true;
+
+        var mUser = m.Jid.Split('@')[0].Split(':')[0];
+        var meUser = MeJid.Split('@')[0].Split(':')[0];
+        if (!string.IsNullOrEmpty(meUser) && string.Equals(mUser, meUser, StringComparison.OrdinalIgnoreCase)) return true;
+
+        if (!string.IsNullOrWhiteSpace(_meRawJid))
+        {
+            var rawUser = _meRawJid.Split('@')[0].Split(':')[0];
+            if (string.Equals(m.Jid, _meRawJid, StringComparison.OrdinalIgnoreCase)
+                || (!string.IsNullOrEmpty(rawUser) && string.Equals(mUser, rawUser, StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+        }
+
+        var trimmed = m.Name.Trim();
+        if (string.Equals(trimmed, "Tú", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(trimmed, "You", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return false;
     }
 
     public void MoveMentionSelection(int delta)
@@ -4101,6 +4153,19 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
             if (!wire.Contains(token, StringComparison.OrdinalIgnoreCase)) continue;
 
             var jid = kv.Value;
+            if (string.Equals(jid, GroupMemberItem.EveryoneJid, StringComparison.Ordinal))
+            {
+                foreach (var member in SelectedGroupMembers)
+                {
+                    if (IsSelfGroupMember(member) || string.IsNullOrWhiteSpace(member.Jid)) continue;
+                    if (!mentionedJids.Any(x => string.Equals(x, member.Jid, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        mentionedJids.Add(member.Jid);
+                    }
+                }
+                continue;
+            }
+
             var user = jid.Split('@')[0].Split(':')[0];
             if (string.IsNullOrEmpty(user)) continue;
 
