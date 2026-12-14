@@ -5291,22 +5291,26 @@
                     <!-- VIEW C: SETTINGS -->
                     <ScrollViewer
                         Grid.Row="1"
+                        HorizontalContentAlignment="Stretch"
                         HorizontalScrollBarVisibility="Disabled"
+                        HorizontalScrollMode="Disabled"
                         VerticalScrollBarVisibility="Auto"
                         Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.ShowSettingsView), Mode=OneWay}">
+                        <Grid Padding="32" HorizontalAlignment="Stretch">
                         <StackPanel
                             MaxWidth="640"
-                            Margin="32"
                             HorizontalAlignment="Stretch"
                             Spacing="16">
-                            <Grid ColumnSpacing="16">
+                            <Grid ColumnSpacing="16" HorizontalAlignment="Stretch">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="240" />
+                                    <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
                                 <TextBlock Style="{StaticResource TitleTextBlockStyle}" Text="Ajustes" />
                                 <TextBox
                                     Grid.Column="1"
+                                    Width="220"
+                                    MaxWidth="220"
                                     VerticalAlignment="Center"
                                     AutomationProperties.AutomationId="SettingsSearchBox"
                                     PlaceholderText="Buscar ajustes…"
@@ -6499,6 +6503,7 @@
                                 </StackPanel>
                             </Border>
                         </StackPanel>
+                        </Grid>
                     </ScrollViewer>
 
                     <!-- VIEW H: CHAT WALLPAPER PICKER (ZapFast-style split palette + live preview) -->
