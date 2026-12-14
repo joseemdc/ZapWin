@@ -6,14 +6,11 @@ namespace ZapWin;
 public partial class App : Application
 {
     private const string SingleInstanceKey = "ZapWin_MainInstance_v1";
-    private const string MockupInstanceKey = "ZapWin_MockupInstance_v1";
     private static readonly object CrashLogLock = new();
     private static readonly string CrashLogPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "ZapWin",
         "crash.log");
-
-    public static bool IsMockupLaunch { get; private set; }
 
     public static Window Window { get; private set; } = null!;
 
@@ -78,12 +75,9 @@ public partial class App : Application
 
     protected override void OnLaunched(Microsoft.UI.Xaml.LaunchActivatedEventArgs args)
     {
-        IsMockupLaunch = DetectMockupLaunch(args?.Arguments);
-
         try
         {
-            var instanceKey = IsMockupLaunch ? MockupInstanceKey : SingleInstanceKey;
-            var mainInstance = AppInstance.FindOrRegisterForKey(instanceKey);
+            var mainInstance = AppInstance.FindOrRegisterForKey(SingleInstanceKey);
             if (!mainInstance.IsCurrent)
             {
                 var activatedArgs = AppInstance.GetCurrent().GetActivatedEventArgs();
@@ -101,42 +95,6 @@ public partial class App : Application
         Window = new MainWindow();
         DispatcherQueue = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
         Window.Activate();
-    }
-
-    private static bool DetectMockupLaunch(string? launchArgs)
-    {
-        var envFlag = Environment.GetEnvironmentVariable("ZAPWIN_MOCKUP");
-        if (string.Equals(envFlag, "1", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(envFlag, "true", StringComparison.OrdinalIgnoreCase))
-        {
-            return true;
-        }
-
-        if (!string.IsNullOrWhiteSpace(launchArgs) &&
-            (launchArgs.Contains("--mockup", StringComparison.OrdinalIgnoreCase) ||
-             launchArgs.Contains("-mockup", StringComparison.OrdinalIgnoreCase) ||
-             launchArgs.Contains("--demo", StringComparison.OrdinalIgnoreCase)))
-        {
-            return true;
-        }
-
-        try
-        {
-            foreach (var arg in Environment.GetCommandLineArgs())
-            {
-                if (string.Equals(arg, "--mockup", StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(arg, "-mockup", StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(arg, "--demo", StringComparison.OrdinalIgnoreCase))
-                {
-                    return true;
-                }
-            }
-        }
-        catch
-        {
-        }
-
-        return false;
     }
 
     private void OnSecondaryInstanceActivated(object? sender, AppActivationArguments e)

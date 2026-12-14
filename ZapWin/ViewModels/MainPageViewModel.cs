@@ -943,7 +943,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
             ? _settings.Data.CustomWallpaperPath
             : string.Empty;
         HasPinConfigured = _settings.HasPinConfigured;
-        IsAppLocked = !App.IsMockupLaunch && _settings.HasPinConfigured;
+        IsAppLocked = _settings.HasPinConfigured;
         _settingsLoaded = true;
         RefreshWallpaperState();
         _ = SyncStartupTaskStateAsync();
@@ -974,12 +974,6 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         _typingTimer.Interval = TimeSpan.FromSeconds(1);
         _typingTimer.Tick += (_, _) => ExpireStaleTypingIndicators();
         _typingTimer.Start();
-
-        if (App.IsMockupLaunch)
-        {
-            EnterDemoMode();
-            return;
-        }
 
         var started = await _core.StartAsync(_settings.GetActiveAccountDataDir());
         if (!started)

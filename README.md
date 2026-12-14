@@ -94,14 +94,6 @@ winapp run ZapWin -c Release --devtools off --detach
 .\package-msix.ps1 -Arch x64 -SelfContained
 ```
 
-### Try the UI without an account (`--mockup`)
-
-To explore the interface with realistic sample data without linking a WhatsApp account:
-
-```powershell
-.\Scripts\launch-mockup.ps1
-```
-
 ## Credits & Licenses
 
 ZapWin is released under the **[MIT License](LICENSE)** and builds upon the following open-source projects and services:
