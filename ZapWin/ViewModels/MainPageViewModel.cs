@@ -5962,7 +5962,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                                     _pendingJumpAttempts = 0;
                                     ScrollToMessageRequested?.Invoke(jumpMatch);
                                 }
-                                else if (added > 0 && HasMoreOlderMessages && _pendingJumpAttempts < 6)
+                                else if (added > 0 && HasMoreOlderMessages && _pendingJumpAttempts < 12)
                                 {
                                     _pendingJumpAttempts++;
                                     _ = LoadOlderMessagesAsync();
@@ -5995,7 +5995,32 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                                 _suppressDateSeparatorRefresh = false;
                             }
                             RefreshMessageDateSeparators();
-                            ScrollToBottomRequested?.Invoke(false);
+
+                            if (!string.IsNullOrEmpty(_pendingJumpMessageId))
+                            {
+                                var jumpMatch = Messages.FirstOrDefault(m => m.Id == _pendingJumpMessageId);
+                                if (jumpMatch is not null)
+                                {
+                                    _pendingJumpMessageId = null;
+                                    _pendingJumpAttempts = 0;
+                                    ScrollToMessageRequested?.Invoke(jumpMatch);
+                                }
+                                else if (HasMoreOlderMessages && _pendingJumpAttempts < 12)
+                                {
+                                    _pendingJumpAttempts++;
+                                    _ = LoadOlderMessagesAsync();
+                                }
+                                else
+                                {
+                                    _pendingJumpMessageId = null;
+                                    _pendingJumpAttempts = 0;
+                                    ScrollToBottomRequested?.Invoke(false);
+                                }
+                            }
+                            else
+                            {
+                                ScrollToBottomRequested?.Invoke(false);
+                            }
 
                             if (!string.IsNullOrEmpty(_pendingAutoPlayMessageId))
                             {
