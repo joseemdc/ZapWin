@@ -5,7 +5,7 @@
 <h1 align="center">ZapWin</h1>
 
 <p align="center">
-  <strong>WhatsApp, native and fast for Windows 11.</strong><br>
+  <strong>WhatsApp, native and fast for Windows.</strong><br>
   Built with <strong>WinUI 3</strong> and a native <strong>Rust</strong> core — no Electron, no embedded browser.
 </p>
 
