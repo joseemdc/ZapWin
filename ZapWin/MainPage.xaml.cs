@@ -1146,15 +1146,18 @@ public sealed partial class MainPage : Page
     {
         if (sender is TextBox tb)
         {
-            Vm.UpdateMentionSuggestions(tb.Text ?? string.Empty, tb.SelectionStart);
+            var text = tb.Text ?? string.Empty;
+            int caret = tb.SelectionStart > 0 ? tb.SelectionStart : text.Length;
+            Vm.UpdateMentionSuggestions(text, caret);
         }
     }
 
     private void OnComposerSelectionChanged(object sender, RoutedEventArgs e)
     {
-        if (sender is TextBox tb && Vm.IsMentionPopupOpen)
+        if (sender is TextBox tb && (Vm.IsMentionPopupOpen || (Vm.SelectedChat?.IsGroup == true && (tb.Text?.Contains('@') ?? false))))
         {
-            Vm.UpdateMentionSuggestions(tb.Text ?? string.Empty, tb.SelectionStart);
+            var text = tb.Text ?? string.Empty;
+            Vm.UpdateMentionSuggestions(text, tb.SelectionStart);
         }
     }
 
@@ -1185,12 +1188,20 @@ public sealed partial class MainPage : Page
             {
                 e.Handled = true;
                 Vm.MoveMentionSelection(1);
+                if (Vm.SelectedMentionIndex >= 0 && Vm.SelectedMentionIndex < Vm.MentionSuggestions.Count)
+                {
+                    MentionSuggestionsList.ScrollIntoView(Vm.MentionSuggestions[Vm.SelectedMentionIndex]);
+                }
                 return;
             }
             if (e.Key == VirtualKey.Up)
             {
                 e.Handled = true;
                 Vm.MoveMentionSelection(-1);
+                if (Vm.SelectedMentionIndex >= 0 && Vm.SelectedMentionIndex < Vm.MentionSuggestions.Count)
+                {
+                    MentionSuggestionsList.ScrollIntoView(Vm.MentionSuggestions[Vm.SelectedMentionIndex]);
+                }
                 return;
             }
             if (e.Key == VirtualKey.Escape)

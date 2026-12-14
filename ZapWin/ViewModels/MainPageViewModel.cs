@@ -3949,8 +3949,18 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
 
     public void UpdateMentionSuggestions(string text, int caretIndex)
     {
-        if (SelectedChat is null || !SelectedChat.IsGroup || SelectedGroupMembers.Count == 0)
+        if (SelectedChat is null || !SelectedChat.IsGroup)
         {
+            CloseMentionPopup();
+            return;
+        }
+
+        if (SelectedGroupMembers.Count == 0)
+        {
+            if (!IsDemoMode && !string.IsNullOrEmpty(text) && text.Contains('@'))
+            {
+                _ = _core.FetchGroupInfoAsync(SelectedChat.Id);
+            }
             CloseMentionPopup();
             return;
         }
@@ -6880,6 +6890,10 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                         OnPropertyChanged(nameof(HasGroupMembers));
                         OnPropertyChanged(nameof(HasGroupDescription));
                         OnPropertyChanged(nameof(SelectedGroupMembersHeader));
+                        if (!string.IsNullOrEmpty(ComposerText) && ComposerText.Contains('@'))
+                        {
+                            UpdateMentionSuggestions(ComposerText, ComposerText.Length);
+                        }
                     }
                     break;
 
