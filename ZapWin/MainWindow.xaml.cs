@@ -53,9 +53,10 @@ public sealed partial class MainWindow : Window
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
 
-        if (File.Exists(Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico")))
+        var appIconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico");
+        if (File.Exists(appIconPath))
         {
-            AppWindow.SetIcon("Assets/AppIcon.ico");
+            AppWindow.SetIcon(appIconPath);
         }
 
         // Size and position the multi-pane window cleanly using saved bounds or monitor DPI defaults

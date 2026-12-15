@@ -51,8 +51,8 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Source: "{#PublishDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\ZapWin"; Filename: "{app}\ZapWin.exe"
-Name: "{autodesktop}\ZapWin"; Filename: "{app}\ZapWin.exe"; Tasks: desktopicon
+Name: "{autoprograms}\ZapWin"; Filename: "{app}\ZapWin.exe"; WorkingDir: "{app}"
+Name: "{autodesktop}\ZapWin"; Filename: "{app}\ZapWin.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\ZapWin.exe"; Description: "{cm:LaunchProgram,ZapWin}"; Flags: nowait postinstall skipifsilent

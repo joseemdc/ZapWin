@@ -36,6 +36,37 @@ dotnet publish (Join-Path $repoRoot 'ZapWin\ZapWin.csproj') `
     -v minimal
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish falló con código $LASTEXITCODE" }
 
+# 2a. WinUI 3 unpackaged dotnet publish -o workaround: copy compiled .xbf files from bin into publishDir
+$binOutDir = Join-Path $repoRoot "ZapWin\bin\$platform\Release\net10.0-windows10.0.26100.0\$rid"
+$xbfCount = 0
+if (Test-Path $binOutDir) {
+    Get-ChildItem -Path $binOutDir -Filter "*.xbf" -Recurse | Where-Object { $_.FullName -notmatch "\\AppX\\|\\publish\\" } | ForEach-Object {
+        $rel = $_.FullName.Substring($binOutDir.Length + 1)
+        $dest = Join-Path $publishDir $rel
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dest) | Out-Null
+        Copy-Item -Force $_.FullName $dest
+        $xbfCount++
+    }
+}
+Write-Host "==> 2a/3 Copied $xbfCount compiled XAML (.xbf) files into publish folder" -ForegroundColor Cyan
+
+# Sanity-check required WinUI 3 unpackaged assets (PRI + XBF + icons + fonts + core)
+foreach ($req in @(
+    'ZapWin.exe',
+    'ZapWin.pri',
+    'App.xbf',
+    'MainWindow.xbf',
+    'MainPage.xbf',
+    'Controls\ChatWallpaperView.xbf',
+    'Assets\Square44x44Logo.targetsize-48_altform-unplated.png',
+    'Assets\Fonts\WhatsAppEmoji.ttf',
+    'zapwin-core.exe'
+)) {
+    if (-not (Test-Path (Join-Path $publishDir $req))) {
+        throw "Falta archivo crítico en la publicación unpackaged: $req"
+    }
+}
+
 # 2b. Bundle Visual C++ runtime DLLs app-locally so ZapWin launches on clean Windows PCs without VC++ Redist
 $vcDlls = @('vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_2.dll', 'concrt140.dll')
 $vcSearchDirs = @()
@@ -53,7 +84,8 @@ foreach ($vsRoot in $vsRoots) {
         if ($found) { $vcSearchDirs += $found }
     }
 }
-if ($Arch -eq 'x64') {
+$hostArch = $env:PROCESSOR_ARCHITECTURE.ToLowerInvariant()
+if (($Arch -eq 'x64' -and $hostArch -eq 'amd64') -or ($Arch -eq 'arm64' -and $hostArch -eq 'arm64')) {
     $vcSearchDirs += "$env:WINDIR\System32"
 }
 $bundledCount = 0
