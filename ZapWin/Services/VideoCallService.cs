@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.WindowsRuntime;
 using Windows.Devices.Enumeration;
 using Windows.Graphics.Imaging;
@@ -9,8 +10,12 @@ using Windows.Media.MediaProperties;
 
 namespace ZapWin.Services;
 
+public sealed record CameraDeviceInfo(string Id, string Name);
+public sealed record ScreenTargetInfo(int Index, string Name, int Left, int Top, int Width, int Height, bool IsPrimary);
+
 /// <summary>
-/// Captures local webcam frames via Windows MediaCapture (MediaFrameReader),
+/// Captures local webcam frames via Windows MediaCapture (MediaFrameReader) or
+/// desktop monitors via Win32 GDI BitBlt for live screen sharing,
 /// streams BGRA8 frames to zapwin-core over localhost TCP for H.264 encoding,
 /// and receives decoded remote peer BGRA8 frames back for WinUI rendering.
 /// </summary>
@@ -18,7 +23,10 @@ public sealed class VideoCallService : IDisposable
 {
     private const int TargetWidth = 480;
     private const int TargetHeight = 360;
+    private const int ScreenTargetWidth = 960;
+    private const int ScreenTargetHeight = 540;
     private const int MinFrameIntervalMs = 66; // ~15 fps
+    private const int ScreenFrameIntervalMs = 80; // ~12.5 fps
     private static readonly Guid MfMtVideoRotation = new("C380465D-2271-428C-9B83-ECEA3B4A85C1");
 
     private MediaCapture? _capture;
@@ -26,21 +34,279 @@ public sealed class VideoCallService : IDisposable
     private TcpClient? _tcp;
     private NetworkStream? _stream;
     private CancellationTokenSource? _cts;
+    private CancellationTokenSource? _screenCts;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private long _lastFrameTicks;
     private volatile bool _cameraEnabled = true;
+    private volatile bool _isScreenSharing;
+    private string? _preferredCameraId;
+    private string _activeCameraLabel = string.Empty;
     private int _sensorRotationDegrees;
     private bool _disposed;
 
     public event Action<int, int, byte[]>? LocalFrameReady;
     public event Action<int, int, byte[]>? RemoteFrameReady;
     public event Action<string>? CameraStatusChanged;
+    public event Action<bool, string>? ScreenShareChanged;
 
     public bool CameraEnabled
     {
         get => _cameraEnabled;
         set => _cameraEnabled = value;
     }
+
+    public bool IsScreenSharing => _isScreenSharing;
+    public string? ActiveCameraId => _preferredCameraId;
+    public string ActiveCameraLabel => _activeCameraLabel;
+
+    public static async Task<List<CameraDeviceInfo>> ListCamerasAsync()
+    {
+        var list = new List<CameraDeviceInfo>();
+        try
+        {
+            var devices = await DeviceInformation.FindAllAsync(DeviceClass.VideoCapture);
+            foreach (var d in devices.Where(d => d.IsEnabled).OrderBy(d => IsInfraredOrDepthName(d.Name) ? 1 : 0))
+            {
+                list.Add(new CameraDeviceInfo(d.Id, string.IsNullOrWhiteSpace(d.Name) ? "Cámara" : d.Name));
+            }
+        }
+        catch
+        {
+        }
+        return list;
+    }
+
+    public static List<ScreenTargetInfo> ListMonitors()
+    {
+        var monitors = new List<ScreenTargetInfo>();
+        try
+        {
+            int idx = 0;
+            EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (IntPtr hMon, IntPtr _, ref RECT _, IntPtr _) =>
+            {
+                var info = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
+                if (GetMonitorInfo(hMon, ref info))
+                {
+                    idx++;
+                    int w = info.rcMonitor.Right - info.rcMonitor.Left;
+                    int h = info.rcMonitor.Bottom - info.rcMonitor.Top;
+                    bool isPrimary = (info.dwFlags & 1) != 0;
+                    if (w > 0 && h > 0)
+                    {
+                        var tag = isPrimary ? (Loc.IsEnglish ? "Primary" : "Principal") : string.Empty;
+                        var baseName = Loc.IsEnglish ? $"Screen {idx}" : $"Pantalla {idx}";
+                        var label = string.IsNullOrEmpty(tag)
+                            ? $"{baseName} ({w}×{h})"
+                            : $"{baseName} ({w}×{h} · {tag})";
+                        monitors.Add(new ScreenTargetInfo(idx - 1, label, info.rcMonitor.Left, info.rcMonitor.Top, w, h, isPrimary));
+                    }
+                }
+                return true;
+            }, IntPtr.Zero);
+        }
+        catch
+        {
+        }
+        if (monitors.Count == 0)
+        {
+            int w = GetSystemMetrics(0);
+            int h = GetSystemMetrics(1);
+            if (w <= 0) w = 1920;
+            if (h <= 0) h = 1080;
+            monitors.Add(new ScreenTargetInfo(0, $"{(Loc.IsEnglish ? "Primary screen" : "Pantalla principal")} ({w}×{h})", 0, 0, w, h, true));
+        }
+        return monitors.OrderByDescending(m => m.IsPrimary).ThenBy(m => m.Index).ToList();
+    }
+
+    public async Task SwitchCameraAsync(string deviceId)
+    {
+        _preferredCameraId = deviceId;
+        await StopWebcamOnlyAsync();
+        await TryStartWebcamAsync();
+    }
+
+    public Task StartScreenShareAsync(ScreenTargetInfo monitor)
+    {
+        StopScreenShareInternal(notify: false);
+        var cts = new CancellationTokenSource();
+        _screenCts = cts;
+        _isScreenSharing = true;
+        ScreenShareChanged?.Invoke(true, monitor.Name);
+        CameraStatusChanged?.Invoke(Loc.IsEnglish ? $"Sharing {monitor.Name}" : $"Compartiendo {monitor.Name}");
+        _ = Task.Run(() => ScreenCaptureLoopAsync(monitor, cts.Token), cts.Token);
+        return Task.CompletedTask;
+    }
+
+    public async Task StopScreenShareAsync()
+    {
+        StopScreenShareInternal(notify: true);
+        if (_capture is null && _cameraEnabled && _cts is not null && !_cts.IsCancellationRequested)
+        {
+            await TryStartWebcamAsync();
+        }
+        else if (!string.IsNullOrEmpty(_activeCameraLabel))
+        {
+            CameraStatusChanged?.Invoke($"Cámara activa ({_activeCameraLabel})");
+        }
+    }
+
+    private void StopScreenShareInternal(bool notify)
+    {
+        bool was = _isScreenSharing;
+        _isScreenSharing = false;
+        var sc = _screenCts;
+        _screenCts = null;
+        try { sc?.Cancel(); } catch { }
+        try { sc?.Dispose(); } catch { }
+        if (notify && was)
+        {
+            ScreenShareChanged?.Invoke(false, string.Empty);
+        }
+    }
+
+    private async Task ScreenCaptureLoopAsync(ScreenTargetInfo monitor, CancellationToken ct)
+    {
+        IntPtr desktopDc = IntPtr.Zero;
+        IntPtr memDc = IntPtr.Zero;
+        IntPtr hBitmap = IntPtr.Zero;
+        IntPtr oldObj = IntPtr.Zero;
+        try
+        {
+            int srcW = Math.Max(16, monitor.Width);
+            int srcH = Math.Max(16, monitor.Height);
+            desktopDc = GetDC(IntPtr.Zero);
+            memDc = CreateCompatibleDC(desktopDc);
+            hBitmap = CreateCompatibleBitmap(desktopDc, srcW, srcH);
+            oldObj = SelectObject(memDc, hBitmap);
+
+            var bmi = new BITMAPINFO
+            {
+                bmiHeader = new BITMAPINFOHEADER
+                {
+                    biSize = (uint)Marshal.SizeOf<BITMAPINFOHEADER>(),
+                    biWidth = srcW,
+                    biHeight = -srcH, // top-down
+                    biPlanes = 1,
+                    biBitCount = 32,
+                    biCompression = 0 // BI_RGB
+                }
+            };
+            var rawBuf = new byte[srcW * srcH * 4];
+            var handle = GCHandle.Alloc(rawBuf, GCHandleType.Pinned);
+            try
+            {
+                IntPtr ptr = handle.AddrOfPinnedObject();
+                while (!ct.IsCancellationRequested && _isScreenSharing)
+                {
+                    var sw = Environment.TickCount64;
+                    if (BitBlt(memDc, 0, 0, srcW, srcH, desktopDc, monitor.Left, monitor.Top, 0x00CC0020u | 0x40000000u))
+                    {
+                        int lines = GetDIBits(memDc, hBitmap, 0, (uint)srcH, ptr, ref bmi, 0);
+                        if (lines > 0)
+                        {
+                            var (outW, outH, outBytes) = DownscaleBgra(rawBuf, srcW, srcH, ScreenTargetWidth, ScreenTargetHeight);
+                            LocalFrameReady?.Invoke(outW, outH, outBytes);
+                            var stream = _stream;
+                            if (stream is not null)
+                            {
+                                _ = SendFrameOverTcpAsync(stream, outW, outH, outBytes);
+                            }
+                        }
+                    }
+                    int elapsed = (int)(Environment.TickCount64 - sw);
+                    int delay = Math.Max(15, ScreenFrameIntervalMs - elapsed);
+                    try { await Task.Delay(delay, ct); } catch { break; }
+                }
+            }
+            finally
+            {
+                handle.Free();
+            }
+        }
+        catch
+        {
+        }
+        finally
+        {
+            if (oldObj != IntPtr.Zero && memDc != IntPtr.Zero) SelectObject(memDc, oldObj);
+            if (hBitmap != IntPtr.Zero) DeleteObject(hBitmap);
+            if (memDc != IntPtr.Zero) DeleteDC(memDc);
+            if (desktopDc != IntPtr.Zero) ReleaseDC(IntPtr.Zero, desktopDc);
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RECT { public int Left, Top, Right, Bottom; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MONITORINFO
+    {
+        public int cbSize;
+        public RECT rcMonitor;
+        public RECT rcWork;
+        public uint dwFlags;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BITMAPINFOHEADER
+    {
+        public uint biSize;
+        public int biWidth;
+        public int biHeight;
+        public ushort biPlanes;
+        public ushort biBitCount;
+        public uint biCompression;
+        public uint biSizeImage;
+        public int biXPelsPerMeter;
+        public int biYPelsPerMeter;
+        public uint biClrUsed;
+        public uint biClrImportant;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BITMAPINFO
+    {
+        public BITMAPINFOHEADER bmiHeader;
+        public uint bmiColors;
+    }
+
+    private delegate bool MonitorEnumProc(IntPtr hMonitor, IntPtr hdcMonitor, ref RECT lprcMonitor, IntPtr dwData);
+
+    [DllImport("user32.dll")]
+    private static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr lprcClip, MonitorEnumProc lpfnEnum, IntPtr dwData);
+
+    [DllImport("user32.dll", CharSet = CharSet.Auto)]
+    private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
+
+    [DllImport("user32.dll")]
+    private static extern int GetSystemMetrics(int nIndex);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetDC(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+
+    [DllImport("gdi32.dll")]
+    private static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+
+    [DllImport("gdi32.dll")]
+    private static extern bool DeleteDC(IntPtr hdc);
+
+    [DllImport("gdi32.dll")]
+    private static extern IntPtr CreateCompatibleBitmap(IntPtr hdc, int nWidth, int nHeight);
+
+    [DllImport("gdi32.dll")]
+    private static extern IntPtr SelectObject(IntPtr hdc, IntPtr hgdiobj);
+
+    [DllImport("gdi32.dll")]
+    private static extern bool DeleteObject(IntPtr hObject);
+
+    [DllImport("gdi32.dll")]
+    private static extern bool BitBlt(IntPtr hdcDest, int nXDest, int nYDest, int nWidth, int nHeight, IntPtr hdcSrc, int nXSrc, int nYSrc, uint dwRop);
+
+    [DllImport("gdi32.dll")]
+    private static extern int GetDIBits(IntPtr hdc, IntPtr hbmp, uint uStartScan, uint cScanLines, IntPtr lpvBits, ref BITMAPINFO lpbi, uint uUsage);
 
     public async Task StartAsync(int? videoPort, bool isDemo)
     {
@@ -75,11 +341,12 @@ public sealed class VideoCallService : IDisposable
         {
             var attempts = new List<(string Label, MediaCaptureInitializationSettings Settings, string? PreferredSourceId, int SensorRotation)>();
 
-            // 1. Enumerate standard VideoCapture devices, prioritizing real RGB webcams over IR/Windows Hello cameras
+            // 1. Enumerate standard VideoCapture devices, prioritizing user-selected camera and real RGB webcams over IR/Windows Hello cameras
             var videoDevices = await DeviceInformation.FindAllAsync(DeviceClass.VideoCapture);
             var orderedDevices = videoDevices
                 .Where(d => d.IsEnabled)
-                .OrderBy(d => IsInfraredOrDepthName(d.Name) ? 1 : 0)
+                .OrderBy(d => !string.IsNullOrEmpty(_preferredCameraId) && string.Equals(d.Id, _preferredCameraId, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+                .ThenBy(d => IsInfraredOrDepthName(d.Name) ? 1 : 0)
                 .ToList();
 
             foreach (var dev in orderedDevices)
@@ -243,7 +510,11 @@ public sealed class VideoCallService : IDisposable
             _capture = capture;
             _frameReader = reader;
             _sensorRotationDegrees = activeRotation;
-            CameraStatusChanged?.Invoke($"Cámara activa ({activeLabel})");
+            _activeCameraLabel = activeLabel;
+            if (!_isScreenSharing)
+            {
+                CameraStatusChanged?.Invoke($"Cámara activa ({activeLabel})");
+            }
         }
         catch (UnauthorizedAccessException)
         {
@@ -257,7 +528,7 @@ public sealed class VideoCallService : IDisposable
 
     private void OnWebcamFrameArrived(MediaFrameReader sender, MediaFrameArrivedEventArgs args)
     {
-        if (!_cameraEnabled) return;
+        if (!_cameraEnabled || _isScreenSharing) return;
 
         var now = Environment.TickCount64;
         if (now - Interlocked.Read(ref _lastFrameTicks) < MinFrameIntervalMs) return;
@@ -542,12 +813,8 @@ public sealed class VideoCallService : IDisposable
         return (w, h, src);
     }
 
-    public async Task StopAsync()
+    private async Task StopWebcamOnlyAsync()
     {
-        try { _cts?.Cancel(); } catch { }
-        _cts?.Dispose();
-        _cts = null;
-
         var reader = _frameReader;
         _frameReader = null;
         if (reader is not null)
@@ -560,6 +827,16 @@ public sealed class VideoCallService : IDisposable
         var cap = _capture;
         _capture = null;
         try { cap?.Dispose(); } catch { }
+    }
+
+    public async Task StopAsync()
+    {
+        StopScreenShareInternal(notify: true);
+        try { _cts?.Cancel(); } catch { }
+        _cts?.Dispose();
+        _cts = null;
+
+        await StopWebcamOnlyAsync();
 
         _stream = null;
         try { _tcp?.Close(); } catch { }

@@ -56,6 +56,7 @@ foreach ($req in @(
     'ZapWin.pri',
     'App.xbf',
     'MainWindow.xbf',
+    'CallWindow.xbf',
     'MainPage.xbf',
     'Controls\ChatWallpaperView.xbf',
     'Assets\Square44x44Logo.targetsize-48_altform-unplated.png',

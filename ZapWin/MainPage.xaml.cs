@@ -46,6 +46,8 @@ public sealed class MessageBubbleTemplateSelector : DataTemplateSelector
 
 public sealed partial class MainPage : Page
 {
+    private CallWindow? _callWindow;
+    private bool _wasCallLive;
     private readonly Microsoft.UI.Dispatching.DispatcherQueue _dispatcher = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
     private MainWindow? _hostWindow;
     private WriteableBitmap? _remoteVideoBitmap;
@@ -294,6 +296,62 @@ public sealed partial class MainPage : Page
                 FluentMotion.AnimateTabCrossFade(target, slideY: 8f, durationMs: 175);
             }
         }
+        else if (e.PropertyName == nameof(MainPageViewModel.ActiveCallPhase))
+        {
+            bool liveNow = Vm.IsCallLiveOrRinging;
+            if (liveNow && !_wasCallLive)
+            {
+                _wasCallLive = true;
+                OpenOrFocusCallWindow(reconfigureSize: true);
+            }
+            else if (!liveNow && _wasCallLive)
+            {
+                _wasCallLive = false;
+                CloseFloatingCallWindow();
+            }
+        }
+    }
+
+    private void OpenOrFocusCallWindow(bool reconfigureSize = false)
+    {
+        if (!Vm.IsCallLiveOrRinging) return;
+        try
+        {
+            if (_callWindow is null)
+            {
+                var win = new CallWindow(Vm);
+                win.Closed += (_, _) =>
+                {
+                    if (ReferenceEquals(_callWindow, win))
+                    {
+                        _callWindow = null;
+                    }
+                };
+                _callWindow = win;
+            }
+            else if (reconfigureSize)
+            {
+                _callWindow.ConfigureWindowSizeForCall(Vm.ActiveCallIsVideo);
+            }
+            _callWindow.ShowAndFocus();
+        }
+        catch (Exception ex)
+        {
+            App.LogCrash("OpenOrFocusCallWindow", ex);
+            Vm.ErrorBannerMessage = $"No se pudo abrir la ventana de llamada: {ex.Message}";
+        }
+    }
+
+    private void CloseFloatingCallWindow()
+    {
+        var win = _callWindow;
+        _callWindow = null;
+        try { win?.CloseCallWindow(); } catch { }
+    }
+
+    private void OnOpenCallWindowClick(object sender, RoutedEventArgs e)
+    {
+        OpenOrFocusCallWindow(reconfigureSize: false);
     }
 
     private void OnThemeChangeRequested(ElementTheme theme)
@@ -1501,6 +1559,250 @@ public sealed partial class MainPage : Page
 
     private async void OnPickImageClick(object sender, RoutedEventArgs e) =>
         await PickAttachmentAsync([".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi"]);
+
+    private async void OnTakeCameraPhotoClick(object sender, RoutedEventArgs e)
+    {
+        var cameras = await VideoCallService.ListCamerasAsync();
+        if (cameras.Count == 0)
+        {
+            Vm.ErrorBannerMessage = Loc.IsEnglish ? "No webcam detected on this PC." : "No se detectó ninguna cámara web en este PC.";
+            return;
+        }
+
+        Windows.Media.Capture.MediaCapture? capture = null;
+        Windows.Media.Capture.Frames.MediaFrameReader? reader = null;
+        WriteableBitmap? previewBitmap = null;
+        byte[]? latestBgra = null;
+        int latestW = 0, latestH = 0;
+        byte[]? frozenBgra = null;
+        int frozenW = 0, frozenH = 0;
+        bool isFrozen = false;
+        object frameLock = new();
+
+        var previewImage = new Image
+        {
+            Stretch = Stretch.Uniform,
+            RenderTransformOrigin = new Windows.Foundation.Point(0.5, 0.5),
+            RenderTransform = new ScaleTransform { ScaleX = -1 }
+        };
+        var statusLabel = new TextBlock
+        {
+            Text = Loc.IsEnglish ? "Starting camera…" : "Iniciando cámara…",
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Foreground = new SolidColorBrush(Microsoft.UI.Colors.White)
+        };
+        var stage = new Border
+        {
+            Width = 460,
+            Height = 320,
+            CornerRadius = new CornerRadius(12),
+            Background = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 16, 22, 26)),
+            Child = new Grid { Children = { previewImage, statusLabel } }
+        };
+
+        var cameraCombo = new ComboBox
+        {
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Visibility = cameras.Count > 1 ? Visibility.Visible : Visibility.Collapsed
+        };
+        foreach (var cam in cameras) cameraCombo.Items.Add(cam.Name);
+        cameraCombo.SelectedIndex = 0;
+
+        var snapBtn = new Button
+        {
+            Content = Loc.IsEnglish ? "Capture photo" : "Hacer foto",
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Style = (Style)Application.Current.Resources["AccentButtonStyle"]
+        };
+
+        var rootPanel = new StackPanel { Spacing = 10 };
+        if (cameras.Count > 1) rootPanel.Children.Add(cameraCombo);
+        rootPanel.Children.Add(stage);
+        rootPanel.Children.Add(snapBtn);
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = Loc.IsEnglish ? "Take photo" : "Tomar foto",
+            Content = rootPanel,
+            PrimaryButtonText = Loc.IsEnglish ? "Attach photo" : "Adjuntar foto",
+            CloseButtonText = Loc.IsEnglish ? "Cancel" : "Cancelar",
+            IsPrimaryButtonEnabled = false,
+            DefaultButton = ContentDialogButton.Primary
+        };
+
+        async Task StopCamAsync()
+        {
+            var r = reader;
+            reader = null;
+            if (r is not null)
+            {
+                try { await r.StopAsync(); } catch { }
+                try { r.Dispose(); } catch { }
+            }
+            var c = capture;
+            capture = null;
+            try { c?.Dispose(); } catch { }
+        }
+
+        async Task StartCamAsync(string deviceId)
+        {
+            await StopCamAsync();
+            statusLabel.Visibility = Visibility.Visible;
+            statusLabel.Text = Loc.IsEnglish ? "Starting camera…" : "Iniciando cámara…";
+            try
+            {
+                var cap = new Windows.Media.Capture.MediaCapture();
+                await cap.InitializeAsync(new Windows.Media.Capture.MediaCaptureInitializationSettings
+                {
+                    VideoDeviceId = deviceId,
+                    StreamingCaptureMode = Windows.Media.Capture.StreamingCaptureMode.Video,
+                    MemoryPreference = Windows.Media.Capture.MediaCaptureMemoryPreference.Cpu,
+                    SharingMode = Windows.Media.Capture.MediaCaptureSharingMode.SharedReadOnly
+                });
+                var src = cap.FrameSources.Values.FirstOrDefault(s =>
+                    s.Info.SourceKind == Windows.Media.Capture.Frames.MediaFrameSourceKind.Color)
+                    ?? cap.FrameSources.Values.FirstOrDefault();
+                if (src is null)
+                {
+                    cap.Dispose();
+                    statusLabel.Text = Loc.IsEnglish ? "Camera stream unavailable" : "Flujo de cámara no disponible";
+                    return;
+                }
+                var rdr = await cap.CreateFrameReaderAsync(src);
+                rdr.AcquisitionMode = Windows.Media.Capture.Frames.MediaFrameReaderAcquisitionMode.Realtime;
+                rdr.FrameArrived += (s, _) =>
+                {
+                    if (isFrozen) return;
+                    using var fref = s.TryAcquireLatestFrame();
+                    using var bmp = fref?.VideoMediaFrame?.SoftwareBitmap;
+                    if (bmp is null) return;
+                    Windows.Graphics.Imaging.SoftwareBitmap? conv = null;
+                    try
+                    {
+                        var useBmp = bmp;
+                        if (useBmp.BitmapPixelFormat != Windows.Graphics.Imaging.BitmapPixelFormat.Bgra8 ||
+                            useBmp.BitmapAlphaMode != Windows.Graphics.Imaging.BitmapAlphaMode.Premultiplied)
+                        {
+                            conv = Windows.Graphics.Imaging.SoftwareBitmap.Convert(
+                                useBmp,
+                                Windows.Graphics.Imaging.BitmapPixelFormat.Bgra8,
+                                Windows.Graphics.Imaging.BitmapAlphaMode.Premultiplied);
+                            useBmp = conv;
+                        }
+                        int w = useBmp.PixelWidth, h = useBmp.PixelHeight;
+                        var bytes = new byte[w * h * 4];
+                        useBmp.CopyToBuffer(bytes.AsBuffer());
+                        lock (frameLock)
+                        {
+                            latestBgra = bytes;
+                            latestW = w;
+                            latestH = h;
+                        }
+                        DispatcherQueue.TryEnqueue(() =>
+                        {
+                            if (isFrozen) return;
+                            statusLabel.Visibility = Visibility.Collapsed;
+                            if (previewBitmap is null || previewBitmap.PixelWidth != w || previewBitmap.PixelHeight != h)
+                            {
+                                previewBitmap = new WriteableBitmap(w, h);
+                                previewImage.Source = previewBitmap;
+                            }
+                            using var st = previewBitmap.PixelBuffer.AsStream();
+                            st.Position = 0;
+                            st.Write(bytes, 0, bytes.Length);
+                            previewBitmap.Invalidate();
+                        });
+                    }
+                    catch { }
+                    finally { conv?.Dispose(); }
+                };
+                var stStatus = await rdr.StartAsync();
+                if (stStatus != Windows.Media.Capture.Frames.MediaFrameReaderStartStatus.Success)
+                {
+                    rdr.Dispose();
+                    cap.Dispose();
+                    statusLabel.Text = Loc.IsEnglish ? "Unable to start camera" : "No se pudo iniciar la cámara";
+                    return;
+                }
+                capture = cap;
+                reader = rdr;
+            }
+            catch
+            {
+                statusLabel.Text = Loc.IsEnglish ? "Camera permission denied or busy" : "Cámara ocupada o sin permisos";
+            }
+        }
+
+        cameraCombo.SelectionChanged += async (_, _) =>
+        {
+            if (cameraCombo.SelectedIndex >= 0 && cameraCombo.SelectedIndex < cameras.Count)
+            {
+                isFrozen = false;
+                dialog.IsPrimaryButtonEnabled = false;
+                snapBtn.Content = Loc.IsEnglish ? "Capture photo" : "Hacer foto";
+                await StartCamAsync(cameras[cameraCombo.SelectedIndex].Id);
+            }
+        };
+
+        snapBtn.Click += (_, _) =>
+        {
+            if (!isFrozen)
+            {
+                lock (frameLock)
+                {
+                    if (latestBgra is null || latestW <= 0 || latestH <= 0) return;
+                    frozenBgra = (byte[])latestBgra.Clone();
+                    frozenW = latestW;
+                    frozenH = latestH;
+                }
+                isFrozen = true;
+                dialog.IsPrimaryButtonEnabled = true;
+                snapBtn.Content = Loc.IsEnglish ? "Retake" : "Repetir";
+            }
+            else
+            {
+                isFrozen = false;
+                frozenBgra = null;
+                dialog.IsPrimaryButtonEnabled = false;
+                snapBtn.Content = Loc.IsEnglish ? "Capture photo" : "Hacer foto";
+            }
+        };
+
+        _ = StartCamAsync(cameras[0].Id);
+        var result = await dialog.ShowAsync();
+        await StopCamAsync();
+
+        if (result == ContentDialogResult.Primary && frozenBgra is not null && frozenW > 0 && frozenH > 0)
+        {
+            try
+            {
+                var tmpDir = Path.Combine(Path.GetTempPath(), "ZapWinCamera");
+                Directory.CreateDirectory(tmpDir);
+                var outPath = Path.Combine(tmpDir, $"camera_{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}.jpg");
+                using (var fs = File.Open(outPath, FileMode.Create, FileAccess.ReadWrite))
+                using (var ras = fs.AsRandomAccessStream())
+                {
+                    var encoder = await Windows.Graphics.Imaging.BitmapEncoder.CreateAsync(
+                        Windows.Graphics.Imaging.BitmapEncoder.JpegEncoderId, ras);
+                    encoder.SetPixelData(
+                        Windows.Graphics.Imaging.BitmapPixelFormat.Bgra8,
+                        Windows.Graphics.Imaging.BitmapAlphaMode.Ignore,
+                        (uint)frozenW,
+                        (uint)frozenH,
+                        96,
+                        96,
+                        frozenBgra);
+                    await encoder.FlushAsync();
+                }
+                Vm.StageAttachmentFromFile(outPath);
+            }
+            catch
+            {
+            }
+        }
+    }
 
     private async void OnPickDocumentClick(object sender, RoutedEventArgs e) =>
         await PickAttachmentAsync(["*"], allowVideoTrimEditor: false);
@@ -4047,6 +4349,7 @@ public sealed partial class MainPage : Page
         Vm.PropertyChanged -= OnVmPropertyChanged;
         NavRailGrid.Loaded -= OnNavRailLoaded;
         NavRailGrid.SizeChanged -= OnNavRailSizeChanged;
+        CloseFloatingCallWindow();
         CancelActiveVideoEditorOverlay();
         CloseYouTubeMiniPlayer();
         try { _lightboxCts?.Cancel(); _lightboxCts?.Dispose(); } catch { }

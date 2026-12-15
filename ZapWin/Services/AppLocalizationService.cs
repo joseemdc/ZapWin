@@ -377,6 +377,16 @@ public static partial class Loc
         ["Descargar e instalar"] = "Download & install",
         ["Comprobando actualizaciones…"] = "Checking for updates…",
         ["Ya tienes la última versión"] = "You're up to date",
-        ["Las actualizaciones se descargan automáticamente desde GitHub Releases."] = "Updates are downloaded automatically from GitHub Releases."
+        ["Las actualizaciones se descargan automáticamente desde GitHub Releases."] = "Updates are downloaded automatically from GitHub Releases.",
+        ["Abrir llamada"] = "Open call",
+        ["Compartir"] = "Share screen",
+        ["Detener"] = "Stop",
+        ["Mantener siempre visible"] = "Keep on top",
+        ["Modo ventana compacta flotante"] = "Compact floating mode",
+        ["Cambiar cámara"] = "Switch camera",
+        ["Tomar foto (cámara)…"] = "Take photo (camera)…",
+        ["Buscar participantes…"] = "Search participants…",
+        ["Fijar mensaje"] = "Pin message",
+        ["Desfijar mensaje"] = "Unpin message"
     };
 }

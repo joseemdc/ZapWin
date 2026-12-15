@@ -277,6 +277,28 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     public ObservableCollection<StatusStoryItem> StatusStories { get; } = [];
     public ObservableCollection<ContactItem> Contacts { get; } = [];
     public ObservableCollection<GroupMemberItem> SelectedGroupMembers { get; } = [];
+    public ObservableCollection<GroupMemberItem> FilteredGroupMembers { get; } = [];
+
+    [ObservableProperty]
+    public partial string GroupMemberSearchQuery { get; set; } = string.Empty;
+
+    partial void OnGroupMemberSearchQueryChanged(string value) => RebuildFilteredGroupMembers();
+
+    private void RebuildFilteredGroupMembers()
+    {
+        var q = (GroupMemberSearchQuery ?? string.Empty).Trim();
+        FilteredGroupMembers.Clear();
+        foreach (var m in SelectedGroupMembers)
+        {
+            if (string.IsNullOrEmpty(q)
+                || m.Name.Contains(q, StringComparison.OrdinalIgnoreCase)
+                || m.PhoneLabel.Contains(q, StringComparison.OrdinalIgnoreCase)
+                || m.Jid.Contains(q, StringComparison.OrdinalIgnoreCase))
+            {
+                FilteredGroupMembers.Add(m);
+            }
+        }
+    }
     public ObservableCollection<GroupMemberItem> MentionSuggestions { get; } = [];
     public ObservableCollection<WallpaperSwatchItem> WallpaperSwatches { get; } = [];
     public ObservableCollection<ReactionFilterTabItem> ReactionPopupTabs { get; } = [];
@@ -548,6 +570,12 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
 
     [ObservableProperty]
     public partial string CameraStatusText { get; set; } = "Tu cámara";
+
+    [ObservableProperty]
+    public partial bool IsCallScreenSharing { get; set; }
+
+    [ObservableProperty]
+    public partial string ScreenShareTargetName { get; set; } = string.Empty;
 
     [ObservableProperty]
     public partial string EmojiSearchQuery { get; set; } = string.Empty;
@@ -859,8 +887,43 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     public bool HasSharedMedia => SharedMediaItems.Count > 0;
     public bool IsLightboxImage => !IsLightboxVideo && LightboxImage is not null;
     public bool HasIncomingCall => ActiveCallPhase == "incoming";
-    public bool HasActiveCallBanner => ActiveCallPhase is "dialing" or "ringing" or "connecting" or "active" && !ActiveCallIsVideo;
-    public bool ShowVideoCallOverlay => ActiveCallIsVideo && ActiveCallPhase is "dialing" or "ringing" or "connecting" or "active";
+    public bool IsCallLiveOrRinging => ActiveCallPhase is "dialing" or "ringing" or "connecting" or "active";
+    public bool HasActiveCallBanner => IsCallLiveOrRinging;
+    public bool ShowVideoCallOverlay => false;
+    public bool ShowMirroredLocalVideo => HasLocalVideoFrame && !IsCallScreenSharing;
+    public bool ShowUnmirroredLocalVideo => HasLocalVideoFrame && IsCallScreenSharing;
+    public string LocalPipBadgeText => IsCallScreenSharing
+        ? (Services.Loc.IsEnglish ? "Screen" : "Pantalla")
+        : (Services.Loc.IsEnglish ? "You" : "Tú");
+    public string ScreenShareButtonLabel => IsCallScreenSharing
+        ? (Services.Loc.IsEnglish ? "Stop share" : "Detener")
+        : (Services.Loc.IsEnglish ? "Share screen" : "Compartir");
+    public string ScreenShareBannerText => Services.Loc.IsEnglish
+        ? $"Sharing {ScreenShareTargetName}"
+        : $"Compartiendo {ScreenShareTargetName}";
+    public string? ActiveCameraId => _videoCall.ActiveCameraId;
+    public ImageSource? ActiveCallPeerAvatarImage
+    {
+        get
+        {
+            if (string.IsNullOrEmpty(ActiveCallChatId)) return null;
+            var path = ResolveKnownAvatarPath(ActiveCallChatId);
+            return Helpers.ImageCache.GetOrLoad(path, decodePixelWidth: 160, autoPlay: false);
+        }
+    }
+    public bool HasActiveCallPeerAvatar => ActiveCallPeerAvatarImage is not null;
+    public string ActiveCallPeerInitials
+    {
+        get
+        {
+            var parts = (ActiveCallPeerName ?? string.Empty).Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                .Select(p => new string(p.Where(char.IsLetterOrDigit).ToArray()))
+                .Where(p => p.Length > 0).ToArray();
+            if (parts.Length >= 2) return $"{char.ToUpperInvariant(parts[0][0])}{char.ToUpperInvariant(parts[1][0])}";
+            if (parts.Length == 1) return parts[0].Length >= 2 ? parts[0][..2].ToUpperInvariant() : parts[0].ToUpperInvariant();
+            return "?";
+        }
+    }
     public bool CanStartVoiceCall => SelectedChat is not null && !SelectedChat.IsGroup && string.IsNullOrEmpty(ActiveCallPhase) && (IsDemoMode || ConnectionState == ConnectionPhase.Connected);
     public bool ShowSelectedChatBlockButton => SelectedChat is not null && !SelectedChat.IsGroup;
     public bool ShowSelectedChatGroupInfo => SelectedChat is not null && SelectedChat.IsGroup;
@@ -981,6 +1044,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
             }
         });
         Messages.CollectionChanged += (_, _) => RefreshMessageDateSeparators();
+        LoadDraftsFromDisk();
         _recorder.DurationTick += d => RunOnUi(() =>
         {
             if (!_recorder.IsPlayingPreview)
@@ -1018,6 +1082,16 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
             RemoteVideoFrameReady?.Invoke(w, h, data);
         });
         _videoCall.CameraStatusChanged += status => RunOnUi(() => CameraStatusText = status);
+        _videoCall.ScreenShareChanged += (sharing, targetName) => RunOnUi(() =>
+        {
+            IsCallScreenSharing = sharing;
+            ScreenShareTargetName = targetName;
+            OnPropertyChanged(nameof(ShowMirroredLocalVideo));
+            OnPropertyChanged(nameof(ShowUnmirroredLocalVideo));
+            OnPropertyChanged(nameof(LocalPipBadgeText));
+            OnPropertyChanged(nameof(ScreenShareButtonLabel));
+            OnPropertyChanged(nameof(ScreenShareBannerText));
+        });
         _tray.OpenRequested += () => RunOnUi(() => BringWindowToFrontRequested?.Invoke());
         _tray.ExitRequested += () => RunOnUi(() => ExitApplicationRequested?.Invoke());
     }
@@ -2429,6 +2503,10 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     public async Task ToggleCallCameraAsync()
     {
         if (!ActiveCallIsVideo || string.IsNullOrEmpty(ActiveCallId)) return;
+        if (IsCallScreenSharing)
+        {
+            await _videoCall.StopScreenShareAsync();
+        }
         IsCallCameraEnabled = !IsCallCameraEnabled;
         _videoCall.CameraEnabled = IsCallCameraEnabled;
         if (!IsCallCameraEnabled) HasLocalVideoFrame = false;
@@ -2436,6 +2514,36 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         {
             await _core.SetCallVideoEnabledAsync(IsCallCameraEnabled);
         }
+    }
+
+    public async Task StartCallScreenShareAsync(Services.ScreenTargetInfo monitor)
+    {
+        if (!ActiveCallIsVideo || string.IsNullOrEmpty(ActiveCallId)) return;
+        if (!IsCallCameraEnabled)
+        {
+            IsCallCameraEnabled = true;
+            _videoCall.CameraEnabled = true;
+            if (!IsDemoMode)
+            {
+                await _core.SetCallVideoEnabledAsync(true);
+            }
+        }
+        await _videoCall.StartScreenShareAsync(monitor);
+    }
+
+    public async Task StopCallScreenShareAsync()
+    {
+        await _videoCall.StopScreenShareAsync();
+    }
+
+    public async Task SwitchCallCameraAsync(string deviceId)
+    {
+        if (IsCallScreenSharing)
+        {
+            await _videoCall.StopScreenShareAsync();
+        }
+        await _videoCall.SwitchCameraAsync(deviceId);
+        OnPropertyChanged(nameof(ActiveCameraId));
     }
 
     // --- Communities & Channels ---
@@ -3253,6 +3361,8 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     private void LoadSelectedGroupInfoIfNeeded()
     {
         SelectedGroupMembers.Clear();
+        GroupMemberSearchQuery = string.Empty;
+        RebuildFilteredGroupMembers();
         _pendingMentions.Clear();
         CloseMentionPopup();
         SelectedGroupDescription = string.Empty;
@@ -3857,6 +3967,8 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         StatusStories.Clear();
         Contacts.Clear();
         SelectedGroupMembers.Clear();
+        GroupMemberSearchQuery = string.Empty;
+        RebuildFilteredGroupMembers();
         MentionSuggestions.Clear();
         _pendingMentions.Clear();
         _typingByChat.Clear();
@@ -5559,10 +5671,28 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     partial void OnActiveCallPhaseChanged(string value)
     {
         OnPropertyChanged(nameof(HasIncomingCall));
+        OnPropertyChanged(nameof(IsCallLiveOrRinging));
         OnPropertyChanged(nameof(HasActiveCallBanner));
         OnPropertyChanged(nameof(ShowVideoCallOverlay));
         OnPropertyChanged(nameof(CallStatusText));
         OnPropertyChanged(nameof(CanStartVoiceCall));
+        OnPropertyChanged(nameof(ActiveCallPeerAvatarImage));
+        OnPropertyChanged(nameof(HasActiveCallPeerAvatar));
+        OnPropertyChanged(nameof(ActiveCallPeerInitials));
+    }
+    partial void OnActiveCallChatIdChanged(string value)
+    {
+        OnPropertyChanged(nameof(ActiveCallPeerAvatarImage));
+        OnPropertyChanged(nameof(HasActiveCallPeerAvatar));
+    }
+    partial void OnActiveCallPeerNameChanged(string value)
+    {
+        OnPropertyChanged(nameof(ActiveCallPeerInitials));
+    }
+    partial void OnHasLocalVideoFrameChanged(bool value)
+    {
+        OnPropertyChanged(nameof(ShowMirroredLocalVideo));
+        OnPropertyChanged(nameof(ShowUnmirroredLocalVideo));
     }
     partial void OnActiveCallIsVideoChanged(bool value)
     {
@@ -5747,8 +5877,17 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         if (_isRestoringDraft) return;
         if (SelectedChat is not null && EditingMessage is null)
         {
-            if (string.IsNullOrWhiteSpace(value)) _chatDrafts.Remove(SelectedChat.Id);
-            else _chatDrafts[SelectedChat.Id] = value;
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                _chatDrafts.Remove(SelectedChat.Id);
+                SelectedChat.DraftText = string.Empty;
+            }
+            else
+            {
+                _chatDrafts[SelectedChat.Id] = value;
+                SelectedChat.DraftText = value;
+            }
+            SaveDraftsToDisk();
         }
         if (IsDemoMode || ConnectionState != ConnectionPhase.Connected || SelectedChat is null) return;
 
@@ -5966,14 +6105,18 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
 
         if (!string.IsNullOrEmpty(_lastDraftChatId) && EditingMessage is null)
         {
+            var prevChat = _allChats.FirstOrDefault(c => c.Id == _lastDraftChatId);
             if (!string.IsNullOrWhiteSpace(ComposerText))
             {
                 _chatDrafts[_lastDraftChatId] = ComposerText;
+                if (prevChat is not null) prevChat.DraftText = ComposerText;
             }
             else
             {
                 _chatDrafts.Remove(_lastDraftChatId);
+                if (prevChat is not null) prevChat.DraftText = string.Empty;
             }
+            SaveDraftsToDisk();
         }
         _lastDraftChatId = value?.Id;
 
@@ -6014,6 +6157,8 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         SyncSelectedChatTypingState(autoScrollIfNewlyShown: false);
 
         SelectedGroupMembers.Clear();
+        GroupMemberSearchQuery = string.Empty;
+        RebuildFilteredGroupMembers();
         _pendingMentions.Clear();
         CloseMentionPopup();
         SelectedGroupDescription = string.Empty;
@@ -7024,6 +7169,8 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                     {
                         SelectedGroupDescription = ev.Description ?? string.Empty;
                         SelectedGroupMembers.Clear();
+        GroupMemberSearchQuery = string.Empty;
+        RebuildFilteredGroupMembers();
                         if (ev.Participants is not null)
                         {
                             foreach (var p in ev.Participants)
@@ -7039,6 +7186,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                         OnPropertyChanged(nameof(HasGroupMembers));
                         OnPropertyChanged(nameof(HasGroupDescription));
                         OnPropertyChanged(nameof(SelectedGroupMembersHeader));
+                        RebuildFilteredGroupMembers();
                         if (!string.IsNullOrEmpty(ComposerText) && ComposerText.Contains('@'))
                         {
                             UpdateMentionSuggestions(ComposerText, ComposerText.Length);
@@ -7491,6 +7639,15 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         {
             _chatListRefreshDirty = true;
             return;
+        }
+
+        foreach (var c in _allChats)
+        {
+            var expected = _chatDrafts.TryGetValue(c.Id, out var d) ? d : string.Empty;
+            if (!string.Equals(c.DraftText, expected, StringComparison.Ordinal))
+            {
+                c.DraftText = expected;
+            }
         }
 
         IEnumerable<ChatItem> query = _allChats;
@@ -8186,6 +8343,49 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
 
         if (_dispatcher is null) { SafeInvokeAsync(); return; }
         _dispatcher.TryEnqueue(SafeInvokeAsync);
+    }
+
+    private static string DraftsFilePath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "ZapWin",
+        "drafts.json");
+
+    private void LoadDraftsFromDisk()
+    {
+        try
+        {
+            var path = DraftsFilePath;
+            if (!File.Exists(path)) return;
+            var json = File.ReadAllText(path);
+            var parsed = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(json);
+            if (parsed is null) return;
+            foreach (var kv in parsed)
+            {
+                if (!string.IsNullOrWhiteSpace(kv.Key) && !string.IsNullOrWhiteSpace(kv.Value))
+                {
+                    _chatDrafts[kv.Key] = kv.Value;
+                }
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private void SaveDraftsToDisk()
+    {
+        try
+        {
+            var path = DraftsFilePath;
+            var dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            var snapshot = new Dictionary<string, string>(_chatDrafts);
+            var json = System.Text.Json.JsonSerializer.Serialize(snapshot);
+            File.WriteAllText(path, json);
+        }
+        catch
+        {
+        }
     }
 
     public void Dispose()

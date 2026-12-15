@@ -101,13 +101,17 @@ pub async fn spawn_video_bridge() -> Result<VideoBridgeHandles> {
         // Blocking thread 3: OpenH264 Encoder (BGRA -> I420 -> H.264 Annex-B -> whatsapp-rust)
         let stop_enc = stop_accept.clone();
         std::thread::spawn(move || {
-            let config = EncoderConfig::new()
-                .bitrate(BitRate::from_bps(650_000))
-                .max_frame_rate(FrameRate::from_hz(15.0))
-                .skip_frames(false);
-            let Ok(mut encoder) = Encoder::with_api_config(openh264::OpenH264API::from_source(), config) else {
+            let make_encoder = || {
+                let config = EncoderConfig::new()
+                    .bitrate(BitRate::from_bps(950_000))
+                    .max_frame_rate(FrameRate::from_hz(15.0))
+                    .skip_frames(false);
+                Encoder::with_api_config(openh264::OpenH264API::from_source(), config).ok()
+            };
+            let Some(mut encoder) = make_encoder() else {
                 return;
             };
+            let mut last_dims: (usize, usize) = (0, 0);
             let mut frame_idx: u64 = 0;
             while !stop_enc.load(Ordering::Relaxed) {
                 let Ok((w, h, bgra)) = raw_cam_rx.recv_blocking() else {
@@ -118,6 +122,15 @@ pub async fn spawn_video_bridge() -> Result<VideoBridgeHandles> {
                 let eh = h & !1;
                 if ew < 16 || eh < 16 {
                     continue;
+                }
+                if last_dims != (ew, eh) {
+                    if last_dims != (0, 0) {
+                        if let Some(fresh) = make_encoder() {
+                            encoder = fresh;
+                        }
+                    }
+                    last_dims = (ew, eh);
+                    frame_idx = 0;
                 }
                 let yuv_bytes = bgra_to_i420(&bgra, w, ew, eh);
                 let yuv = YUVBuffer::from_vec(yuv_bytes, ew, eh);

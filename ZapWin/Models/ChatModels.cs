@@ -827,6 +827,9 @@ public sealed partial class ChatItem : ObservableObject
     public partial string TypingText { get; set; } = string.Empty;
 
     [ObservableProperty]
+    public partial string DraftText { get; set; } = string.Empty;
+
+    [ObservableProperty]
     public partial string PresenceText { get; set; } = string.Empty;
 
     [ObservableProperty]
@@ -865,7 +868,8 @@ public sealed partial class ChatItem : ObservableObject
 
     public bool HasUnread => UnreadCount > 0;
     public bool IsTyping => !string.IsNullOrEmpty(TypingText);
-    public bool ShowLastStatusTick => LastFromMe && !IsTyping && !string.IsNullOrEmpty(LastStatusGlyph);
+    public bool HasDraft => !string.IsNullOrWhiteSpace(DraftText);
+    public bool ShowLastStatusTick => LastFromMe && !IsTyping && !HasDraft && !string.IsNullOrEmpty(LastStatusGlyph);
     public bool IsLastRead => string.Equals(LastStatus, "read", StringComparison.OrdinalIgnoreCase);
     public bool ShowLastUnreadTick => ShowLastStatusTick && !IsLastRead;
     public bool ShowLastReadTick => ShowLastStatusTick && IsLastRead;
@@ -885,6 +889,11 @@ public sealed partial class ChatItem : ObservableObject
         get
         {
             if (IsTyping) return TypingText;
+            if (!string.IsNullOrWhiteSpace(DraftText))
+            {
+                var prefix = Services.Loc.IsEnglish ? "Draft: " : "Borrador: ";
+                return prefix + DraftText.Trim().Replace("\r", " ").Replace("\n", " ");
+            }
             if (string.IsNullOrEmpty(LastMessage)) return "Sin mensajes aún";
             if (IsGroup && !LastFromMe && !string.IsNullOrWhiteSpace(LastSenderName))
             {
@@ -993,6 +1002,12 @@ public sealed partial class ChatItem : ObservableObject
     }
 
     partial void OnLastMessageChanged(string value) => OnPropertyChanged(nameof(SubtitlePreview));
+    partial void OnDraftTextChanged(string value)
+    {
+        OnPropertyChanged(nameof(HasDraft));
+        OnPropertyChanged(nameof(SubtitlePreview));
+        OnPropertyChanged(nameof(ShowLastStatusTick));
+    }
     partial void OnLastSenderNameChanged(string value) => OnPropertyChanged(nameof(SubtitlePreview));
     partial void OnIsGroupChanged(bool value) => OnPropertyChanged(nameof(SubtitlePreview));
     partial void OnTypingTextChanged(string value)
