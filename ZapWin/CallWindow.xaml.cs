@@ -24,6 +24,8 @@ public sealed partial class CallWindow : Window
     private WriteableBitmap? _localVideoBitmap;
     private WriteableBitmap? _remoteVideoBitmap;
     private bool _forceClose;
+    private bool _isClosed;
+    private bool _isHidden;
     private bool _isAlwaysOnTop;
     private bool _isCompactMode;
     private SizeInt32 _normalSize;
@@ -94,31 +96,68 @@ public sealed partial class CallWindow : Window
 
     public void ShowAndFocus()
     {
+        if (_isClosed) return;
+        _isHidden = false;
         AppWindow.Show();
         Activate();
         var hwnd = Win32Interop.GetWindowFromWindowId(AppWindow.Id);
         SetForegroundWindow(hwnd);
     }
 
+    public void HideForCallEnd()
+    {
+        if (_isClosed) return;
+        _isHidden = true;
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            if (_isClosed || !_isHidden) return;
+            try
+            {
+                _isAlwaysOnTop = false;
+                ApplyAlwaysOnTop(false);
+                LocalVideoPreviewImage.Source = null;
+                LocalScreenPreviewImage.Source = null;
+                RemoteVideoImage.Source = null;
+                _localVideoBitmap = null;
+                _remoteVideoBitmap = null;
+                AppWindow.Hide();
+            }
+            catch
+            {
+            }
+        });
+    }
+
     public void CloseCallWindow()
     {
+        if (_isClosed) return;
+        _isClosed = true;
+        _isHidden = true;
         _forceClose = true;
-        Close();
+        _vm.LocalVideoFrameReady -= OnLocalVideoFrameArrived;
+        _vm.RemoteVideoFrameReady -= OnRemoteVideoFrameArrived;
+        _vm.PropertyChanged -= OnVmPropertyChanged;
+        try { Close(); } catch { }
     }
 
     private void OnCallWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
     {
-        // Clicking the X button during a live call minimizes to the MainPage active-call strip instead of hanging up
-        if (!_forceClose && _vm.IsCallLiveOrRinging)
+        // Always hide instead of tearing down the secondary WinUI Window mid-session (avoids CoreMessagingXP teardown crash)
+        if (!_forceClose)
         {
             args.Cancel = true;
+            _isHidden = true;
             AppWindow.Hide();
-            HiddenToStrip?.Invoke();
+            if (_vm.IsCallLiveOrRinging)
+            {
+                HiddenToStrip?.Invoke();
+            }
         }
     }
 
     private void OnCallWindowClosed(object sender, WindowEventArgs args)
     {
+        _isClosed = true;
         _vm.LocalVideoFrameReady -= OnLocalVideoFrameArrived;
         _vm.RemoteVideoFrameReady -= OnRemoteVideoFrameArrived;
         _vm.PropertyChanged -= OnVmPropertyChanged;
@@ -142,10 +181,12 @@ public sealed partial class CallWindow : Window
 
     private void OnVmPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
+        if (_isClosed) return;
         if (e.PropertyName == nameof(MainPageViewModel.IsCallScreenSharing))
         {
             DispatcherQueue.TryEnqueue(() =>
             {
+                if (_isClosed) return;
                 ScreenShareButton.Background = _vm.IsCallScreenSharing
                     ? new SolidColorBrush(Windows.UI.Color.FromArgb(220, 0, 168, 132))
                     : GetDarkControlGlassBrush();
@@ -153,14 +194,20 @@ public sealed partial class CallWindow : Window
         }
         else if (e.PropertyName == nameof(MainPageViewModel.ActiveCallPeerName))
         {
-            DispatcherQueue.TryEnqueue(() => Title = $"ZapWin — {_vm.ActiveCallPeerName}");
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (_isClosed) return;
+                Title = $"ZapWin — {_vm.ActiveCallPeerName}";
+            });
         }
     }
 
     private void OnLocalVideoFrameArrived(int width, int height, byte[] bgra)
     {
+        if (_isClosed || _isHidden) return;
         DispatcherQueue.TryEnqueue(() =>
         {
+            if (_isClosed || _isHidden) return;
             UpdateWriteableBitmap(ref _localVideoBitmap, width, height, bgra);
             if (_vm.IsCallScreenSharing)
             {
@@ -175,8 +222,10 @@ public sealed partial class CallWindow : Window
 
     private void OnRemoteVideoFrameArrived(int width, int height, byte[] bgra)
     {
+        if (_isClosed || _isHidden) return;
         DispatcherQueue.TryEnqueue(() =>
         {
+            if (_isClosed || _isHidden) return;
             UpdateWriteableBitmap(ref _remoteVideoBitmap, width, height, bgra);
             RemoteVideoImage.Source = _remoteVideoBitmap;
         });

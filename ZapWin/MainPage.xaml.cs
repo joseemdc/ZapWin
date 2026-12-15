@@ -307,7 +307,7 @@ public sealed partial class MainPage : Page
             else if (!liveNow && _wasCallLive)
             {
                 _wasCallLive = false;
-                CloseFloatingCallWindow();
+                HideFloatingCallWindow();
             }
         }
     }
@@ -340,6 +340,11 @@ public sealed partial class MainPage : Page
             App.LogCrash("OpenOrFocusCallWindow", ex);
             Vm.ErrorBannerMessage = $"No se pudo abrir la ventana de llamada: {ex.Message}";
         }
+    }
+
+    private void HideFloatingCallWindow()
+    {
+        try { _callWindow?.HideForCallEnd(); } catch { }
     }
 
     private void CloseFloatingCallWindow()
