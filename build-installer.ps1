@@ -36,6 +36,39 @@ dotnet publish (Join-Path $repoRoot 'ZapWin\ZapWin.csproj') `
     -v minimal
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish falló con código $LASTEXITCODE" }
 
+# 2b. Bundle Visual C++ runtime DLLs app-locally so ZapWin launches on clean Windows PCs without VC++ Redist
+$vcDlls = @('vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_2.dll', 'concrt140.dll')
+$vcSearchDirs = @()
+$vsRoots = @(
+    "${env:ProgramFiles}\Microsoft Visual Studio\2022",
+    "${env:ProgramFiles(x86)}\Microsoft Visual Studio\2022",
+    "${env:ProgramFiles(x86)}\Microsoft Visual Studio\2019"
+)
+foreach ($vsRoot in $vsRoots) {
+    if (Test-Path $vsRoot) {
+        $found = Get-ChildItem -Path $vsRoot -Directory -Recurse -Filter "Microsoft.VC*.CRT" -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match "\\$Arch\\Microsoft\.VC" } |
+            Sort-Object FullName -Descending |
+            Select-Object -ExpandProperty FullName
+        if ($found) { $vcSearchDirs += $found }
+    }
+}
+if ($Arch -eq 'x64') {
+    $vcSearchDirs += "$env:WINDIR\System32"
+}
+$bundledCount = 0
+foreach ($dll in $vcDlls) {
+    foreach ($dir in $vcSearchDirs) {
+        $src = Join-Path $dir $dll
+        if (Test-Path $src) {
+            Copy-Item -Force $src (Join-Path $publishDir $dll)
+            $bundledCount++
+            break
+        }
+    }
+}
+Write-Host "==> 2b/3 Bundled $bundledCount VC++ runtime DLLs for $Arch" -ForegroundColor Cyan
+
 # 3. Compile Inno Setup .exe installer
 Write-Host "==> 3/3 Generando instalador clásico con Inno Setup..." -ForegroundColor Cyan
 $iscc = (Get-Command iscc.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1)
