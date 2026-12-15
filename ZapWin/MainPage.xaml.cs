@@ -117,6 +117,7 @@ public sealed partial class MainPage : Page
         Vm.UpdateEffectiveDarkTheme(ActualTheme == ElementTheme.Dark);
         await Vm.InitializeAsync(DispatcherQueue);
         ChatsPaneColumn.Width = new GridLength(Vm.SavedChatListWidth);
+        UpdateFullScreenLoginLayout();
         Vm.UpdateEffectiveDarkTheme(ActualTheme == ElementTheme.Dark);
         UpdateRailSelectionIndicator(animate: false);
         ApplySurfaceMaterialOpacity();
@@ -296,6 +297,10 @@ public sealed partial class MainPage : Page
                 FluentMotion.AnimateTabCrossFade(target, slideY: 8f, durationMs: 175);
             }
         }
+        else if (e.PropertyName == nameof(MainPageViewModel.ShowFullScreenLogin))
+        {
+            UpdateFullScreenLoginLayout();
+        }
         else if (e.PropertyName == nameof(MainPageViewModel.ActiveCallPhase))
         {
             bool liveNow = Vm.IsCallLiveOrRinging;
@@ -455,6 +460,23 @@ public sealed partial class MainPage : Page
     private void OnConversationWorkspaceSizeChanged(object sender, SizeChangedEventArgs e)
     {
         UpdateInfoPaneCompactLayout();
+    }
+
+    private void UpdateFullScreenLoginLayout()
+    {
+        if (NavRailColumn is null || ChatsPaneColumn is null) return;
+        if (Vm.ShowFullScreenLogin)
+        {
+            NavRailColumn.Width = new GridLength(0);
+            ChatsPaneColumn.MinWidth = 0;
+            ChatsPaneColumn.Width = new GridLength(0);
+        }
+        else
+        {
+            NavRailColumn.Width = new GridLength(58);
+            ChatsPaneColumn.MinWidth = 240;
+            ChatsPaneColumn.Width = new GridLength(Math.Clamp(Vm.SavedChatListWidth, 240.0, 560.0));
+        }
     }
 
     private void UpdateInfoPaneCompactLayout()

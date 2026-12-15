@@ -21,6 +21,56 @@ public static partial class WhatsAppTextFormatter
     public static string GetText(DependencyObject obj) => (string)obj.GetValue(TextProperty);
     public static void SetText(DependencyObject obj, string value) => obj.SetValue(TextProperty, value);
 
+    public static readonly DependencyProperty InlineTextProperty =
+        DependencyProperty.RegisterAttached(
+            "InlineText",
+            typeof(string),
+            typeof(WhatsAppTextFormatter),
+            new PropertyMetadata(string.Empty, OnInlineTextChanged));
+
+    public static string GetInlineText(DependencyObject obj) => (string)obj.GetValue(InlineTextProperty);
+    public static void SetInlineText(DependencyObject obj, string value) => obj.SetValue(InlineTextProperty, value);
+
+    private static void OnInlineTextChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+    {
+        if (d is not TextBlock tb) return;
+        var raw = e.NewValue as string ?? string.Empty;
+        tb.Inlines.Clear();
+        if (string.IsNullOrEmpty(raw)) return;
+
+        var singleLine = raw.Replace("\r\n", " ").Replace('\r', ' ').Replace('\n', ' ');
+
+        // Highlight "Borrador: " / "Draft: " prefix in brand emerald green
+        if (singleLine.StartsWith("Borrador: ", StringComparison.Ordinal) ||
+            singleLine.StartsWith("Draft: ", StringComparison.Ordinal))
+        {
+            int colonEnd = singleLine.IndexOf(':') + 2;
+            tb.Inlines.Add(new Run
+            {
+                Text = singleLine[..colonEnd],
+                FontWeight = FontWeights.SemiBold,
+                Foreground = tb.ActualTheme == ElementTheme.Light ? QuoteBarLightBrush : QuoteBarDarkBrush
+            });
+            singleLine = singleLine[colonEnd..];
+        }
+
+        // Strip mention isolate markers and localize @all
+        singleLine = singleLine.Replace("\u2068", string.Empty).Replace("\u2069", string.Empty);
+        if (singleLine.Contains("@all", StringComparison.OrdinalIgnoreCase))
+        {
+            var localizedAll = Services.Loc.IsEnglish ? "@Everyone" : "@Todos";
+            singleLine = Regex.Replace(singleLine, @"(?<![\p{L}\p{N}_])@all(?![\p{L}\p{N}_])", localizedAll, RegexOptions.IgnoreCase);
+        }
+
+        // Strip leading blockquote syntax "> " for compact chat-list preview
+        if (singleLine.StartsWith("> ", StringComparison.Ordinal))
+        {
+            singleLine = singleLine[2..];
+        }
+
+        AppendMarkdownSpan(tb.Inlines, singleLine);
+    }
+
     private static readonly FontFamily MonoFont = new("Consolas");
     private static readonly FontFamily WhatsAppEmojiFont = new("ms-appx:///Assets/Fonts/WhatsAppEmoji.ttf#Apple Color Emoji, Segoe UI Emoji");
     private static readonly SolidColorBrush MentionDarkBrush = new(Windows.UI.Color.FromArgb(255, 0x53, 0xBD, 0xEB));
@@ -346,7 +396,7 @@ public static partial class WhatsAppTextFormatter
                         switch (ch)
                         {
                             case '*':
-                                run.FontWeight = FontWeights.SemiBold;
+                                run.FontWeight = FontWeights.Bold;
                                 break;
                             case '_':
                                 run.FontStyle = FontStyle.Italic;

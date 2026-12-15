@@ -970,6 +970,12 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         (!IsDemoMode && !HasSelectedChat && ActiveSection is NavSection.Chats or NavSection.Unread or NavSection.Archived &&
             (ConnectionState is ConnectionPhase.Unlinked or ConnectionPhase.LoggedOut ||
              (_allChats.Count == 0 && ConnectionState is ConnectionPhase.Starting or ConnectionPhase.Connecting or ConnectionPhase.Failed)));
+    public bool ShowFullScreenLogin =>
+        !IsDemoMode &&
+        ShowLinkView &&
+        (ConnectionState is ConnectionPhase.Unlinked or ConnectionPhase.LoggedOut ||
+         (_allChats.Count == 0 && ConnectionState is not ConnectionPhase.Connected));
+    public bool ShowMainAppChrome => !ShowFullScreenLogin;
     public bool ShowSettingsView => ActiveSection == NavSection.Settings;
     public bool ShowWallpaperView => ActiveSection == NavSection.Wallpaper;
     public bool HasCustomWallpaper => !string.IsNullOrWhiteSpace(CustomWallpaperPath) && File.Exists(CustomWallpaperPath);
@@ -6243,6 +6249,8 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(ShowChannelsFeedPane));
         OnPropertyChanged(nameof(ShowCommunitiesView));
         OnPropertyChanged(nameof(ShowLinkView));
+        OnPropertyChanged(nameof(ShowFullScreenLogin));
+        OnPropertyChanged(nameof(ShowMainAppChrome));
         OnPropertyChanged(nameof(ShowSettingsView));
         OnPropertyChanged(nameof(ShowWallpaperView));
         OnPropertyChanged(nameof(ShowConversationView));

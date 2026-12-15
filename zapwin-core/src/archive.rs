@@ -3281,6 +3281,30 @@ impl Archive {
         Ok(out)
     }
 
+    pub fn get_quote_source(&self, chat_id: &str, id: &str) -> Option<(String, bool, Option<Vec<u8>>)> {
+        let mut ids = vec![chat_id.to_owned()];
+        for alias in self.related_jids(chat_id) {
+            if !ids.contains(&alias) {
+                ids.push(alias);
+            }
+        }
+        for cid in ids {
+            if let Ok(res) = self.conn.query_row(
+                "SELECT sender, from_me, raw_proto FROM messages WHERE chat_id = ?1 AND id = ?2",
+                params![cid, id],
+                |row| {
+                    let sender: String = row.get(0)?;
+                    let from_me: i64 = row.get(1)?;
+                    let raw: Option<Vec<u8>> = row.get(2)?;
+                    Ok((sender, from_me != 0, raw))
+                },
+            ) {
+                return Some(res);
+            }
+        }
+        None
+    }
+
     pub fn get_message(&self, chat_id: &str, id: &str) -> Result<Option<MessageDto>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, chat_id, sender, sender_name, from_me, timestamp, text, kind, status,

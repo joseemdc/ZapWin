@@ -2037,7 +2037,43 @@ fn extract_mentioned_jids(msg: &wa::Message) -> Vec<String> {
     ctx.map(|c| c.mentioned_jid.clone()).unwrap_or_default()
 }
 
+fn strip_device_from_jid(jid: &str) -> String {
+    if let Some((user_part, server)) = jid.split_once('@') {
+        let bare_user = user_part.split(':').next().unwrap_or(user_part);
+        format!("{bare_user}@{server}")
+    } else {
+        jid.to_owned()
+    }
+}
+
+fn sanitize_quoted_message(raw: &[u8]) -> Option<wa::Message> {
+    let decoded = wa::Message::decode_from_slice(raw).ok()?;
+    let mut qm = unwrap_message_layers(&decoded).clone();
+    qm.message_context_info = MessageField::none();
+    if let Some(m) = qm.extended_text_message.as_option_mut() {
+        m.context_info = MessageField::none();
+    }
+    if let Some(m) = qm.image_message.as_option_mut() {
+        m.context_info = MessageField::none();
+    }
+    if let Some(m) = qm.video_message.as_option_mut() {
+        m.context_info = MessageField::none();
+    }
+    if let Some(m) = qm.audio_message.as_option_mut() {
+        m.context_info = MessageField::none();
+    }
+    if let Some(m) = qm.document_message.as_option_mut() {
+        m.context_info = MessageField::none();
+    }
+    if let Some(m) = qm.sticker_message.as_option_mut() {
+        m.context_info = MessageField::none();
+    }
+    Some(qm)
+}
+
 fn build_reply_context(
+    archive: &Archive,
+    me_jid: Option<&str>,
     chat_id: &str,
     reply_to_id: Option<&str>,
     reply_to_text: Option<&str>,
@@ -2045,11 +2081,53 @@ fn build_reply_context(
     let qid = reply_to_id?;
     let mut ctx = wa::ContextInfo::default();
     ctx.stanza_id = Some(qid.to_owned());
-    ctx.remote_jid = Some(chat_id.to_owned());
-    if let Some(qt) = reply_to_text {
-        let mut qm = wa::Message::default();
-        qm.conversation = Some(qt.to_owned());
-        ctx.quoted_message = MessageField::some(qm);
+
+    let quote_src = archive.get_quote_source(chat_id, qid);
+    if let Some((ref sender, from_me, ref raw_proto)) = quote_src {
+        let participant_jid = if from_me {
+            me_jid
+                .filter(|s| !s.is_empty())
+                .map(strip_device_from_jid)
+                .or_else(|| {
+                    if !sender.is_empty() && sender != "me" {
+                        Some(strip_device_from_jid(sender))
+                    } else {
+                        None
+                    }
+                })
+        } else if !chat_id.ends_with("@g.us") {
+            // In 1:1 chats, always prefer the peer's canonical PN chat JID so official WhatsApp resolves "You" / "Tú"
+            if chat_id.ends_with("@s.whatsapp.net") {
+                Some(strip_device_from_jid(chat_id))
+            } else if !sender.is_empty() && sender != "me" {
+                Some(strip_device_from_jid(sender))
+            } else {
+                Some(strip_device_from_jid(chat_id))
+            }
+        } else if !sender.is_empty() && sender != "me" {
+            Some(strip_device_from_jid(sender))
+        } else {
+            None
+        };
+        if let Some(p) = participant_jid {
+            ctx.participant = Some(p);
+        }
+
+        if let Some(raw) = raw_proto.as_deref().filter(|b| !b.is_empty()) {
+            if let Some(qm) = sanitize_quoted_message(raw) {
+                ctx.quoted_message = MessageField::some(qm);
+            }
+        }
+    } else if !chat_id.ends_with("@g.us") {
+        ctx.participant = Some(strip_device_from_jid(chat_id));
+    }
+
+    if !ctx.quoted_message.is_set() {
+        if let Some(qt) = reply_to_text {
+            let mut qm = wa::Message::default();
+            qm.conversation = Some(qt.to_owned());
+            ctx.quoted_message = MessageField::some(qm);
+        }
     }
     Some(ctx)
 }
@@ -3383,7 +3461,7 @@ impl Worker {
                     text: reply_to_text.clone().unwrap_or_default(),
                 });
 
-                let mut ctx = build_reply_context(&chat_id, reply_to_id.as_deref(), reply_to_text.as_deref());
+                let mut ctx = build_reply_context(&self.archive, self.me_jid.as_deref(), &chat_id, reply_to_id.as_deref(), reply_to_text.as_deref());
                 if !mentioned_jids.is_empty() {
                     let has_everyone = mentioned_jids.iter().any(|j| j == "__everyone__");
                     let real_jids: Vec<String> = mentioned_jids
@@ -3565,7 +3643,7 @@ impl Worker {
                 let chat_clone = chat_id.clone();
                 let id_clone = id.clone();
                 let data_dir = self.data_dir.clone();
-                let ctx = build_reply_context(&chat_id, reply_to_id.as_deref(), reply_to_text.as_deref());
+                let ctx = build_reply_context(&self.archive, self.me_jid.as_deref(), &chat_id, reply_to_id.as_deref(), reply_to_text.as_deref());
                 tokio::spawn(async move {
                     let result = async {
                         let prepared = tokio::task::spawn_blocking(move || prepare_image_for_whatsapp(&bytes))
@@ -3742,7 +3820,7 @@ impl Worker {
                 let chat_clone = chat_id.clone();
                 let id_clone = id.clone();
                 let data_dir = self.data_dir.clone();
-                let ctx = build_reply_context(&chat_id, reply_to_id.as_deref(), reply_to_text.as_deref());
+                let ctx = build_reply_context(&self.archive, self.me_jid.as_deref(), &chat_id, reply_to_id.as_deref(), reply_to_text.as_deref());
                 tokio::spawn(async move {
                     let result = async {
                         let prepared = tokio::task::spawn_blocking(move || {
@@ -3903,7 +3981,7 @@ impl Worker {
                 let chat_clone = chat_id.clone();
                 let id_clone = id.clone();
                 let doc_src = PathBuf::from(path.clone());
-                let ctx = build_reply_context(&chat_id, reply_to_id.as_deref(), reply_to_text.as_deref());
+                let ctx = build_reply_context(&self.archive, self.me_jid.as_deref(), &chat_id, reply_to_id.as_deref(), reply_to_text.as_deref());
                 tokio::spawn(async move {
                     let result = async {
                         let wa_msg = if is_video_view_once {
@@ -4314,7 +4392,7 @@ impl Worker {
                 loc.degrees_longitude = Some(longitude);
                 loc.name = clean_name.clone();
                 loc.address = clean_addr.clone();
-                if let Some(ctx) = build_reply_context(&chat_id, reply_to_id.as_deref(), reply_to_text.as_deref()) {
+                if let Some(ctx) = build_reply_context(&self.archive, self.me_jid.as_deref(), &chat_id, reply_to_id.as_deref(), reply_to_text.as_deref()) {
                     loc.context_info = MessageField::some(ctx);
                 }
                 wa_msg.location_message = MessageField::some(loc);

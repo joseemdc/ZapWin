@@ -1679,7 +1679,7 @@
         <!-- MAIN 3-COLUMN WORKSPACE -->
         <Grid>
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="58" />
+                <ColumnDefinition x:Name="NavRailColumn" Width="58" />
                 <ColumnDefinition x:Name="ChatsPaneColumn" Width="336" MinWidth="240" MaxWidth="560" />
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
@@ -1693,7 +1693,8 @@
                 Canvas.ZIndex="20"
                 AutomationProperties.AutomationId="ChatListResizer"
                 AutomationProperties.Name="Cambiar ancho de la lista de chats"
-                ToolTipService.ToolTip="Arrastra para cambiar el ancho (doble clic para restablecer)" />
+                ToolTipService.ToolTip="Arrastra para cambiar el ancho (doble clic para restablecer)"
+                Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.ShowMainAppChrome), Mode=OneWay}" />
 
             <!-- COLUMN 0: LEFT NAVIGATION RAIL -->
             <Border
@@ -1702,7 +1703,8 @@
                 Padding="0,12"
                 Background="{ThemeResource RailSurfaceBrush}"
                 BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
-                BorderThickness="0,1,1,0">
+                BorderThickness="0,1,1,0"
+                Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.ShowMainAppChrome), Mode=OneWay}">
                 <Grid x:Name="NavRailGrid">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="*" />
@@ -1927,7 +1929,8 @@
                 Grid.Column="1"
                 Background="{ThemeResource ChatListSurfaceBrush}"
                 BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
-                BorderThickness="0,1,1,0">
+                BorderThickness="0,1,1,0"
+                Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.ShowMainAppChrome), Mode=OneWay}">
                 <Grid>
                 <!-- Normal Chats Sidebar -->
                 <Grid
@@ -2122,7 +2125,7 @@
                                                 FontSize="12"
                                                 Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                                 MaxLines="1"
-                                                Text="{x:Bind SubtitlePreview, Mode=OneWay}"
+                                                helpers:WhatsAppTextFormatter.InlineText="{x:Bind SubtitlePreview, Mode=OneWay}"
                                                 TextTrimming="CharacterEllipsis" />
                                         </Grid>
                                     </StackPanel>
@@ -2229,7 +2232,7 @@
                                                                 FontSize="12"
                                                                 Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                                                 MaxLines="1"
-                                                                Text="{x:Bind SubtitlePreview, Mode=OneWay}"
+                                                                helpers:WhatsAppTextFormatter.InlineText="{x:Bind SubtitlePreview, Mode=OneWay}"
                                                                 TextTrimming="CharacterEllipsis" />
                                                         </Grid>
                                                     </StackPanel>
