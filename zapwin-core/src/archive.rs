@@ -3281,6 +3281,14 @@ impl Archive {
         Ok(out)
     }
 
+    pub fn update_raw_proto(&self, chat_id: &str, id: &str, raw: &[u8]) {
+        let cid = self.canonical_chat_id(chat_id);
+        let _ = self.conn.execute(
+            "UPDATE messages SET raw_proto = ?1 WHERE chat_id = ?2 AND id = ?3",
+            params![raw, cid, id],
+        );
+    }
+
     pub fn get_quote_source(&self, chat_id: &str, id: &str) -> Option<(String, bool, Option<Vec<u8>>)> {
         let mut ids = vec![chat_id.to_owned()];
         for alias in self.related_jids(chat_id) {

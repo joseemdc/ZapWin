@@ -130,6 +130,11 @@ enum InternalEvent {
         size: u64,
         duration_secs: Option<u32>,
     },
+    SentRawProto {
+        chat_id: String,
+        id: String,
+        raw: Vec<u8>,
+    },
     PollCreated {
         chat_id: String,
         question: String,
@@ -2046,34 +2051,31 @@ fn strip_device_from_jid(jid: &str) -> String {
     }
 }
 
-fn sanitize_quoted_message(raw: &[u8]) -> Option<wa::Message> {
-    let decoded = wa::Message::decode_from_slice(raw).ok()?;
-    let mut qm = unwrap_message_layers(&decoded).clone();
-    qm.message_context_info = MessageField::none();
-    if let Some(m) = qm.extended_text_message.as_option_mut() {
-        m.context_info = MessageField::none();
+fn prefer_lid_jid(archive: &Archive, raw_jid: &str) -> String {
+    let stripped = strip_device_from_jid(raw_jid);
+    if stripped.ends_with("@lid") {
+        return stripped;
     }
-    if let Some(m) = qm.image_message.as_option_mut() {
-        m.context_info = MessageField::none();
+    for alias in archive.related_jids(&stripped) {
+        let clean = strip_device_from_jid(&alias);
+        if clean.ends_with("@lid") {
+            return clean;
+        }
     }
-    if let Some(m) = qm.video_message.as_option_mut() {
-        m.context_info = MessageField::none();
+    stripped
+}
+
+fn clear_everyone_mention_flag(ctx: &mut wa::ContextInfo) {
+    if let Some(flags) = ctx.non_jid_mentions {
+        let cleared = flags & !1u32;
+        ctx.non_jid_mentions = if cleared == 0 { None } else { Some(cleared) };
     }
-    if let Some(m) = qm.audio_message.as_option_mut() {
-        m.context_info = MessageField::none();
-    }
-    if let Some(m) = qm.document_message.as_option_mut() {
-        m.context_info = MessageField::none();
-    }
-    if let Some(m) = qm.sticker_message.as_option_mut() {
-        m.context_info = MessageField::none();
-    }
-    Some(qm)
 }
 
 fn build_reply_context(
     archive: &Archive,
     me_jid: Option<&str>,
+    me_lid: Option<&str>,
     chat_id: &str,
     reply_to_id: Option<&str>,
     reply_to_text: Option<&str>,
@@ -2081,31 +2083,30 @@ fn build_reply_context(
     let qid = reply_to_id?;
     let mut ctx = wa::ContextInfo::default();
     ctx.stanza_id = Some(qid.to_owned());
+    // Same-chat replies MUST omit remote_jid (setting remote_jid tells WhatsApp it is a cross-chat group reply, showing "· Grupo").
+    ctx.remote_jid = None;
 
     let quote_src = archive.get_quote_source(chat_id, qid);
     if let Some((ref sender, from_me, ref raw_proto)) = quote_src {
+        // Match official WhatsApp & ZapFast: always prefer @lid participant JID when known
+        // so WhatsApp resolves "You"/"Tú", keeps the exact participant color, and matches local thumbnails.
         let participant_jid = if from_me {
-            me_jid
+            me_lid
                 .filter(|s| !s.is_empty())
                 .map(strip_device_from_jid)
                 .or_else(|| {
-                    if !sender.is_empty() && sender != "me" {
+                    if sender.ends_with("@lid") {
                         Some(strip_device_from_jid(sender))
                     } else {
-                        None
+                        me_jid
+                            .filter(|s| !s.is_empty())
+                            .map(|m| prefer_lid_jid(archive, m))
                     }
                 })
-        } else if !chat_id.ends_with("@g.us") {
-            // In 1:1 chats, always prefer the peer's canonical PN chat JID so official WhatsApp resolves "You" / "Tú"
-            if chat_id.ends_with("@s.whatsapp.net") {
-                Some(strip_device_from_jid(chat_id))
-            } else if !sender.is_empty() && sender != "me" {
-                Some(strip_device_from_jid(sender))
-            } else {
-                Some(strip_device_from_jid(chat_id))
-            }
         } else if !sender.is_empty() && sender != "me" {
-            Some(strip_device_from_jid(sender))
+            Some(prefer_lid_jid(archive, sender))
+        } else if !chat_id.ends_with("@g.us") {
+            Some(prefer_lid_jid(archive, chat_id))
         } else {
             None
         };
@@ -2114,12 +2115,16 @@ fn build_reply_context(
         }
 
         if let Some(raw) = raw_proto.as_deref().filter(|b| !b.is_empty()) {
-            if let Some(qm) = sanitize_quoted_message(raw) {
+            if let Ok(decoded) = wa::Message::decode_from_slice(raw) {
+                let mut qm = *decoded.prepare_for_quote();
+                if let Some(inner_ctx) = qm.extended_text_message.as_option_mut().and_then(|m| m.context_info.as_option_mut()) {
+                    clear_everyone_mention_flag(inner_ctx);
+                }
                 ctx.quoted_message = MessageField::some(qm);
             }
         }
     } else if !chat_id.ends_with("@g.us") {
-        ctx.participant = Some(strip_device_from_jid(chat_id));
+        ctx.participant = Some(prefer_lid_jid(archive, chat_id));
     }
 
     if !ctx.quoted_message.is_set() {
@@ -3461,7 +3466,7 @@ impl Worker {
                     text: reply_to_text.clone().unwrap_or_default(),
                 });
 
-                let mut ctx = build_reply_context(&self.archive, self.me_jid.as_deref(), &chat_id, reply_to_id.as_deref(), reply_to_text.as_deref());
+                let mut ctx = build_reply_context(&self.archive, self.me_jid.as_deref(), self.me_lid.as_deref(), &chat_id, reply_to_id.as_deref(), reply_to_text.as_deref());
                 if !mentioned_jids.is_empty() {
                     let has_everyone = mentioned_jids.iter().any(|j| j == "__everyone__");
                     let real_jids: Vec<String> = mentioned_jids
@@ -3540,6 +3545,12 @@ impl Worker {
                 let id_clone = id.clone();
                 tokio::spawn(async move {
                     let result = async {
+                        let raw_bytes = wa_msg.encode_to_vec();
+                        let _ = internal_tx.send(InternalEvent::SentRawProto {
+                            chat_id: chat_clone.clone(),
+                            id: id_clone.clone(),
+                            raw: raw_bytes,
+                        });
                         let msg_id = whatsapp_rust::MessageId::new(&id_clone).map_err(|e| e.to_string())?;
                         let options = SendOptions::default().with_message_id(msg_id);
                         client
@@ -3643,7 +3654,7 @@ impl Worker {
                 let chat_clone = chat_id.clone();
                 let id_clone = id.clone();
                 let data_dir = self.data_dir.clone();
-                let ctx = build_reply_context(&self.archive, self.me_jid.as_deref(), &chat_id, reply_to_id.as_deref(), reply_to_text.as_deref());
+                let ctx = build_reply_context(&self.archive, self.me_jid.as_deref(), self.me_lid.as_deref(), &chat_id, reply_to_id.as_deref(), reply_to_text.as_deref());
                 tokio::spawn(async move {
                     let result = async {
                         let prepared = tokio::task::spawn_blocking(move || prepare_image_for_whatsapp(&bytes))
@@ -3683,6 +3694,12 @@ impl Worker {
                         if view_once {
                             wa_msg = wrap_view_once(wa_msg, false);
                         }
+                        let raw_bytes = wa_msg.encode_to_vec();
+                        let _ = internal_tx.send(InternalEvent::SentRawProto {
+                            chat_id: chat_clone.clone(),
+                            id: id_clone.clone(),
+                            raw: raw_bytes,
+                        });
                         let msg_id = whatsapp_rust::MessageId::new(&id_clone).map_err(|e| e.to_string())?;
                         let options = SendOptions::default().with_message_id(msg_id);
                         client
@@ -3820,7 +3837,7 @@ impl Worker {
                 let chat_clone = chat_id.clone();
                 let id_clone = id.clone();
                 let data_dir = self.data_dir.clone();
-                let ctx = build_reply_context(&self.archive, self.me_jid.as_deref(), &chat_id, reply_to_id.as_deref(), reply_to_text.as_deref());
+                let ctx = build_reply_context(&self.archive, self.me_jid.as_deref(), self.me_lid.as_deref(), &chat_id, reply_to_id.as_deref(), reply_to_text.as_deref());
                 tokio::spawn(async move {
                     let result = async {
                         let prepared = tokio::task::spawn_blocking(move || {
@@ -3873,6 +3890,12 @@ impl Worker {
                         if view_once && !gif_playback {
                             wa_msg = wrap_view_once(wa_msg, false);
                         }
+                        let raw_bytes = wa_msg.encode_to_vec();
+                        let _ = internal_tx.send(InternalEvent::SentRawProto {
+                            chat_id: chat_clone.clone(),
+                            id: id_clone.clone(),
+                            raw: raw_bytes,
+                        });
                         let msg_id = whatsapp_rust::MessageId::new(&id_clone).map_err(|e| e.to_string())?;
                         let options = SendOptions::default().with_message_id(msg_id);
                         client
@@ -3981,7 +4004,7 @@ impl Worker {
                 let chat_clone = chat_id.clone();
                 let id_clone = id.clone();
                 let doc_src = PathBuf::from(path.clone());
-                let ctx = build_reply_context(&self.archive, self.me_jid.as_deref(), &chat_id, reply_to_id.as_deref(), reply_to_text.as_deref());
+                let ctx = build_reply_context(&self.archive, self.me_jid.as_deref(), self.me_lid.as_deref(), &chat_id, reply_to_id.as_deref(), reply_to_text.as_deref());
                 tokio::spawn(async move {
                     let result = async {
                         let wa_msg = if is_video_view_once {
@@ -4034,6 +4057,12 @@ impl Worker {
                             }
                             document_message(upload, opts)
                         };
+                        let raw_bytes = wa_msg.encode_to_vec();
+                        let _ = internal_tx.send(InternalEvent::SentRawProto {
+                            chat_id: chat_clone.clone(),
+                            id: id_clone.clone(),
+                            raw: raw_bytes,
+                        });
                         let msg_id = whatsapp_rust::MessageId::new(&id_clone).map_err(|e| e.to_string())?;
                         let options = SendOptions::default().with_message_id(msg_id);
                         client
@@ -4163,6 +4192,12 @@ impl Worker {
                         if view_once {
                             wa_msg = wrap_view_once(wa_msg, true);
                         }
+                        let raw_bytes = wa_msg.encode_to_vec();
+                        let _ = internal_tx.send(InternalEvent::SentRawProto {
+                            chat_id: chat_clone.clone(),
+                            id: id_clone.clone(),
+                            raw: raw_bytes,
+                        });
                         let msg_id = whatsapp_rust::MessageId::new(&id_clone).map_err(|e| e.to_string())?;
                         let options = SendOptions::default().with_message_id(msg_id);
                         client
@@ -4345,6 +4380,12 @@ impl Worker {
                                 vid.height = Some(h);
                             }
                         }
+                        let raw_bytes = wa_msg.encode_to_vec();
+                        let _ = internal_tx.send(InternalEvent::SentRawProto {
+                            chat_id: chat_clone.clone(),
+                            id: id_clone.clone(),
+                            raw: raw_bytes,
+                        });
                         let msg_id = whatsapp_rust::MessageId::new(&id_clone).map_err(|e| e.to_string())?;
                         let options = SendOptions::default().with_message_id(msg_id);
                         client
@@ -4392,7 +4433,7 @@ impl Worker {
                 loc.degrees_longitude = Some(longitude);
                 loc.name = clean_name.clone();
                 loc.address = clean_addr.clone();
-                if let Some(ctx) = build_reply_context(&self.archive, self.me_jid.as_deref(), &chat_id, reply_to_id.as_deref(), reply_to_text.as_deref()) {
+                if let Some(ctx) = build_reply_context(&self.archive, self.me_jid.as_deref(), self.me_lid.as_deref(), &chat_id, reply_to_id.as_deref(), reply_to_text.as_deref()) {
                     loc.context_info = MessageField::some(ctx);
                 }
                 wa_msg.location_message = MessageField::some(loc);
@@ -4452,6 +4493,12 @@ impl Worker {
                 let id_clone = id.clone();
                 tokio::spawn(async move {
                     let result = async {
+                        let raw_bytes = wa_msg.encode_to_vec();
+                        let _ = internal_tx.send(InternalEvent::SentRawProto {
+                            chat_id: chat_clone.clone(),
+                            id: id_clone.clone(),
+                            raw: raw_bytes,
+                        });
                         let msg_id = whatsapp_rust::MessageId::new(&id_clone).map_err(|e| e.to_string())?;
                         let options = SendOptions::default().with_message_id(msg_id);
                         client
@@ -6020,6 +6067,9 @@ impl Worker {
                 ) {
                     emit(&OutgoingEvent::MessageUpdated { message: updated });
                 }
+            }
+            InternalEvent::SentRawProto { chat_id, id, raw } => {
+                self.archive.update_raw_proto(&chat_id, &id, &raw);
             }
             InternalEvent::Sent { chat_id, id, error } => {
                 let updated_res = if error.is_some() {
