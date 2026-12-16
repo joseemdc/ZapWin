@@ -1835,23 +1835,36 @@
                             <FontIcon FontSize="17" Glyph="&#xE72E;" />
                         </Button>
 
-                        <Button
-                            x:Name="NavSettingsButton"
-                            AutomationProperties.AutomationId="NavSettingsButton"
-                            AutomationProperties.Name="Ajustes"
-                            Command="{x:Bind Vm.SelectNavSectionCommand}"
-                            CommandParameter="Settings"
-                            Style="{StaticResource RailIconButtonStyle}"
-                            ToolTipService.ToolTip="Ajustes">
-                            <AnimatedIcon Width="18" Height="18">
-                                <AnimatedIcon.Source>
-                                    <animatedvisuals:AnimatedSettingsVisualSource />
-                                </AnimatedIcon.Source>
-                                <AnimatedIcon.FallbackIconSource>
-                                    <SymbolIconSource Symbol="Setting" />
-                                </AnimatedIcon.FallbackIconSource>
-                            </AnimatedIcon>
-                        </Button>
+                        <Grid>
+                            <Button
+                                x:Name="NavSettingsButton"
+                                AutomationProperties.AutomationId="NavSettingsButton"
+                                AutomationProperties.Name="Ajustes"
+                                Command="{x:Bind Vm.SelectNavSectionCommand}"
+                                CommandParameter="Settings"
+                                Style="{StaticResource RailIconButtonStyle}"
+                                ToolTipService.ToolTip="Ajustes">
+                                <AnimatedIcon Width="18" Height="18">
+                                    <AnimatedIcon.Source>
+                                        <animatedvisuals:AnimatedSettingsVisualSource />
+                                    </AnimatedIcon.Source>
+                                    <AnimatedIcon.FallbackIconSource>
+                                        <SymbolIconSource Symbol="Setting" />
+                                    </AnimatedIcon.FallbackIconSource>
+                                </AnimatedIcon>
+                            </Button>
+                            <Ellipse
+                                Width="9"
+                                Height="9"
+                                Margin="0,5,7,0"
+                                HorizontalAlignment="Right"
+                                VerticalAlignment="Top"
+                                Fill="{ThemeResource BrandAccentBrush}"
+                                IsHitTestVisible="False"
+                                Stroke="{ThemeResource RailSurfaceBrush}"
+                                StrokeThickness="1.5"
+                                Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.HasAvailableUpdate), Mode=OneWay}" />
+                        </Grid>
 
                         <!-- Multi-account switcher button -->
                         <Button
@@ -2843,6 +2856,78 @@
                         </Border>
 
                         <!-- Active / Outgoing Call HUD -->
+                        <!-- AUTOMATIC UPDATE AVAILABLE BANNER -->
+                        <Border
+                            x:Name="UpdateAvailableBanner"
+                            Margin="16,10,16,0"
+                            Padding="14,10"
+                            AutomationProperties.AutomationId="UpdateAvailableBanner"
+                            Background="{ThemeResource CallBannerSurfaceBrush}"
+                            BorderBrush="{ThemeResource BrandAccentBrush}"
+                            BorderThickness="1"
+                            CornerRadius="10"
+                            Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.ShowUpdateBanner), Mode=OneWay}">
+                            <Grid ColumnSpacing="12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <Border
+                                    Width="34"
+                                    Height="34"
+                                    Background="{ThemeResource BrandAccentBrush}"
+                                    CornerRadius="17">
+                                    <FontIcon
+                                        HorizontalAlignment="Center"
+                                        VerticalAlignment="Center"
+                                        FontSize="15"
+                                        Foreground="White"
+                                        Glyph="&#xE896;" />
+                                </Border>
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="3">
+                                    <TextBlock
+                                        FontSize="13.5"
+                                        FontWeight="SemiBold"
+                                        Text="{x:Bind Vm.UpdateBannerTitle, Mode=OneWay}" />
+                                    <TextBlock
+                                        FontSize="12"
+                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                        Text="{x:Bind Vm.UpdateStatusText, Mode=OneWay}" />
+                                    <ProgressBar
+                                        Height="4"
+                                        Margin="0,2,0,0"
+                                        Maximum="100"
+                                        Value="{x:Bind Vm.UpdateDownloadProgress, Mode=OneWay}"
+                                        Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.IsDownloadingUpdate), Mode=OneWay}" />
+                                </StackPanel>
+                                <StackPanel Grid.Column="2" VerticalAlignment="Center" Orientation="Horizontal" Spacing="6">
+                                    <Button
+                                        AutomationProperties.AutomationId="BannerInstallUpdateButton"
+                                        Command="{x:Bind Vm.InstallAvailableUpdateCommand}"
+                                        IsEnabled="{x:Bind local:MainPage.InvertBool(Vm.IsDownloadingUpdate), Mode=OneWay}"
+                                        Style="{StaticResource AccentButtonStyle}">
+                                        <StackPanel Orientation="Horizontal" Spacing="6">
+                                            <FontIcon FontSize="13" Glyph="&#xE896;" />
+                                            <TextBlock Text="Actualizar ahora" />
+                                        </StackPanel>
+                                    </Button>
+                                    <Button
+                                        Width="32"
+                                        Height="32"
+                                        Padding="0"
+                                        AutomationProperties.Name="Más tarde"
+                                        Command="{x:Bind Vm.DismissUpdateBannerCommand}"
+                                        CornerRadius="8"
+                                        IsEnabled="{x:Bind local:MainPage.InvertBool(Vm.IsDownloadingUpdate), Mode=OneWay}"
+                                        Style="{StaticResource SubtleButtonStyle}"
+                                        ToolTipService.ToolTip="Más tarde">
+                                        <FontIcon FontSize="12" Glyph="&#xE711;" />
+                                    </Button>
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+
                         <Border
                             Margin="16,10,16,0"
                             Padding="16,10"

@@ -105,30 +105,58 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     public partial bool HasAvailableUpdate { get; set; }
 
     [ObservableProperty]
+    public partial bool IsUpdateBannerDismissed { get; set; }
+
+    [ObservableProperty]
+    public partial string AvailableUpdateVersionTag { get; set; } = string.Empty;
+
+    [ObservableProperty]
     public partial string UpdateStatusText { get; set; } = $"ZapWin v{AutoUpdateService.CurrentVersionString}";
 
     public bool CanCheckForUpdates => !IsCheckingUpdates && !IsDownloadingUpdate;
+    public bool ShowUpdateBanner => HasAvailableUpdate && !IsUpdateBannerDismissed;
+    public string UpdateBannerTitle => Loc.IsEnglish
+        ? $"ZapWin {AvailableUpdateVersionTag} is available"
+        : $"Nueva versión {AvailableUpdateVersionTag} disponible";
 
     partial void OnIsCheckingUpdatesChanged(bool value) => OnPropertyChanged(nameof(CanCheckForUpdates));
     partial void OnIsDownloadingUpdateChanged(bool value) => OnPropertyChanged(nameof(CanCheckForUpdates));
+    partial void OnHasAvailableUpdateChanged(bool value) => OnPropertyChanged(nameof(ShowUpdateBanner));
+    partial void OnIsUpdateBannerDismissedChanged(bool value) => OnPropertyChanged(nameof(ShowUpdateBanner));
+    partial void OnAvailableUpdateVersionTagChanged(string value) => OnPropertyChanged(nameof(UpdateBannerTitle));
+
+    [RelayCommand]
+    private void DismissUpdateBanner() => IsUpdateBannerDismissed = true;
 
     private async Task CheckForUpdatesBackgroundAsync()
     {
         try
         {
-            await Task.Delay(5000);
-            if (_disposed || IsDemoMode) return;
-            var (update, _) = await _updater.CheckForUpdateAsync();
-            if (update is not null && !_disposed)
+            await Task.Delay(4000);
+            while (!_disposed)
             {
-                RunOnUi(() =>
+                if (!IsDemoMode && !IsDownloadingUpdate)
                 {
-                    _pendingUpdate = update;
-                    HasAvailableUpdate = true;
-                    UpdateStatusText = Loc.IsEnglish
-                        ? $"New version {update.VersionTag} available (current: v{AutoUpdateService.CurrentVersionString})"
-                        : $"Nueva versión {update.VersionTag} disponible (actual: v{AutoUpdateService.CurrentVersionString})";
-                });
+                    var (update, _) = await _updater.CheckForUpdateAsync();
+                    if (update is not null && !_disposed)
+                    {
+                        RunOnUi(() =>
+                        {
+                            bool isNewerTag = !string.Equals(_pendingUpdate?.VersionTag, update.VersionTag, StringComparison.OrdinalIgnoreCase);
+                            _pendingUpdate = update;
+                            AvailableUpdateVersionTag = update.VersionTag;
+                            if (isNewerTag)
+                            {
+                                IsUpdateBannerDismissed = false;
+                            }
+                            HasAvailableUpdate = true;
+                            UpdateStatusText = Loc.IsEnglish
+                                ? $"New version {update.VersionTag} available (current: v{AutoUpdateService.CurrentVersionString})"
+                                : $"Nueva versión {update.VersionTag} disponible (actual: v{AutoUpdateService.CurrentVersionString})";
+                        });
+                    }
+                }
+                await Task.Delay(TimeSpan.FromHours(4));
             }
         }
         catch { }
@@ -146,6 +174,8 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
             if (update is not null)
             {
                 _pendingUpdate = update;
+                AvailableUpdateVersionTag = update.VersionTag;
+                IsUpdateBannerDismissed = false;
                 HasAvailableUpdate = true;
                 UpdateStatusText = Loc.IsEnglish
                     ? $"New version {update.VersionTag} available (current: v{AutoUpdateService.CurrentVersionString})"

@@ -297,6 +297,13 @@ public sealed partial class MainPage : Page
                 FluentMotion.AnimateTabCrossFade(target, slideY: 8f, durationMs: 175);
             }
         }
+        else if (e.PropertyName == nameof(MainPageViewModel.ShowUpdateBanner))
+        {
+            if (Vm.ShowUpdateBanner && UpdateAvailableBanner is not null)
+            {
+                FluentMotion.AnimateSlideInFromTop(UpdateAvailableBanner, distance: 14f, durationMs: 220);
+            }
+        }
         else if (e.PropertyName == nameof(MainPageViewModel.ShowFullScreenLogin))
         {
             UpdateFullScreenLoginLayout();

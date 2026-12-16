@@ -387,6 +387,8 @@ public static partial class Loc
         ["Tomar foto (cámara)…"] = "Take photo (camera)…",
         ["Buscar participantes…"] = "Search participants…",
         ["Fijar mensaje"] = "Pin message",
-        ["Desfijar mensaje"] = "Unpin message"
+        ["Desfijar mensaje"] = "Unpin message",
+        ["Actualizar ahora"] = "Update now",
+        ["Más tarde"] = "Later"
     };
 }
