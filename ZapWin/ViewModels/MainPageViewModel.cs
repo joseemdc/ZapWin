@@ -269,6 +269,17 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         }
         OnPropertyChanged(nameof(SelectedChatSubtitle));
         OnPropertyChanged(nameof(TitleBarSubtitle));
+        OnPropertyChanged(nameof(LoadOlderButtonText));
+        OnPropertyChanged(nameof(SelectedChatBlockButtonText));
+        OnPropertyChanged(nameof(SelectedChatMuteButtonText));
+        OnPropertyChanged(nameof(SelectedChatPinButtonText));
+        OnPropertyChanged(nameof(SelectedChatFavoriteButtonText));
+        OnPropertyChanged(nameof(SelectedChatArchiveButtonText));
+        UpdateProxyStatusNote();
+        RefreshLocalizedDefaultDeviceLabels();
+        foreach (var c in _allChats) c.NotifyLocalizationChanged();
+        foreach (var m in SelectedGroupMembers) m.NotifyLocalizationChanged();
+        PendingAttachment?.NotifyLocalizationChanged();
         LanguageChanged?.Invoke();
     }
 
@@ -633,9 +644,9 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
 
     public bool ShowLoadOlderHeaderButton => HasMoreOlderMessages || CanRequestPhoneOlderHistory || IsLoadingOlderMessages;
 
-    public string LoadOlderButtonText => IsLoadingOlderMessages
+    public string LoadOlderButtonText => Loc.T(IsLoadingOlderMessages
         ? (_isRequestingPhoneHistory ? "Solicitando historial anterior al teléfono…" : "Cargando mensajes anteriores…")
-        : (HasMoreOlderMessages ? "Cargar mensajes anteriores" : "Solicitar mensajes anteriores al teléfono");
+        : (HasMoreOlderMessages ? "Cargar mensajes anteriores" : "Solicitar mensajes anteriores al teléfono"));
 
     [ObservableProperty]
     public partial int SelectedChatDisappearingIndex { get; set; }
@@ -884,14 +895,14 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         return keywords.Contains(q, StringComparison.OrdinalIgnoreCase);
     }
 
-    public bool ShowSettingsConnectionCard => MatchesSettingsFilter("cuenta conexion motor whatsapp perfil nombre telefono bio editar foto estado cerrar sesion reconectar");
-    public bool ShowSettingsAppearanceCard => MatchesSettingsFilter("apariencia tema claro oscuro sistema fondo pantalla chat wallpaper");
-    public bool ShowSettingsChatsCard => MatchesSettingsFilter("chats enter envia descarga automatica archivos mantener archivados gif gifs klipy api key");
-    public bool ShowSettingsDevicesCard => MatchesSettingsFilter("dispositivos audio video microfono altavoz auriculares camara webcam llamadas voip");
-    public bool ShowSettingsProxyCard => MatchesSettingsFilter("red proxy socks5 socks5h http conexion servidor");
-    public bool ShowSettingsTranslationCard => MatchesSettingsFilter("traduccion traducir idioma idiomas local offline modelos onnx ingles espanol frances aleman italiano");
-    public bool ShowSettingsNotificationsCard => MatchesSettingsFilter("notificaciones windows sonido tono volumen bandeja iniciar sistema contenido vista previa");
-    public bool ShowSettingsPrivacyCard => MatchesSettingsFilter("privacidad pin bloqueo lectura confirmaciones tick escribiendo ultima vez linea foto info grupos bloqueados");
+    public bool ShowSettingsConnectionCard => MatchesSettingsFilter("cuenta conexion motor whatsapp perfil nombre telefono bio editar foto estado cerrar sesion reconectar account connection engine profile name phone edit photo status about logout reconnect");
+    public bool ShowSettingsAppearanceCard => MatchesSettingsFilter("apariencia tema claro oscuro sistema fondo pantalla chat wallpaper appearance theme light dark system backdrop mica acrylic");
+    public bool ShowSettingsChatsCard => MatchesSettingsFilter("chats enter envia descarga automatica archivos mantener archivados gif gifs klipy api key send auto download keep archived");
+    public bool ShowSettingsDevicesCard => MatchesSettingsFilter("dispositivos audio video microfono altavoz auriculares camara webcam llamadas voip devices microphone speaker headphones camera calls");
+    public bool ShowSettingsProxyCard => MatchesSettingsFilter("red proxy socks5 socks5h http conexion servidor network connection server");
+    public bool ShowSettingsTranslationCard => MatchesSettingsFilter("traduccion traducir idioma idiomas local offline modelos onnx ingles espanol frances aleman italiano translation translate language models english spanish");
+    public bool ShowSettingsNotificationsCard => MatchesSettingsFilter("notificaciones windows sonido tono volumen bandeja iniciar sistema contenido vista previa notifications sound tray startup preview");
+    public bool ShowSettingsPrivacyCard => MatchesSettingsFilter("privacidad pin bloqueo lectura confirmaciones tick escribiendo ultima vez linea foto info grupos bloqueados privacy lock read receipts typing last seen online blocked");
     public bool ShowSettingsFilesCard => MatchesSettingsFilter("archivos almacenamiento espacio descargas carpeta cache multimedia imagenes videos stickers documentos base de datos registro log");
     public bool ShowSettingsExperimentalCard => MatchesSettingsFilter("experimental material ventana mica alt acrylic acrilico transparencia fondo blur efecto");
     public bool ShowSettingsAboutCard => MatchesSettingsFilter("acerca zapwin zapfast atajos teclado version");
@@ -1033,11 +1044,11 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     public bool ShowSelectedGroupAdminControls => SelectedChat is { IsGroup: true } && IsSelectedChatMeAdmin;
     public bool HasGroupMembers => SelectedGroupMembers.Count > 0;
     public bool HasGroupDescription => !string.IsNullOrWhiteSpace(SelectedGroupDescription);
-    public string SelectedChatBlockButtonText => SelectedChat?.BlockButtonText ?? "Bloquear contacto";
-    public string SelectedChatMuteButtonText => SelectedChat?.MuteMenuText ?? "Silenciar chat";
-    public string SelectedChatPinButtonText => SelectedChat?.PinMenuText ?? "Fijar arriba";
-    public string SelectedChatFavoriteButtonText => SelectedChat?.FavoriteMenuText ?? "Añadir a favoritos";
-    public string SelectedChatArchiveButtonText => SelectedChat?.ArchiveMenuText ?? "Archivar";
+    public string SelectedChatBlockButtonText => SelectedChat?.BlockButtonText ?? Loc.T("Bloquear contacto");
+    public string SelectedChatMuteButtonText => SelectedChat?.MuteMenuText ?? Loc.T("Silenciar chat");
+    public string SelectedChatPinButtonText => SelectedChat?.PinMenuText ?? Loc.T("Fijar arriba");
+    public string SelectedChatFavoriteButtonText => SelectedChat?.FavoriteMenuText ?? Loc.T("Añadir a favoritos");
+    public string SelectedChatArchiveButtonText => SelectedChat?.ArchiveMenuText ?? Loc.T("Archivar");
     public string SelectedChatPhoneOrJid => SelectedChat?.PhoneOrJidLabel ?? string.Empty;
     public bool HasSelectedChatPhone => SelectedChat is not null && !SelectedChat.IsGroup && !string.IsNullOrWhiteSpace(SelectedChat.PhoneOrJidLabel);
     public string CallMuteGlyph => IsCallMuted ? "\uE74F" : "\uE720";
@@ -1258,9 +1269,8 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         RefreshTranslationModelsSummary();
         KlipyApiKey = _settings.Data.KlipyApiKey ?? string.Empty;
         ProxyUrlInput = _settings.Data.ProxyUrl ?? string.Empty;
-        ProxyStatusNote = string.IsNullOrWhiteSpace(ProxyUrlInput)
-            ? "Conexión directa (sin proxy)"
-            : $"Proxy activo: {ProxyUrlInput}";
+        UpdateProxyStatusNote();
+        RefreshLocalizedDefaultDeviceLabels();
         _videoCall.SetPreferredCamera(_settings.Data.PreferredCameraId);
         _ = RefreshAvailableCamerasAsync();
         if (string.IsNullOrWhiteSpace(_settings.Data.KlipyCustomerId))
@@ -2582,7 +2592,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         ClearError();
         if (IsDemoMode)
         {
-            await StartCallByChatIdAsync("calllink:demo", "Enlace de llamada", isVideo);
+            await StartCallByChatIdAsync("calllink:demo", Loc.T("Enlace de llamada"), isVideo);
             return;
         }
         await _core.JoinCallLinkAsync(clean, isVideo);
@@ -5243,7 +5253,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     public void ShowNotice(string message)
     {
         if (string.IsNullOrWhiteSpace(message)) return;
-        NoticeBannerMessage = message.Trim();
+        NoticeBannerMessage = Loc.T(message.Trim());
         HasNotice = true;
         int gen = ++_noticeGeneration;
         _ = Task.Run(async () =>
@@ -5340,12 +5350,32 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         ProxyUrlInput = clean;
         _settings.Data.ProxyUrl = clean;
         _settings.Save();
-        ProxyStatusNote = string.IsNullOrEmpty(clean)
-            ? "Conexión directa (sin proxy)"
-            : $"Proxy activo: {clean}";
+        UpdateProxyStatusNote();
         if (!IsDemoMode && _core.IsRunning)
         {
             await _core.SetProxyAsync(clean);
+        }
+    }
+
+    private void UpdateProxyStatusNote()
+    {
+        ProxyStatusNote = string.IsNullOrWhiteSpace(_settings.Data.ProxyUrl)
+            ? Loc.T("Conexión directa (sin proxy)")
+            : (Loc.IsEnglish ? $"Active proxy: {_settings.Data.ProxyUrl}" : $"Proxy activo: {_settings.Data.ProxyUrl}");
+    }
+
+    private void RefreshLocalizedDefaultDeviceLabels()
+    {
+        _isSyncingAudioVideoDevices = true;
+        try
+        {
+            if (AvailableMicrophones.Count > 0) AvailableMicrophones[0] = Loc.T("Predeterminado del sistema");
+            if (AvailableSpeakers.Count > 0) AvailableSpeakers[0] = Loc.T("Predeterminado del sistema");
+            if (AvailableCameras.Count > 0) AvailableCameras[0] = Loc.T("Predeterminada del sistema");
+        }
+        finally
+        {
+            _isSyncingAudioVideoDevices = false;
         }
     }
 
@@ -5376,7 +5406,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                 _cameraDevices.Clear();
                 _cameraDevices.AddRange(cams);
                 AvailableCameras.Clear();
-                AvailableCameras.Add("Predeterminada del sistema");
+                AvailableCameras.Add(Loc.T("Predeterminada del sistema"));
                 int selectedIdx = 0;
                 var prefId = _settings.Data.PreferredCameraId;
                 for (int i = 0; i < cams.Count; i++)
@@ -5551,7 +5581,9 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         // Demo mode fallback
         var transcript = BuildExportTranscript();
         await File.WriteAllTextAsync(outputPath, transcript, Encoding.UTF8);
-        ShowNotice($"Chat exportado a {Path.GetFileName(outputPath)}.");
+        ShowNotice(Loc.IsEnglish
+            ? $"Chat exported to {Path.GetFileName(outputPath)}."
+            : $"Chat exportado a {Path.GetFileName(outputPath)}.");
     }
 
     [RelayCommand]
@@ -7966,13 +7998,19 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                     break;
 
                 case "sticker_pack_imported":
-                    ShowNotice($"Pack «{ev.PackName ?? "Stickers"}» importado ({ev.Count} stickers).");
+                    ShowNotice(Loc.IsEnglish
+                        ? $"Pack \"{ev.PackName ?? "Stickers"}\" imported ({ev.Count} stickers)."
+                        : $"Pack «{ev.PackName ?? "Stickers"}» importado ({ev.Count} stickers).");
                     break;
 
                 case "chat_exported":
                     ShowNotice(ev.MediaCount > 0
-                        ? $"Chat exportado ({ev.MessageCount:N0} mensajes y {ev.MediaCount:N0} archivos)."
-                        : $"Chat exportado ({ev.MessageCount:N0} mensajes).");
+                        ? (Loc.IsEnglish
+                            ? $"Chat exported ({ev.MessageCount:N0} messages and {ev.MediaCount:N0} media files)."
+                            : $"Chat exportado ({ev.MessageCount:N0} mensajes y {ev.MediaCount:N0} archivos).")
+                        : (Loc.IsEnglish
+                            ? $"Chat exported ({ev.MessageCount:N0} messages)."
+                            : $"Chat exportado ({ev.MessageCount:N0} mensajes)."));
                     break;
 
                 case "notice":
@@ -7990,7 +8028,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         try
         {
             AvailableMicrophones.Clear();
-            AvailableMicrophones.Add("Predeterminado del sistema");
+            AvailableMicrophones.Add(Loc.T("Predeterminado del sistema"));
             int micIdx = 0;
             var prefMic = _settings.Data.PreferredMicrophone;
             if (mics is not null)
@@ -8007,7 +8045,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
             SelectedMicrophoneIndex = micIdx;
 
             AvailableSpeakers.Clear();
-            AvailableSpeakers.Add("Predeterminado del sistema");
+            AvailableSpeakers.Add(Loc.T("Predeterminado del sistema"));
             int spkIdx = 0;
             var prefSpk = _settings.Data.PreferredSpeaker;
             if (speakers is not null)
@@ -8550,7 +8588,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
 
     public void ShowError(string message)
     {
-        ErrorBannerMessage = message;
+        ErrorBannerMessage = Loc.T(message);
         HasError = true;
     }
 
@@ -8609,9 +8647,11 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
             var top = names.Take(3).ToList();
             var listStr = string.Join(", ", top) + (names.Count > 3 ? $" +{names.Count - 3}" : string.Empty);
             int totalWithMe = names.Count + 1;
-            return $"{totalWithMe} en llamada · {listStr}";
+            return Loc.IsEnglish ? $"{totalWithMe} in call · {listStr}" : $"{totalWithMe} en llamada · {listStr}";
         }
-        return count > 0 ? $"{count + 1} en llamada grupal" : "Llamada grupal";
+        return count > 0
+            ? (Loc.IsEnglish ? $"{count + 1} in group call" : $"{count + 1} en llamada grupal")
+            : Loc.T("Llamada grupal");
     }
 
     private CallEntryItem MapCallEntry(CallEntryDto dto) => new()
@@ -8992,8 +9032,8 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                 var created = DateTimeOffset.FromUnixTimeSeconds(info.CreationTime.Value).ToLocalTime();
                 metaParts.Add($"Creado el {created:dd/MM/yyyy}");
             }
-            if (info.IsAnnouncement) metaParts.Add("Solo admins envían mensajes");
-            if (info.IsLocked) metaParts.Add("Solo admins editan info");
+            if (info.IsAnnouncement) metaParts.Add(Loc.T("Solo admins envían mensajes"));
+            if (info.IsLocked) metaParts.Add(Loc.T("Solo admins editan info"));
             SelectedGroupMetaText = metaParts.Count > 0 ? string.Join(" · ", metaParts) : string.Empty;
         }
 
@@ -9146,7 +9186,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                 }
             }
             IsAccountPrivacyLoaded = true;
-            AccountPrivacyNote = "Sincronizado en tiempo real con tu cuenta de WhatsApp.";
+            AccountPrivacyNote = Loc.T("Sincronizado en tiempo real con tu cuenta de WhatsApp.");
             OnPropertyChanged(nameof(CanEditAccountPrivacy));
         }
         finally

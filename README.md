@@ -48,12 +48,12 @@
 
 | Area | What you can do |
 |---|---|
-| **Windows 11 Design** | Native **Mica** and **Acrylic** backdrops (with adjustable opacity), GPU-blurred floating header and composer bars, Light / Dark / System themes, and custom chat wallpapers. |
-| **Full Messaging** | Rich text formatting, quoted replies, grouped reactions with sender details, edits, deletes, forwards, group `@mentions`, interactive polls, starred messages, and an animated in-chat *typing / recording* bubble with group avatars. |
-| **Media & Creators** | Photos, **visual video trimmer with timeline** (send as video or GIF), **sticker studio** (image, GIF, or video with audio and custom EXIF pack/author metadata), voice notes with waveform & pause/preview, PDF first-page previews, location maps, and an inline YouTube mini-player. |
-| **Calls & Sections** | End-to-end encrypted voice and video calls, **Communities**, **Channels**, 24-hour **Statuses**, and global search split across chats and messages. |
-| **Windows Integration** | Interactive toast notifications with media previews and quick reply, Do Not Disturb & muted/archived chat awareness, system tray icon, taskbar unread badge, and optional launch at startup. |
-| **Privacy & Accounts** | Multiple isolated local accounts, quick PIN lock (`Ctrl+L`), storage analyzer, and chat export. Everything stays locally on your PC. |
+| **Windows 11 Design** | Native **Mica** and **Acrylic** backdrops (with adjustable opacity), GPU-blurred floating header and composer bars, Light / Dark / System themes, custom chat wallpapers, and instant English / Spanish UI switching. |
+| **Full Messaging** | Rich text formatting, quoted replies with media thumbnails, grouped reactions with sender details, pinned messages, favorite chats synced with mobile, edits, deletes, forwards, group `@mentions` (including `@all`), interactive polls, starred messages, on-demand older history loading, and an animated in-chat *typing / recording* bubble. |
+| **Media & Creators** | Photos with **interactive crop & rotate**, **visual video trimmer with timeline** (send as video or GIF), **sticker studio** + `.wastickers` / `.zip` / Signal sticker pack importer, voice notes with interactive waveform scrubbing & pause/preview, PDF first-page previews, location maps, and an inline YouTube mini-player. |
+| **Calls & Sections** | End-to-end encrypted **1:1 and group voice & video calls**, `call.whatsapp.com` call links, floating call window with draggable PiP & screen sharing, selectable mic / speaker / camera, **Communities**, **Channels**, 24-hour **Statuses**, and global search split across chats and messages. |
+| **Groups & Contacts** | Full group administration (subject, description, group icon, member roles & permissions), profile editing (display name, about, avatar), and WhatsApp-synced contact saving. |
+| **Windows & Privacy** | Interactive toast notifications with media previews and quick reply, automatic background presence handoff so mobile notifications stay reliable, seamless in-app auto-updates, HTTP CONNECT & SOCKS5/5h proxy support, multiple isolated local accounts, quick PIN lock (`Ctrl+L`), storage analyzer, and `.txt` / `.zip` chat export. |
 
 ## Install
 

@@ -54,8 +54,10 @@ public sealed class PendingAttachment : ObservableObject
         FileName.EndsWith(".avi", StringComparison.OrdinalIgnoreCase));
     public bool SupportsViewOnce => IsImage || IsVideo;
     public string KindLabel => IsImage
-        ? (IsEditedImage ? "Foto adjunta (editada)" : "Foto adjunta")
-        : (IsVideo ? "Vídeo adjunto" : "Documento adjunto");
+        ? (IsEditedImage ? Services.Loc.T("Foto adjunta (editada)") : Services.Loc.T("Foto adjunta"))
+        : (IsVideo ? Services.Loc.T("Vídeo adjunto") : Services.Loc.T("Documento adjunto"));
+
+    public void NotifyLocalizationChanged() => OnPropertyChanged(nameof(KindLabel));
 
     public static string FormatBytes(long bytes)
     {
@@ -771,8 +773,9 @@ public sealed class GroupMemberItem : ObservableObject
     public string RoleLabel => IsAdmin ? "Admin" : string.Empty;
     public bool IsMe { get; init; }
     public bool CanManageAsAdmin { get; init; }
-    public string AdminToggleText => IsAdmin ? "Quitar admin del grupo" : "Hacer admin del grupo";
+    public string AdminToggleText => Services.Loc.T(IsAdmin ? "Quitar admin del grupo" : "Hacer admin del grupo");
     public string AdminToggleAction => IsAdmin ? "demote" : "promote";
+    public void NotifyLocalizationChanged() => OnPropertyChanged(nameof(AdminToggleText));
 
     public string PhoneLabel
     {
@@ -939,11 +942,20 @@ public sealed partial class ChatItem : ObservableObject
             return LastMessage;
         }
     }
-    public string PinMenuText => IsPinned ? "Desfijar chat" : "Fijar chat";
-    public string FavoriteMenuText => IsFavorite ? "Quitar de favoritos" : "Añadir a favoritos";
-    public string ArchiveMenuText => IsArchived ? "Desarchivar chat" : "Archivar chat";
-    public string MuteMenuText => IsMuted ? "Activar notificaciones" : "Silenciar chat";
-    public string BlockButtonText => IsBlocked ? "Desbloquear contacto" : "Bloquear contacto";
+    public string PinMenuText => Services.Loc.T(IsPinned ? "Desfijar chat" : "Fijar chat");
+    public string FavoriteMenuText => Services.Loc.T(IsFavorite ? "Quitar de favoritos" : "Añadir a favoritos");
+    public string ArchiveMenuText => Services.Loc.T(IsArchived ? "Desarchivar chat" : "Archivar chat");
+    public string MuteMenuText => Services.Loc.T(IsMuted ? "Activar notificaciones" : "Silenciar chat");
+    public string BlockButtonText => Services.Loc.T(IsBlocked ? "Desbloquear contacto" : "Bloquear contacto");
+
+    public void NotifyLocalizationChanged()
+    {
+        OnPropertyChanged(nameof(PinMenuText));
+        OnPropertyChanged(nameof(FavoriteMenuText));
+        OnPropertyChanged(nameof(ArchiveMenuText));
+        OnPropertyChanged(nameof(MuteMenuText));
+        OnPropertyChanged(nameof(BlockButtonText));
+    }
     public string PhoneOrJidLabel =>
         Id.EndsWith("@newsletter", StringComparison.OrdinalIgnoreCase)
             ? "Canal de difusión"

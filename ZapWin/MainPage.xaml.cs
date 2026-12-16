@@ -2201,8 +2201,8 @@ public sealed partial class MainPage : Page
                 SuggestedStartLocation = PickerLocationId.DocumentsLibrary,
                 SuggestedFileName = $"ZapWin_{safeName}"
             };
-            picker.FileTypeChoices.Add("Archivo de texto (.txt)", [".txt"]);
-            picker.FileTypeChoices.Add("Archivo ZIP con multimedia (.zip)", [".zip"]);
+            picker.FileTypeChoices.Add(Loc.IsEnglish ? "Text file (.txt)" : "Archivo de texto (.txt)", [".txt"]);
+            picker.FileTypeChoices.Add(Loc.IsEnglish ? "ZIP archive with media (.zip)" : "Archivo ZIP con multimedia (.zip)", [".zip"]);
             InitializeWithWindow.Initialize(picker, App.WindowHandle);
             var file = await picker.PickSaveFileAsync();
             if (file is not null && !string.IsNullOrEmpty(file.Path))
@@ -2213,7 +2213,7 @@ public sealed partial class MainPage : Page
         }
         catch (Exception ex)
         {
-            Vm.ShowError($"No se pudo exportar el chat: {ex.Message}");
+            Vm.ShowError(Loc.IsEnglish ? $"Could not export chat: {ex.Message}" : $"No se pudo exportar el chat: {ex.Message}");
         }
     }
 
@@ -4103,11 +4103,11 @@ public sealed partial class MainPage : Page
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
-            Title = "Nuevo chat",
+            Title = Loc.T("Nuevo chat"),
             Content = panel,
-            PrimaryButtonText = "Abrir chat",
-            SecondaryButtonText = "Guardar nuevo contacto…",
-            CloseButtonText = "Cancelar",
+            PrimaryButtonText = Loc.T("Abrir chat"),
+            SecondaryButtonText = Loc.T("Guardar nuevo contacto…"),
+            CloseButtonText = Loc.T("Cancelar"),
             DefaultButton = ContentDialogButton.Primary
         };
 
@@ -4377,10 +4377,12 @@ public sealed partial class MainPage : Page
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
-            Title = $"¿Eliminar «{chat.Name}»?",
-            Content = "Se eliminarán todos los mensajes de este chat en ZapWin y se sincronizará la eliminación con tu teléfono.",
-            PrimaryButtonText = "Eliminar chat",
-            CloseButtonText = "Cancelar",
+            Title = Loc.IsEnglish ? $"Delete \"{chat.Name}\"?" : $"¿Eliminar «{chat.Name}»?",
+            Content = Loc.IsEnglish
+                ? "All messages in this chat will be deleted from ZapWin and synced with your phone."
+                : "Se eliminarán todos los mensajes de este chat en ZapWin y se sincronizará la eliminación con tu teléfono.",
+            PrimaryButtonText = Loc.T("Eliminar chat"),
+            CloseButtonText = Loc.T("Cancelar"),
             DefaultButton = ContentDialogButton.Close
         };
         if (await dialog.ShowAsync() == ContentDialogResult.Primary)
@@ -4398,11 +4400,13 @@ public sealed partial class MainPage : Page
             var dlg = new ContentDialog
             {
                 XamlRoot = XamlRoot,
-                Title = isVideo ? "Unirse a videollamada de WhatsApp" : "Unirse a llamada de WhatsApp",
-                Content = $"¿Quieres unirte directamente en ZapWin a este enlace?\n{raw}",
-                PrimaryButtonText = isVideo ? "Unirse con vídeo" : "Unirse con voz",
-                SecondaryButtonText = "Abrir en navegador",
-                CloseButtonText = "Cancelar",
+                Title = Loc.T(isVideo ? "Unirse a videollamada de WhatsApp" : "Unirse a llamada de WhatsApp"),
+                Content = Loc.IsEnglish
+                    ? $"Do you want to join this call link directly in ZapWin?\n{raw}"
+                    : $"¿Quieres unirte directamente en ZapWin a este enlace?\n{raw}",
+                PrimaryButtonText = Loc.T(isVideo ? "Unirse con vídeo" : "Unirse con voz"),
+                SecondaryButtonText = Loc.T("Abrir en navegador"),
+                CloseButtonText = Loc.T("Cancelar"),
                 DefaultButton = ContentDialogButton.Primary
             };
             var res = await dlg.ShowAsync();
@@ -4423,10 +4427,10 @@ public sealed partial class MainPage : Page
             var dlg = new ContentDialog
             {
                 XamlRoot = XamlRoot,
-                Title = "Importar pack de stickers de Signal",
-                Content = "¿Quieres descargar e importar este pack de stickers en ZapWin?",
-                PrimaryButtonText = "Importar pack",
-                CloseButtonText = "Cancelar",
+                Title = Loc.T("Importar pack de stickers de Signal"),
+                Content = Loc.T("¿Quieres descargar e importar este pack de stickers en ZapWin?"),
+                PrimaryButtonText = Loc.T("Importar pack"),
+                CloseButtonText = Loc.T("Cancelar"),
                 DefaultButton = ContentDialogButton.Primary
             };
             if (await dlg.ShowAsync() == ContentDialogResult.Primary)
@@ -4443,17 +4447,17 @@ public sealed partial class MainPage : Page
     {
         var linkBox = new TextBox
         {
-            Header = "Enlace o código de llamada de WhatsApp",
-            PlaceholderText = "https://call.whatsapp.com/video/… o https://call.whatsapp.com/voice/…"
+            Header = Loc.T("Enlace o código de llamada de WhatsApp"),
+            PlaceholderText = Loc.T("https://call.whatsapp.com/video/… o https://call.whatsapp.com/voice/…")
         };
         var modeCombo = new ComboBox
         {
-            Header = "Modo de llamada",
+            Header = Loc.T("Modo de llamada"),
             HorizontalAlignment = HorizontalAlignment.Stretch,
             SelectedIndex = 0
         };
-        modeCombo.Items.Add("Llamada de voz");
-        modeCombo.Items.Add("Videollamada");
+        modeCombo.Items.Add(Loc.T("Llamada de voz"));
+        modeCombo.Items.Add(Loc.T("Videollamada"));
 
         linkBox.TextChanged += (_, _) =>
         {
@@ -4471,10 +4475,10 @@ public sealed partial class MainPage : Page
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
-            Title = "Unirse a llamada con enlace",
+            Title = Loc.T("Unirse a llamada con enlace"),
             Content = panel,
-            PrimaryButtonText = "Unirse ahora",
-            CloseButtonText = "Cancelar",
+            PrimaryButtonText = Loc.T("Unirse ahora"),
+            CloseButtonText = Loc.T("Cancelar"),
             DefaultButton = ContentDialogButton.Primary
         };
 
@@ -4499,7 +4503,9 @@ public sealed partial class MainPage : Page
         }
         catch (Exception ex)
         {
-            Vm.ShowError($"No se pudo elegir la imagen de perfil: {ex.Message}");
+            Vm.ShowError(Loc.IsEnglish
+                ? $"Could not pick profile picture: {ex.Message}"
+                : $"No se pudo elegir la imagen de perfil: {ex.Message}");
         }
     }
 
@@ -4512,7 +4518,7 @@ public sealed partial class MainPage : Page
     {
         if (Vm.SelectedChat is null || Vm.SelectedChat.IsGroup) return;
         var initialPhone = Vm.SelectedChat.Phone ?? Vm.SelectedChat.Id;
-        var initialName = Vm.SelectedChat.Name.StartsWith('+') || Vm.SelectedChat.Name == "Contacto"
+        var initialName = Vm.SelectedChat.Name.StartsWith('+') || Vm.SelectedChat.Name is "Contacto" or "Contact"
             ? string.Empty
             : Vm.SelectedChat.Name;
         await OpenSaveContactDialogAsync(initialPhone, initialName);
@@ -4522,15 +4528,15 @@ public sealed partial class MainPage : Page
     {
         var phoneBox = new TextBox
         {
-            Header = "Número con prefijo internacional o JID",
-            PlaceholderText = "Ej. +34 612 345 678",
+            Header = Loc.T("Número con prefijo internacional o JID"),
+            PlaceholderText = Loc.T("Ej. +34 612 345 678"),
             Text = initialPhoneOrJid
         };
         var nameBox = new TextBox
         {
             FontFamily = new FontFamily("Segoe UI, Segoe UI Emoji"),
-            Header = "Nombre completo del contacto",
-            PlaceholderText = "Ej. María López",
+            Header = Loc.T("Nombre completo del contacto"),
+            PlaceholderText = Loc.T("Ej. María López"),
             Text = initialName
         };
         var panel = new StackPanel { Spacing = 12, Width = 380 };
@@ -4540,10 +4546,10 @@ public sealed partial class MainPage : Page
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
-            Title = "Guardar contacto en WhatsApp",
+            Title = Loc.T("Guardar contacto en WhatsApp"),
             Content = panel,
-            PrimaryButtonText = "Guardar contacto",
-            CloseButtonText = "Cancelar",
+            PrimaryButtonText = Loc.T("Guardar contacto"),
+            CloseButtonText = Loc.T("Cancelar"),
             DefaultButton = ContentDialogButton.Primary
         };
 
@@ -4564,17 +4570,17 @@ public sealed partial class MainPage : Page
         var nameBox = new TextBox
         {
             FontFamily = new FontFamily("Segoe UI, Segoe UI Emoji"),
-            Header = "Nombre del grupo",
+            Header = Loc.T("Nombre del grupo"),
             Text = chat.Name,
             MaxLength = 100
         };
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
-            Title = "Editar nombre del grupo",
+            Title = Loc.T("Editar nombre del grupo"),
             Content = nameBox,
-            PrimaryButtonText = "Guardar",
-            CloseButtonText = "Cancelar",
+            PrimaryButtonText = Loc.T("Guardar"),
+            CloseButtonText = Loc.T("Cancelar"),
             DefaultButton = ContentDialogButton.Primary
         };
         if (await dialog.ShowAsync() == ContentDialogResult.Primary && !string.IsNullOrWhiteSpace(nameBox.Text))
@@ -4589,8 +4595,8 @@ public sealed partial class MainPage : Page
         var descBox = new TextBox
         {
             FontFamily = new FontFamily("Segoe UI, Segoe UI Emoji"),
-            Header = "Descripción del grupo",
-            PlaceholderText = "Añade una descripción para los participantes…",
+            Header = Loc.T("Descripción del grupo"),
+            PlaceholderText = Loc.T("Añade una descripción para los participantes…"),
             Text = Vm.SelectedGroupDescription,
             AcceptsReturn = true,
             TextWrapping = TextWrapping.Wrap,
@@ -4599,10 +4605,10 @@ public sealed partial class MainPage : Page
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
-            Title = "Editar descripción del grupo",
+            Title = Loc.T("Editar descripción del grupo"),
             Content = descBox,
-            PrimaryButtonText = "Guardar",
-            CloseButtonText = "Cancelar",
+            PrimaryButtonText = Loc.T("Guardar"),
+            CloseButtonText = Loc.T("Cancelar"),
             DefaultButton = ContentDialogButton.Primary
         };
         if (await dialog.ShowAsync() == ContentDialogResult.Primary)
@@ -4627,7 +4633,9 @@ public sealed partial class MainPage : Page
         }
         catch (Exception ex)
         {
-            Vm.ShowError($"No se pudo elegir la imagen del grupo: {ex.Message}");
+            Vm.ShowError(Loc.IsEnglish
+                ? $"Could not pick group photo: {ex.Message}"
+                : $"No se pudo elegir la imagen del grupo: {ex.Message}");
         }
     }
 
@@ -4637,10 +4645,12 @@ public sealed partial class MainPage : Page
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
-            Title = "Quitar foto del grupo",
-            Content = $"¿Seguro que quieres eliminar la imagen de perfil de «{chat.Name}»?",
-            PrimaryButtonText = "Quitar foto",
-            CloseButtonText = "Cancelar",
+            Title = Loc.T("Quitar foto del grupo"),
+            Content = Loc.IsEnglish
+                ? $"Are you sure you want to remove the group icon for \"{chat.Name}\"?"
+                : $"¿Seguro que quieres eliminar la imagen de perfil de «{chat.Name}»?",
+            PrimaryButtonText = Loc.T("Quitar foto"),
+            CloseButtonText = Loc.T("Cancelar"),
             DefaultButton = ContentDialogButton.Close
         };
         if (await dialog.ShowAsync() == ContentDialogResult.Primary)
@@ -4660,8 +4670,8 @@ public sealed partial class MainPage : Page
 
         var phoneOrSearchBox = new TextBox
         {
-            Header = "Buscar contacto o escribir número (+34…)",
-            PlaceholderText = "Filtra contactos o escribe un teléfono…"
+            Header = Loc.T("Buscar contacto o escribir número (+34…)"),
+            PlaceholderText = Loc.T("Filtra contactos o escribe un teléfono…")
         };
         var contactsList = new ListView
         {
@@ -4686,10 +4696,10 @@ public sealed partial class MainPage : Page
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
-            Title = "Añadir participantes al grupo",
+            Title = Loc.T("Añadir participantes al grupo"),
             Content = panel,
-            PrimaryButtonText = "Añadir",
-            CloseButtonText = "Cancelar",
+            PrimaryButtonText = Loc.T("Añadir"),
+            CloseButtonText = Loc.T("Cancelar"),
             DefaultButton = ContentDialogButton.Primary
         };
 
@@ -4724,10 +4734,10 @@ public sealed partial class MainPage : Page
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
-            Title = $"¿Expulsar a «{member.Name}»?",
-            Content = "Este participante será eliminado del grupo.",
-            PrimaryButtonText = "Expulsar",
-            CloseButtonText = "Cancelar",
+            Title = Loc.IsEnglish ? $"Remove \"{member.Name}\"?" : $"¿Expulsar a «{member.Name}»?",
+            Content = Loc.T("Este participante será eliminado del grupo."),
+            PrimaryButtonText = Loc.T("Expulsar"),
+            CloseButtonText = Loc.T("Cancelar"),
             DefaultButton = ContentDialogButton.Close
         };
         if (await dialog.ShowAsync() == ContentDialogResult.Primary)
@@ -4741,12 +4751,12 @@ public sealed partial class MainPage : Page
         EmojiStickerFlyout.Hide();
         var sourceBox = new TextBox
         {
-            Header = "Enlace de Signal Stickers o ruta de archivo (.wastickers / .zip)",
+            Header = Loc.T("Enlace de Signal Stickers o ruta de archivo (.wastickers / .zip)"),
             PlaceholderText = "https://signal.art/addstickers/#pack_id=…&pack_key=…"
         };
         var pickFileBtn = new Button
         {
-            Content = "Elegir archivo .wastickers o .zip…"
+            Content = Loc.T("Elegir archivo .wastickers o .zip…")
         };
         pickFileBtn.Click += async (_, _) =>
         {
@@ -4772,7 +4782,7 @@ public sealed partial class MainPage : Page
             FontSize = 12,
             Opacity = 0.75,
             TextWrapping = TextWrapping.Wrap,
-            Text = "Compatible con archivos .wastickers, paquetes .zip con imágenes PNG/WebP y enlaces directos de signalstickers.org (signal.art/addstickers)."
+            Text = Loc.T("Compatible con archivos .wastickers, paquetes .zip con imágenes PNG/WebP y enlaces directos de signalstickers.org (signal.art/addstickers).")
         };
 
         var panel = new StackPanel { Spacing = 10, Width = 420 };
@@ -4783,10 +4793,10 @@ public sealed partial class MainPage : Page
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
-            Title = "Importar pack de stickers",
+            Title = Loc.T("Importar pack de stickers"),
             Content = panel,
-            PrimaryButtonText = "Importar pack",
-            CloseButtonText = "Cancelar",
+            PrimaryButtonText = Loc.T("Importar pack"),
+            CloseButtonText = Loc.T("Cancelar"),
             DefaultButton = ContentDialogButton.Primary
         };
 
@@ -4924,7 +4934,9 @@ public sealed partial class MainPage : Page
 
             int outW = Math.Max(1, (int)Math.Round(normW * imgPixelW));
             int outH = Math.Max(1, (int)Math.Round(normH * imgPixelH));
-            resLabel.Text = $"Tamaño resultante: {outW} × {outH} px · Arrastra las esquinas o el recuadro para recortar";
+            resLabel.Text = Loc.IsEnglish
+                ? $"Output size: {outW} × {outH} px · Drag the corners or box to crop"
+                : $"Tamaño resultante: {outW} × {outH} px · Arrastra las esquinas o el recuadro para recortar";
         }
 
         void ApplyAspectPreset(double? targetRatio)
@@ -4971,7 +4983,9 @@ public sealed partial class MainPage : Page
             }
             catch (Exception ex)
             {
-                Vm.ShowError($"No se pudo abrir la imagen para editar: {ex.Message}");
+                Vm.ShowError(Loc.IsEnglish
+                    ? $"Could not open image for editing: {ex.Message}"
+                    : $"No se pudo abrir la imagen para editar: {ex.Message}");
             }
         }
 
@@ -5064,9 +5078,9 @@ public sealed partial class MainPage : Page
         overlayCanvas.PointerReleased += (_, args) => EndDrag(args);
         overlayCanvas.PointerCaptureLost += (_, _) => dragMode = string.Empty;
 
-        var rotLeftBtn = new Button { Content = "↺ Girar -90°" };
-        var rotRightBtn = new Button { Content = "↻ Girar +90°" };
-        var resetBtn = new Button { Content = "Restablecer" };
+        var rotLeftBtn = new Button { Content = Loc.T("↺ Girar -90°") };
+        var rotRightBtn = new Button { Content = Loc.T("↻ Girar +90°") };
+        var resetBtn = new Button { Content = Loc.T("Restablecer") };
         rotLeftBtn.Click += async (_, _) => { rotationSteps = (rotationSteps + 3) % 4; await ReloadRotatedAsync(); };
         rotRightBtn.Click += async (_, _) => { rotationSteps = (rotationSteps + 1) % 4; await ReloadRotatedAsync(); };
         resetBtn.Click += async (_, _) =>
@@ -5098,7 +5112,7 @@ public sealed partial class MainPage : Page
             b.Click += (_, _) => ApplyAspectPreset(ratio);
             aspectRow.Children.Add(b);
         }
-        AddAspectBtn("Libre", null);
+        AddAspectBtn(Loc.T("Libre"), null);
         AddAspectBtn("1:1", 1.0);
         AddAspectBtn("4:3", 4.0 / 3.0);
         AddAspectBtn("16:9", 16.0 / 9.0);
@@ -5124,10 +5138,10 @@ public sealed partial class MainPage : Page
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
-            Title = "Recortar y girar imagen",
+            Title = Loc.T("Recortar y girar imagen"),
             Content = root,
-            PrimaryButtonText = "Aplicar",
-            CloseButtonText = "Cancelar",
+            PrimaryButtonText = Loc.T("Aplicar"),
+            CloseButtonText = Loc.T("Cancelar"),
             DefaultButton = ContentDialogButton.Primary
         };
 
@@ -5148,7 +5162,9 @@ public sealed partial class MainPage : Page
             }
             catch (Exception ex)
             {
-                Vm.ShowError($"No se pudo procesar la imagen: {ex.Message}");
+                Vm.ShowError(Loc.IsEnglish
+                    ? $"Could not process image: {ex.Message}"
+                    : $"No se pudo procesar la imagen: {ex.Message}");
             }
         }
         sbSource.Dispose();
