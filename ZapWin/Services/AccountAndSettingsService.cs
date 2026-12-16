@@ -82,6 +82,10 @@ public sealed class AppSettingsData
     [JsonPropertyName("recent_emojis")] public List<string> RecentEmojis { get; set; } = [];
     [JsonPropertyName("auto_translate_incoming")] public bool AutoTranslateIncoming { get; set; }
     [JsonPropertyName("translation_target_lang")] public string TranslationTargetLang { get; set; } = "es";
+    [JsonPropertyName("proxy_url")] public string ProxyUrl { get; set; } = string.Empty;
+    [JsonPropertyName("preferred_microphone")] public string PreferredMicrophone { get; set; } = string.Empty;
+    [JsonPropertyName("preferred_speaker")] public string PreferredSpeaker { get; set; } = string.Empty;
+    [JsonPropertyName("preferred_camera_id")] public string PreferredCameraId { get; set; } = string.Empty;
 }
 
 public sealed class AccountAndSettingsService

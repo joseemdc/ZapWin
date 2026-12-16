@@ -70,6 +70,13 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     private bool _deferChatListRefresh;
     private bool _chatListRefreshDirty;
     private readonly HashSet<string> _autoDownloadRequestedIds = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _markedPlayedMessageIds = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _phoneHistoryExhaustedChats = new(StringComparer.Ordinal);
+    private readonly List<CameraDeviceInfo> _cameraDevices = [];
+    private bool _isRequestingPhoneHistory;
+    private bool _isSyncingAudioVideoDevices;
+    private bool _isSyncingGroupPermissions;
+    private int _noticeGeneration;
     private CancellationTokenSource? _chatSwitchCts;
     private Microsoft.UI.Dispatching.DispatcherQueue? _dispatcher;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _callTimer;
@@ -430,6 +437,57 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     public partial bool HasError { get; set; }
 
     [ObservableProperty]
+    public partial string NoticeBannerMessage { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial bool HasNotice { get; set; }
+
+    [ObservableProperty]
+    public partial string MyProfileNameEdit { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial string MyProfileAboutEdit { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial bool IsSavingMyProfile { get; set; }
+
+    [ObservableProperty]
+    public partial string ProxyUrlInput { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial string ProxyStatusNote { get; set; } = "Conexión directa (sin proxy)";
+
+    public ObservableCollection<string> AvailableMicrophones { get; } = ["Predeterminado del sistema"];
+    public ObservableCollection<string> AvailableSpeakers { get; } = ["Predeterminado del sistema"];
+    public ObservableCollection<string> AvailableCameras { get; } = ["Predeterminada del sistema"];
+
+    [ObservableProperty]
+    public partial int SelectedMicrophoneIndex { get; set; }
+
+    [ObservableProperty]
+    public partial int SelectedSpeakerIndex { get; set; }
+
+    [ObservableProperty]
+    public partial int SelectedCameraIndex { get; set; }
+
+    [ObservableProperty]
+    public partial bool IsSelectedGroupLocked { get; set; }
+
+    [ObservableProperty]
+    public partial bool IsSelectedGroupAnnouncement { get; set; }
+
+    [ObservableProperty]
+    public partial bool ActiveCallIsGroup { get; set; }
+
+    [ObservableProperty]
+    public partial int ActiveCallParticipantCount { get; set; }
+
+    [ObservableProperty]
+    public partial string ActiveCallParticipantsSummary { get; set; } = string.Empty;
+
+    public bool HasActiveCallParticipantsSummary => !string.IsNullOrWhiteSpace(ActiveCallParticipantsSummary);
+
+    [ObservableProperty]
     public partial NavSection ActiveSection { get; set; } = NavSection.Chats;
 
     [ObservableProperty]
@@ -564,9 +622,20 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     [ObservableProperty]
     public partial bool ShowScrollToBottomButton { get; set; }
 
+    public bool CanRequestPhoneOlderHistory =>
+        !IsDemoMode &&
+        IsLiveConnected &&
+        SelectedChat is not null &&
+        !IsNonChatBroadcastOrChannel(SelectedChat.Id) &&
+        Messages.Count > 0 &&
+        !HasMoreOlderMessages &&
+        !_phoneHistoryExhaustedChats.Contains(SelectedChat.Id);
+
+    public bool ShowLoadOlderHeaderButton => HasMoreOlderMessages || CanRequestPhoneOlderHistory || IsLoadingOlderMessages;
+
     public string LoadOlderButtonText => IsLoadingOlderMessages
-        ? "Cargando mensajes del teléfono…"
-        : "Cargar mensajes anteriores";
+        ? (_isRequestingPhoneHistory ? "Solicitando historial anterior al teléfono…" : "Cargando mensajes anteriores…")
+        : (HasMoreOlderMessages ? "Cargar mensajes anteriores" : "Solicitar mensajes anteriores al teléfono");
 
     [ObservableProperty]
     public partial int SelectedChatDisappearingIndex { get; set; }
@@ -815,9 +884,11 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         return keywords.Contains(q, StringComparison.OrdinalIgnoreCase);
     }
 
-    public bool ShowSettingsConnectionCard => MatchesSettingsFilter("cuenta conexion motor whatsapp perfil nombre telefono bio cerrar sesion reconectar");
+    public bool ShowSettingsConnectionCard => MatchesSettingsFilter("cuenta conexion motor whatsapp perfil nombre telefono bio editar foto estado cerrar sesion reconectar");
     public bool ShowSettingsAppearanceCard => MatchesSettingsFilter("apariencia tema claro oscuro sistema fondo pantalla chat wallpaper");
     public bool ShowSettingsChatsCard => MatchesSettingsFilter("chats enter envia descarga automatica archivos mantener archivados gif gifs klipy api key");
+    public bool ShowSettingsDevicesCard => MatchesSettingsFilter("dispositivos audio video microfono altavoz auriculares camara webcam llamadas voip");
+    public bool ShowSettingsProxyCard => MatchesSettingsFilter("red proxy socks5 socks5h http conexion servidor");
     public bool ShowSettingsTranslationCard => MatchesSettingsFilter("traduccion traducir idioma idiomas local offline modelos onnx ingles espanol frances aleman italiano");
     public bool ShowSettingsNotificationsCard => MatchesSettingsFilter("notificaciones windows sonido tono volumen bandeja iniciar sistema contenido vista previa");
     public bool ShowSettingsPrivacyCard => MatchesSettingsFilter("privacidad pin bloqueo lectura confirmaciones tick escribiendo ultima vez linea foto info grupos bloqueados");
@@ -894,6 +965,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     public bool IsReplying => ReplyingTo is not null;
     public bool IsEditing => EditingMessage is not null;
     public bool HasPendingAttachment => PendingAttachment is not null;
+    public bool ShowPendingImageEditButton => PendingAttachment is { IsImage: true };
     public bool IsSendViewOnceEnabled => IsSendViewOnceChecked == true;
     public bool ShowAttachmentViewOnceToggle => PendingAttachment is not null && PendingAttachment.SupportsViewOnce;
     public bool HasLockError => !string.IsNullOrEmpty(LockErrorMessage);
@@ -954,14 +1026,17 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
             return "?";
         }
     }
-    public bool CanStartVoiceCall => SelectedChat is not null && !SelectedChat.IsGroup && string.IsNullOrEmpty(ActiveCallPhase) && (IsDemoMode || ConnectionState == ConnectionPhase.Connected);
+    public bool CanStartVoiceCall => SelectedChat is not null && !IsNonChatBroadcastOrChannel(SelectedChat.Id) && string.IsNullOrEmpty(ActiveCallPhase) && (IsDemoMode || ConnectionState == ConnectionPhase.Connected);
     public bool ShowSelectedChatBlockButton => SelectedChat is not null && !SelectedChat.IsGroup;
+    public bool ShowSelectedChatSaveContactButton => SelectedChat is not null && !SelectedChat.IsGroup && !IsNonChatBroadcastOrChannel(SelectedChat.Id);
     public bool ShowSelectedChatGroupInfo => SelectedChat is not null && SelectedChat.IsGroup;
+    public bool ShowSelectedGroupAdminControls => SelectedChat is { IsGroup: true } && IsSelectedChatMeAdmin;
     public bool HasGroupMembers => SelectedGroupMembers.Count > 0;
     public bool HasGroupDescription => !string.IsNullOrWhiteSpace(SelectedGroupDescription);
     public string SelectedChatBlockButtonText => SelectedChat?.BlockButtonText ?? "Bloquear contacto";
     public string SelectedChatMuteButtonText => SelectedChat?.MuteMenuText ?? "Silenciar chat";
     public string SelectedChatPinButtonText => SelectedChat?.PinMenuText ?? "Fijar arriba";
+    public string SelectedChatFavoriteButtonText => SelectedChat?.FavoriteMenuText ?? "Añadir a favoritos";
     public string SelectedChatArchiveButtonText => SelectedChat?.ArchiveMenuText ?? "Archivar";
     public string SelectedChatPhoneOrJid => SelectedChat?.PhoneOrJidLabel ?? string.Empty;
     public bool HasSelectedChatPhone => SelectedChat is not null && !SelectedChat.IsGroup && !string.IsNullOrWhiteSpace(SelectedChat.PhoneOrJidLabel);
@@ -1182,6 +1257,12 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         _translator.LoadCacheForAccount(_settings.GetActiveAccountDataDir());
         RefreshTranslationModelsSummary();
         KlipyApiKey = _settings.Data.KlipyApiKey ?? string.Empty;
+        ProxyUrlInput = _settings.Data.ProxyUrl ?? string.Empty;
+        ProxyStatusNote = string.IsNullOrWhiteSpace(ProxyUrlInput)
+            ? "Conexión directa (sin proxy)"
+            : $"Proxy activo: {ProxyUrlInput}";
+        _videoCall.SetPreferredCamera(_settings.Data.PreferredCameraId);
+        _ = RefreshAvailableCamerasAsync();
         if (string.IsNullOrWhiteSpace(_settings.Data.KlipyCustomerId))
         {
             _settings.Data.KlipyCustomerId = $"zapwin_{Guid.NewGuid():N}"[..20];
@@ -1226,7 +1307,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         _typingTimer.Start();
         _ = CheckForUpdatesBackgroundAsync();
 
-        var started = await _core.StartAsync(_settings.GetActiveAccountDataDir());
+        var started = await _core.StartAsync(_settings.GetActiveAccountDataDir(), _settings.Data.ProxyUrl);
         if (!started)
         {
             EnterDemoMode();
@@ -1235,6 +1316,8 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         else
         {
             await PushCorePreferencesAsync();
+            _ = _core.SetPreferredAudioDevicesAsync(_settings.Data.PreferredMicrophone, _settings.Data.PreferredSpeaker);
+            _ = _core.ListAudioDevicesAsync();
         }
     }
 
@@ -1643,7 +1726,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         UpdateTotalUnread();
         NotifyViewVisibility();
 
-        var started = await _core.StartAsync(_settings.GetActiveAccountDataDir());
+        var started = await _core.StartAsync(_settings.GetActiveAccountDataDir(), _settings.Data.ProxyUrl);
         if (!started)
         {
             ConnectionState = ConnectionPhase.Failed;
@@ -1654,6 +1737,8 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         else
         {
             await PushCorePreferencesAsync();
+            _ = _core.SetPreferredAudioDevicesAsync(_settings.Data.PreferredMicrophone, _settings.Data.PreferredSpeaker);
+            _ = _core.ListAudioDevicesAsync();
         }
     }
 
@@ -2478,15 +2563,38 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     [RelayCommand]
     public async Task StartVoiceCallAsync()
     {
-        if (SelectedChat is null || SelectedChat.IsGroup) return;
+        if (SelectedChat is null || IsNonChatBroadcastOrChannel(SelectedChat.Id)) return;
         await StartCallByChatIdAsync(SelectedChat.Id, SelectedChat.Name, isVideo: false);
     }
 
     [RelayCommand]
     public async Task StartVideoCallAsync()
     {
-        if (SelectedChat is null || SelectedChat.IsGroup) return;
+        if (SelectedChat is null || IsNonChatBroadcastOrChannel(SelectedChat.Id)) return;
         await StartCallByChatIdAsync(SelectedChat.Id, SelectedChat.Name, isVideo: true);
+    }
+
+    public async Task JoinCallLinkAsync(string linkOrToken, bool isVideo = false)
+    {
+        var clean = (linkOrToken ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(clean) || !string.IsNullOrEmpty(ActiveCallPhase)) return;
+        _audio.Stop();
+        ClearError();
+        if (IsDemoMode)
+        {
+            await StartCallByChatIdAsync("calllink:demo", "Enlace de llamada", isVideo);
+            return;
+        }
+        await _core.JoinCallLinkAsync(clean, isVideo);
+    }
+
+    public static (bool IsCallLink, bool IsVideo) TryDetectWhatsAppCallLink(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return (false, false);
+        if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri)) return (false, false);
+        if (!string.Equals(uri.Host, "call.whatsapp.com", StringComparison.OrdinalIgnoreCase)) return (false, false);
+        bool isVideo = uri.AbsolutePath.Contains("/video/", StringComparison.OrdinalIgnoreCase);
+        return (true, isVideo);
     }
 
     public async Task StartCallByChatIdAsync(string chatId, string peerName, bool isVideo = false)
@@ -3108,6 +3216,10 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         ActiveCallChatId = string.Empty;
         ActiveCallPeerName = string.Empty;
         ActiveCallIsVideo = false;
+        ActiveCallIsGroup = false;
+        ActiveCallParticipantCount = 0;
+        ActiveCallParticipantsSummary = string.Empty;
+        OnPropertyChanged(nameof(HasActiveCallParticipantsSummary));
         ActiveCallPhase = string.Empty;
         IsCallMuted = false;
         IsCallCameraEnabled = true;
@@ -3257,20 +3369,39 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         var chat = SelectedChat;
         if (chat is null || Messages.Count == 0 || IsDemoMode || IsLoadingOlderMessages) return;
 
-        IsLoadingOlderMessages = true;
         var targetChatId = chat.Id;
-        var oldestTs = Messages.Min(m => m.Timestamp);
-        await _core.LoadMessagesAsync(targetChatId, 40, oldestTs);
+        if (HasMoreOlderMessages)
+        {
+            _isRequestingPhoneHistory = false;
+            IsLoadingOlderMessages = true;
+            OnPropertyChanged(nameof(ShowLoadOlderHeaderButton));
+            var oldestTs = Messages.Min(m => m.Timestamp);
+            await _core.LoadMessagesAsync(targetChatId, 40, oldestTs);
+        }
+        else if (CanRequestPhoneOlderHistory)
+        {
+            _isRequestingPhoneHistory = true;
+            IsLoadingOlderMessages = true;
+            OnPropertyChanged(nameof(ShowLoadOlderHeaderButton));
+            await _core.FetchOlderMessagesAsync(targetChatId);
+        }
+        else
+        {
+            return;
+        }
 
         // Safety timeout: if the phone has no older messages left to send, stop spinner cleanly
+        int timeoutMs = _isRequestingPhoneHistory ? 15000 : 8000;
         _ = Task.Run(async () =>
         {
-            await Task.Delay(8000);
+            await Task.Delay(timeoutMs);
             RunOnUi(() =>
             {
                 if (IsLoadingOlderMessages && SelectedChat?.Id == targetChatId)
                 {
+                    _isRequestingPhoneHistory = false;
                     IsLoadingOlderMessages = false;
+                    OnPropertyChanged(nameof(ShowLoadOlderHeaderButton));
                 }
             });
         });
@@ -3360,6 +3491,8 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(ShowInfoMediaTab));
         OnPropertyChanged(nameof(ShowInfoDocsTab));
         OnPropertyChanged(nameof(ShowInfoLinksTab));
+        OnPropertyChanged(nameof(ShowSelectedChatSaveContactButton));
+        OnPropertyChanged(nameof(ShowSelectedGroupAdminControls));
     }
 
     partial void OnInfoMediaTabIndexChanged(int value)
@@ -3367,6 +3500,8 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(ShowInfoMediaTab));
         OnPropertyChanged(nameof(ShowInfoDocsTab));
         OnPropertyChanged(nameof(ShowInfoLinksTab));
+        OnPropertyChanged(nameof(ShowSelectedChatSaveContactButton));
+        OnPropertyChanged(nameof(ShowSelectedGroupAdminControls));
     }
 
     [RelayCommand]
@@ -3465,6 +3600,14 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         if (SelectedChat is null) return;
         await TogglePinChatAsync(SelectedChat);
         OnPropertyChanged(nameof(SelectedChatPinButtonText));
+    }
+
+    [RelayCommand]
+    public async Task ToggleFavoriteSelectedChatAsync()
+    {
+        if (SelectedChat is null) return;
+        await ToggleFavoriteChatAsync(SelectedChat);
+        OnPropertyChanged(nameof(SelectedChatFavoriteButtonText));
     }
 
     [RelayCommand]
@@ -3975,7 +4118,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
 
         if (!_core.IsRunning)
         {
-            var started = await _core.StartAsync(_settings.GetActiveAccountDataDir());
+            var started = await _core.StartAsync(_settings.GetActiveAccountDataDir(), _settings.Data.ProxyUrl);
             if (!started)
             {
                 IsWaitingForQr = false;
@@ -4667,7 +4810,11 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         if (msg.HasLocalMedia && !string.IsNullOrEmpty(msg.MediaPath))
         {
             if (msg.IsImageMedia || msg.IsVideoMedia) OpenLightbox(msg);
-            else if (msg.IsVoiceOrAudio) _audio.TogglePlayPause(msg.Id, msg.MediaPath);
+            else if (msg.IsVoiceOrAudio)
+            {
+                MarkVoiceNotePlayedIfNeeded(msg);
+                _audio.TogglePlayPause(msg.Id, msg.MediaPath);
+            }
             else
             {
                 await OpenLocalDocumentExternallyAsync(msg.MediaPath, msg.MediaFilename);
@@ -4785,7 +4932,17 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
             _ = DownloadOrOpenMediaAsync(msg);
             return;
         }
+        MarkVoiceNotePlayedIfNeeded(msg);
         _audio.TogglePlayPause(msg.Id, msg.MediaPath);
+    }
+
+    private void MarkVoiceNotePlayedIfNeeded(MessageItem msg)
+    {
+        if (IsDemoMode || msg.FromMe || !msg.IsVoiceOrAudio || msg.IsPlayingAudio) return;
+        if (_markedPlayedMessageIds.Add($"{msg.ChatId}:{msg.Id}"))
+        {
+            _ = _core.MarkPlayedAsync(msg.ChatId, msg.Id);
+        }
     }
 
     public void OpenLightbox(MessageItem msg)
@@ -4849,6 +5006,30 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         if (!IsDemoMode) await _core.SetPinnedAsync(chat.Id, chat.IsPinned);
     }
 
+    public async Task ToggleFavoriteChatAsync(ChatItem chat)
+    {
+        chat.IsFavorite = !chat.IsFavorite;
+        if (SelectedChat?.Id == chat.Id)
+        {
+            OnPropertyChanged(nameof(SelectedChatFavoriteButtonText));
+        }
+        RefreshFilteredChats();
+        if (!IsDemoMode) await _core.SetFavoriteChatAsync(chat.Id, chat.IsFavorite);
+    }
+
+    public async Task DeleteChatAsync(ChatItem chat)
+    {
+        var chatId = chat.Id;
+        RemoveSingleChat(chatId);
+        if (IsDemoMode)
+        {
+            _demoMessages.Remove(chatId);
+            RefreshStarredFromDemo();
+            return;
+        }
+        await _core.DeleteChatAsync(chatId);
+    }
+
     public async Task ToggleArchiveChatAsync(ChatItem chat)
     {
         chat.IsArchived = !chat.IsArchived;
@@ -4907,6 +5088,8 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     public void OnWindowFocusChanged(bool isForeground)
     {
         if (IsDemoMode) return;
+
+        _ = _core.SetWindowOnlineAsync(isForeground);
 
         bool chatVisible = SelectedChat is not null && !IsInfoPaneCompactOverlay;
         var openId = chatVisible ? SelectedChat!.Id : null;
@@ -5048,6 +5231,327 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     {
         HasError = false;
         ErrorBannerMessage = string.Empty;
+    }
+
+    [RelayCommand]
+    public void ClearNotice()
+    {
+        HasNotice = false;
+        NoticeBannerMessage = string.Empty;
+    }
+
+    public void ShowNotice(string message)
+    {
+        if (string.IsNullOrWhiteSpace(message)) return;
+        NoticeBannerMessage = message.Trim();
+        HasNotice = true;
+        int gen = ++_noticeGeneration;
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(5000);
+            RunOnUi(() =>
+            {
+                if (_noticeGeneration == gen)
+                {
+                    HasNotice = false;
+                }
+            });
+        });
+    }
+
+    public void NotifyPendingAttachmentEdited()
+    {
+        OnPropertyChanged(nameof(PendingAttachment));
+        OnPropertyChanged(nameof(PendingAttachmentThumbnail));
+        OnPropertyChanged(nameof(ShowPendingImageEditButton));
+    }
+
+    // --- Profile, Proxy, Audio/Video Devices, Group Admin, Contacts, Stickers Import & Export ---
+
+    [RelayCommand]
+    public async Task SaveMyProfileAsync()
+    {
+        var newName = (MyProfileNameEdit ?? string.Empty).Trim();
+        var newAbout = (MyProfileAboutEdit ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(newName))
+        {
+            ShowError("El nombre de perfil no puede estar vacío.");
+            return;
+        }
+        if (IsDemoMode)
+        {
+            MeDisplayName = newName;
+            MeAbout = newAbout;
+            ShowNotice("Perfil actualizado.");
+            return;
+        }
+        if (!IsLiveConnected)
+        {
+            ShowError("Conéctate a WhatsApp para editar tu perfil.");
+            return;
+        }
+        IsSavingMyProfile = true;
+        try
+        {
+            string? nameArg = !string.Equals(newName, MeDisplayName, StringComparison.Ordinal) ? newName : null;
+            string? aboutArg = !string.Equals(newAbout, MeAbout, StringComparison.Ordinal) ? newAbout : null;
+            if (nameArg is null && aboutArg is null)
+            {
+                ShowNotice("Tu perfil ya está al día.");
+                return;
+            }
+            await _core.UpdateMyProfileAsync(nameArg, aboutArg, null);
+        }
+        finally
+        {
+            IsSavingMyProfile = false;
+        }
+    }
+
+    public async Task ChangeMyProfilePictureAsync(string picturePath)
+    {
+        if (string.IsNullOrWhiteSpace(picturePath) || !File.Exists(picturePath)) return;
+        if (IsDemoMode)
+        {
+            MeAvatarImage = Helpers.ImageCache.GetOrLoad(picturePath, decodePixelWidth: 96);
+            ShowNotice("Foto de perfil actualizada.");
+            return;
+        }
+        if (!IsLiveConnected)
+        {
+            ShowError("Conéctate a WhatsApp para cambiar tu foto de perfil.");
+            return;
+        }
+        await _core.UpdateMyProfileAsync(null, null, picturePath);
+    }
+
+    [RelayCommand]
+    public async Task ApplyProxyAsync()
+    {
+        var clean = (ProxyUrlInput ?? string.Empty).Trim();
+        if (!string.IsNullOrEmpty(clean) &&
+            !clean.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
+            !clean.StartsWith("socks5://", StringComparison.OrdinalIgnoreCase) &&
+            !clean.StartsWith("socks5h://", StringComparison.OrdinalIgnoreCase))
+        {
+            ShowError("El proxy debe empezar por http://, socks5:// o socks5h:// (ej. socks5://127.0.0.1:1080).");
+            return;
+        }
+        ProxyUrlInput = clean;
+        _settings.Data.ProxyUrl = clean;
+        _settings.Save();
+        ProxyStatusNote = string.IsNullOrEmpty(clean)
+            ? "Conexión directa (sin proxy)"
+            : $"Proxy activo: {clean}";
+        if (!IsDemoMode && _core.IsRunning)
+        {
+            await _core.SetProxyAsync(clean);
+        }
+    }
+
+    [RelayCommand]
+    public async Task ClearProxyAsync()
+    {
+        ProxyUrlInput = string.Empty;
+        await ApplyProxyAsync();
+    }
+
+    public async Task RefreshAudioVideoDevicesAsync()
+    {
+        await RefreshAvailableCamerasAsync();
+        if (!IsDemoMode)
+        {
+            await _core.ListAudioDevicesAsync();
+        }
+    }
+
+    public async Task RefreshAvailableCamerasAsync()
+    {
+        var cams = await VideoCallService.ListCamerasAsync();
+        RunOnUi(() =>
+        {
+            _isSyncingAudioVideoDevices = true;
+            try
+            {
+                _cameraDevices.Clear();
+                _cameraDevices.AddRange(cams);
+                AvailableCameras.Clear();
+                AvailableCameras.Add("Predeterminada del sistema");
+                int selectedIdx = 0;
+                var prefId = _settings.Data.PreferredCameraId;
+                for (int i = 0; i < cams.Count; i++)
+                {
+                    AvailableCameras.Add(cams[i].Name);
+                    if (!string.IsNullOrEmpty(prefId) && string.Equals(cams[i].Id, prefId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        selectedIdx = i + 1;
+                    }
+                }
+                SelectedCameraIndex = selectedIdx;
+            }
+            finally
+            {
+                _isSyncingAudioVideoDevices = false;
+            }
+        });
+    }
+
+    partial void OnSelectedMicrophoneIndexChanged(int value)
+    {
+        if (_isSyncingAudioVideoDevices || !_settingsLoaded) return;
+        var mic = value > 0 && value < AvailableMicrophones.Count ? AvailableMicrophones[value] : string.Empty;
+        _settings.Data.PreferredMicrophone = mic;
+        _settings.Save();
+        if (!IsDemoMode)
+        {
+            _ = _core.SetPreferredAudioDevicesAsync(_settings.Data.PreferredMicrophone, _settings.Data.PreferredSpeaker);
+        }
+    }
+
+    partial void OnSelectedSpeakerIndexChanged(int value)
+    {
+        if (_isSyncingAudioVideoDevices || !_settingsLoaded) return;
+        var spk = value > 0 && value < AvailableSpeakers.Count ? AvailableSpeakers[value] : string.Empty;
+        _settings.Data.PreferredSpeaker = spk;
+        _settings.Save();
+        if (!IsDemoMode)
+        {
+            _ = _core.SetPreferredAudioDevicesAsync(_settings.Data.PreferredMicrophone, _settings.Data.PreferredSpeaker);
+        }
+    }
+
+    partial void OnSelectedCameraIndexChanged(int value)
+    {
+        if (_isSyncingAudioVideoDevices || !_settingsLoaded) return;
+        var camId = value > 0 && (value - 1) < _cameraDevices.Count ? _cameraDevices[value - 1].Id : string.Empty;
+        _settings.Data.PreferredCameraId = camId;
+        _settings.Save();
+        _videoCall.SetPreferredCamera(camId);
+    }
+
+    partial void OnIsSelectedGroupLockedChanged(bool value)
+    {
+        if (_isSyncingGroupPermissions || SelectedChat is not { IsGroup: true } chat || !IsSelectedChatMeAdmin || IsDemoMode) return;
+        _ = _core.SetGroupPermissionAsync(chat.Id, "edit_info", value);
+    }
+
+    partial void OnIsSelectedGroupAnnouncementChanged(bool value)
+    {
+        if (_isSyncingGroupPermissions || SelectedChat is not { IsGroup: true } chat || !IsSelectedChatMeAdmin || IsDemoMode) return;
+        _ = _core.SetGroupPermissionAsync(chat.Id, "send_messages", value);
+    }
+
+    public async Task RenameSelectedGroupAsync(string newName)
+    {
+        var clean = (newName ?? string.Empty).Trim();
+        if (SelectedChat is not { IsGroup: true } chat || string.IsNullOrEmpty(clean)) return;
+        if (IsDemoMode)
+        {
+            chat.Name = clean;
+            ShowNotice("Nombre del grupo actualizado.");
+            return;
+        }
+        await _core.SetGroupNameAsync(chat.Id, clean);
+    }
+
+    public async Task UpdateSelectedGroupDescriptionAsync(string description)
+    {
+        if (SelectedChat is not { IsGroup: true } chat) return;
+        var clean = (description ?? string.Empty).Trim();
+        if (IsDemoMode)
+        {
+            SelectedGroupDescription = clean;
+            OnPropertyChanged(nameof(HasGroupDescription));
+            ShowNotice("Descripción del grupo actualizada.");
+            return;
+        }
+        await _core.SetGroupDescriptionAsync(chat.Id, clean);
+    }
+
+    public async Task SetSelectedGroupPictureAsync(string? imagePath)
+    {
+        if (SelectedChat is not { IsGroup: true } chat) return;
+        if (IsDemoMode)
+        {
+            chat.ForceReloadAvatar(imagePath);
+            OnPropertyChanged(nameof(SelectedChatAvatarImage));
+            ShowNotice(string.IsNullOrEmpty(imagePath) ? "Foto del grupo eliminada." : "Foto del grupo actualizada.");
+            return;
+        }
+        await _core.SetGroupPictureAsync(chat.Id, imagePath);
+    }
+
+    public async Task AddSelectedGroupMembersAsync(IReadOnlyList<string> members)
+    {
+        if (SelectedChat is not { IsGroup: true } chat || members.Count == 0) return;
+        if (IsDemoMode)
+        {
+            ShowNotice("Participante añadido al grupo.");
+            return;
+        }
+        await _core.AddGroupMembersAsync(chat.Id, members);
+    }
+
+    public async Task ChangeSelectedGroupMemberAsync(GroupMemberItem member, string action)
+    {
+        if (SelectedChat is not { IsGroup: true } chat || member is null || string.IsNullOrWhiteSpace(member.Jid)) return;
+        if (IsDemoMode)
+        {
+            if (action == "remove")
+            {
+                SelectedGroupMembers.Remove(member);
+                RebuildFilteredGroupMembers();
+            }
+            ShowNotice("Participante actualizado.");
+            return;
+        }
+        await _core.ChangeGroupMemberAsync(chat.Id, member.Jid, action);
+    }
+
+    public async Task SaveOrEditContactAsync(string phoneOrJid, string fullName)
+    {
+        var cleanPhone = (phoneOrJid ?? string.Empty).Trim();
+        var cleanName = (fullName ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(cleanPhone) || string.IsNullOrEmpty(cleanName)) return;
+        if (IsDemoMode)
+        {
+            if (SelectedChat is not null && string.Equals(SelectedChat.Id, cleanPhone, StringComparison.OrdinalIgnoreCase))
+            {
+                SelectedChat.Name = cleanName;
+            }
+            ShowNotice($"Contacto «{cleanName}» guardado.");
+            return;
+        }
+        await _core.SaveContactAsync(cleanPhone, cleanName);
+    }
+
+    public async Task ImportStickerPackAsync(string sourcePathOrSignalUrl)
+    {
+        var clean = (sourcePathOrSignalUrl ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(clean)) return;
+        if (IsDemoMode)
+        {
+            ShowNotice("Importación de packs disponible al conectar tu cuenta real de WhatsApp.");
+            return;
+        }
+        ShowNotice("Importando pack de stickers…");
+        await _core.ImportStickerPackAsync(clean);
+    }
+
+    public async Task ExportSelectedChatToFileAsync(string outputPath, bool includeMedia)
+    {
+        var chat = SelectedChat;
+        if (chat is null || string.IsNullOrWhiteSpace(outputPath)) return;
+        if (!IsDemoMode && _core.IsRunning)
+        {
+            await _core.ExportChatAsync(chat.Id, outputPath, includeMedia);
+            return;
+        }
+
+        // Demo mode fallback
+        var transcript = BuildExportTranscript();
+        await File.WriteAllTextAsync(outputPath, transcript, Encoding.UTF8);
+        ShowNotice($"Chat exportado a {Path.GetFileName(outputPath)}.");
     }
 
     [RelayCommand]
@@ -5239,6 +5743,8 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(ShowSettingsConnectionCard));
         OnPropertyChanged(nameof(ShowSettingsAppearanceCard));
         OnPropertyChanged(nameof(ShowSettingsChatsCard));
+        OnPropertyChanged(nameof(ShowSettingsDevicesCard));
+        OnPropertyChanged(nameof(ShowSettingsProxyCard));
         OnPropertyChanged(nameof(ShowSettingsTranslationCard));
         OnPropertyChanged(nameof(ShowSettingsNotificationsCard));
         OnPropertyChanged(nameof(ShowSettingsPrivacyCard));
@@ -5463,11 +5969,18 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         if (value == NavSection.Settings)
         {
             RefreshFilePathDisplays();
+            if (!string.IsNullOrWhiteSpace(MeDisplayName) && MeDisplayName != "Sin vincular")
+            {
+                MyProfileNameEdit = MeDisplayName;
+            }
+            MyProfileAboutEdit = MeAbout ?? string.Empty;
+            _ = RefreshAvailableCamerasAsync();
             OnPropertyChanged(nameof(BlockedContactsCount));
             OnPropertyChanged(nameof(BlockedContactsSummary));
             OnPropertyChanged(nameof(CanEditAccountPrivacy));
             if (!IsDemoMode && _core.IsRunning)
             {
+                _ = _core.ListAudioDevicesAsync();
                 _ = RefreshStorageStatsAsync();
                 if (IsLiveConnected && !IsAccountPrivacyLoaded)
                 {
@@ -5719,7 +6232,17 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     partial void OnHasPinConfiguredChanged(bool value) => OnPropertyChanged(nameof(PinStatusText));
     partial void OnLockErrorMessageChanged(string value) => OnPropertyChanged(nameof(HasLockError));
     partial void OnIsRecordingVoiceChanged(bool value) => OnPropertyChanged(nameof(CanRecordVoice));
-    partial void OnIsLoadingOlderMessagesChanged(bool value) => OnPropertyChanged(nameof(LoadOlderButtonText));
+    partial void OnIsLoadingOlderMessagesChanged(bool value)
+    {
+        OnPropertyChanged(nameof(LoadOlderButtonText));
+        OnPropertyChanged(nameof(ShowLoadOlderHeaderButton));
+    }
+    partial void OnHasMoreOlderMessagesChanged(bool value)
+    {
+        OnPropertyChanged(nameof(CanRequestPhoneOlderHistory));
+        OnPropertyChanged(nameof(ShowLoadOlderHeaderButton));
+        OnPropertyChanged(nameof(LoadOlderButtonText));
+    }
     partial void OnIsLightboxVideoChanged(bool value) => OnPropertyChanged(nameof(IsLightboxImage));
     partial void OnLightboxImageChanged(ImageSource? value) => OnPropertyChanged(nameof(IsLightboxImage));
     partial void OnSelectedChatDisappearingIndexChanged(int value)
@@ -5974,6 +6497,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
             IsSendViewOnceChecked = false;
         }
         OnPropertyChanged(nameof(HasPendingAttachment));
+        OnPropertyChanged(nameof(ShowPendingImageEditButton));
         OnPropertyChanged(nameof(ShowAttachmentViewOnceToggle));
         OnPropertyChanged(nameof(PendingAttachmentThumbnail));
         OnPropertyChanged(nameof(CanSendMessage));
@@ -6208,14 +6732,19 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(CanRecordVoice));
         OnPropertyChanged(nameof(CanStartVoiceCall));
         OnPropertyChanged(nameof(ShowSelectedChatBlockButton));
+        OnPropertyChanged(nameof(ShowSelectedChatSaveContactButton));
         OnPropertyChanged(nameof(ShowSelectedChatGroupInfo));
+        OnPropertyChanged(nameof(ShowSelectedGroupAdminControls));
         OnPropertyChanged(nameof(SelectedChatBlockButtonText));
         OnPropertyChanged(nameof(SelectedChatMuteButtonText));
         OnPropertyChanged(nameof(SelectedChatPinButtonText));
+        OnPropertyChanged(nameof(SelectedChatFavoriteButtonText));
         OnPropertyChanged(nameof(SelectedChatArchiveButtonText));
         OnPropertyChanged(nameof(SelectedChatPhoneOrJid));
         OnPropertyChanged(nameof(HasSelectedChatPhone));
         OnPropertyChanged(nameof(SelectedChatSubtitle));
+        OnPropertyChanged(nameof(CanRequestPhoneOlderHistory));
+        OnPropertyChanged(nameof(ShowLoadOlderHeaderButton));
         SyncSelectedChatTypingState(autoScrollIfNewlyShown: false);
 
         SelectedGroupMembers.Clear();
@@ -6675,6 +7204,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                 case "avatar_updated":
                     if (!string.IsNullOrEmpty(ev.ChatId) && !string.IsNullOrEmpty(ev.AvatarPath))
                     {
+                        Helpers.ImageCache.InvalidatePath(ev.AvatarPath);
                         _avatarCache[ev.ChatId] = ev.AvatarPath;
                         if (IsMeJidMatch(ev.ChatId))
                         {
@@ -6683,7 +7213,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                         var chat = _allChats.FirstOrDefault(c => c.Id == ev.ChatId);
                         if (chat is not null)
                         {
-                            chat.AvatarPath = ev.AvatarPath;
+                            chat.ForceReloadAvatar(ev.AvatarPath);
                             if (SelectedChat?.Id == chat.Id) OnPropertyChanged(nameof(SelectedChatAvatarImage));
                         }
                         foreach (var msg in Messages)
@@ -6736,7 +7266,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                         {
                             if (string.Equals(call.ChatId, ev.ChatId, StringComparison.OrdinalIgnoreCase))
                             {
-                                call.AvatarPath = ev.AvatarPath;
+                                call.ForceReloadAvatar(ev.AvatarPath);
                             }
                         }
                     }
@@ -6745,8 +7275,12 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                 case "messages":
                     if (SelectedChat is not null && ev.ChatId == SelectedChat.Id && ev.Messages is not null)
                     {
+                        _isRequestingPhoneHistory = false;
                         HasMoreOlderMessages = ev.HasMore;
                         IsLoadingOlderMessages = false;
+                        OnPropertyChanged(nameof(CanRequestPhoneOlderHistory));
+                        OnPropertyChanged(nameof(ShowLoadOlderHeaderButton));
+                        OnPropertyChanged(nameof(LoadOlderButtonText));
                         if (ev.Prepend)
                         {
                             var anchor = Messages.FirstOrDefault();
@@ -7242,18 +7776,32 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                     {
                         SelectedGroupDescription = ev.Description ?? string.Empty;
                         SelectedGroupMembers.Clear();
-        GroupMemberSearchQuery = string.Empty;
-        RebuildFilteredGroupMembers();
+                        GroupMemberSearchQuery = string.Empty;
+                        RebuildFilteredGroupMembers();
                         if (ev.Participants is not null)
                         {
                             foreach (var p in ev.Participants)
                             {
+                                bool isMe = IsMeJidMatch(p.Jid);
+                                if (isMe && p.IsAdmin && !IsSelectedChatMeAdmin)
+                                {
+                                    IsSelectedChatMeAdmin = true;
+                                    OnPropertyChanged(nameof(ShowSelectedGroupAdminControls));
+                                }
                                 SelectedGroupMembers.Add(new GroupMemberItem
                                 {
                                     Jid = p.Jid,
                                     Name = p.Name,
-                                    IsAdmin = p.IsAdmin
+                                    IsAdmin = p.IsAdmin,
+                                    IsMe = isMe,
+                                    CanManageAsAdmin = IsSelectedChatMeAdmin && !isMe,
+                                    AvatarPath = ResolveKnownAvatarPath(p.Jid)
                                 });
+                            }
+                            // Second pass in case our own admin entry appeared after earlier members
+                            if (IsSelectedChatMeAdmin && SelectedGroupMembers.Any(m => !m.IsMe && !m.CanManageAsAdmin))
+                            {
+                                RefreshGroupMembersAdminFlags();
                             }
                         }
                         OnPropertyChanged(nameof(HasGroupMembers));
@@ -7370,7 +7918,136 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                     SyncProgress = ev.Progress;
                     IsSyncing = ev.Progress > 0 && ev.Progress < 100;
                     break;
+
+                case "audio_devices":
+                    ApplyAudioDevicesList(ev.Microphones, ev.Speakers);
+                    break;
+
+                case "older_history_result":
+                    if (!string.IsNullOrEmpty(ev.ChatId))
+                    {
+                        if (ev.AddedCount == 0 && !ev.HasMore)
+                        {
+                            _phoneHistoryExhaustedChats.Add(ev.ChatId);
+                            if (SelectedChat?.Id == ev.ChatId)
+                            {
+                                ShowNotice("No hay mensajes anteriores disponibles en tu teléfono para este chat.");
+                            }
+                        }
+                        if (SelectedChat?.Id == ev.ChatId)
+                        {
+                            _isRequestingPhoneHistory = false;
+                            IsLoadingOlderMessages = false;
+                            OnPropertyChanged(nameof(CanRequestPhoneOlderHistory));
+                            OnPropertyChanged(nameof(ShowLoadOlderHeaderButton));
+                            OnPropertyChanged(nameof(LoadOlderButtonText));
+                        }
+                    }
+                    break;
+
+                case "profile_updated":
+                    if (!string.IsNullOrWhiteSpace(ev.ProfileName))
+                    {
+                        MeDisplayName = ev.ProfileName;
+                        MyProfileNameEdit = ev.ProfileName;
+                    }
+                    if (ev.ProfileAbout is not null)
+                    {
+                        MeAbout = ev.ProfileAbout;
+                        MyProfileAboutEdit = ev.ProfileAbout;
+                    }
+                    if (!string.IsNullOrWhiteSpace(ev.AvatarPath))
+                    {
+                        Helpers.ImageCache.InvalidatePath(ev.AvatarPath);
+                        if (!string.IsNullOrEmpty(_meRawJid)) _avatarCache[_meRawJid] = ev.AvatarPath;
+                        LoadMeAvatar(ev.AvatarPath);
+                    }
+                    ShowNotice("Perfil de WhatsApp actualizado.");
+                    break;
+
+                case "sticker_pack_imported":
+                    ShowNotice($"Pack «{ev.PackName ?? "Stickers"}» importado ({ev.Count} stickers).");
+                    break;
+
+                case "chat_exported":
+                    ShowNotice(ev.MediaCount > 0
+                        ? $"Chat exportado ({ev.MessageCount:N0} mensajes y {ev.MediaCount:N0} archivos)."
+                        : $"Chat exportado ({ev.MessageCount:N0} mensajes).");
+                    break;
+
+                case "notice":
+                    if (!string.IsNullOrWhiteSpace(ev.NoticeText))
+                    {
+                        ShowNotice(ev.NoticeText);
+                    }
+                    break;
         }
+    }
+
+    private void ApplyAudioDevicesList(List<string>? mics, List<string>? speakers)
+    {
+        _isSyncingAudioVideoDevices = true;
+        try
+        {
+            AvailableMicrophones.Clear();
+            AvailableMicrophones.Add("Predeterminado del sistema");
+            int micIdx = 0;
+            var prefMic = _settings.Data.PreferredMicrophone;
+            if (mics is not null)
+            {
+                for (int i = 0; i < mics.Count; i++)
+                {
+                    AvailableMicrophones.Add(mics[i]);
+                    if (!string.IsNullOrEmpty(prefMic) && string.Equals(mics[i], prefMic, StringComparison.OrdinalIgnoreCase))
+                    {
+                        micIdx = i + 1;
+                    }
+                }
+            }
+            SelectedMicrophoneIndex = micIdx;
+
+            AvailableSpeakers.Clear();
+            AvailableSpeakers.Add("Predeterminado del sistema");
+            int spkIdx = 0;
+            var prefSpk = _settings.Data.PreferredSpeaker;
+            if (speakers is not null)
+            {
+                for (int i = 0; i < speakers.Count; i++)
+                {
+                    AvailableSpeakers.Add(speakers[i]);
+                    if (!string.IsNullOrEmpty(prefSpk) && string.Equals(speakers[i], prefSpk, StringComparison.OrdinalIgnoreCase))
+                    {
+                        spkIdx = i + 1;
+                    }
+                }
+            }
+            SelectedSpeakerIndex = spkIdx;
+        }
+        finally
+        {
+            _isSyncingAudioVideoDevices = false;
+        }
+    }
+
+    private void RefreshGroupMembersAdminFlags()
+    {
+        if (SelectedGroupMembers.Count == 0) return;
+        var updated = SelectedGroupMembers
+            .Select(m => new GroupMemberItem
+            {
+                Jid = m.Jid,
+                Name = m.Name,
+                IsAdmin = m.IsAdmin,
+                IsEveryone = m.IsEveryone,
+                IsMe = m.IsMe,
+                CanManageAsAdmin = IsSelectedChatMeAdmin && !m.IsMe,
+                CustomSubtitle = m.CustomSubtitle,
+                AvatarPath = m.AvatarPath
+            })
+            .ToList();
+        SelectedGroupMembers.Clear();
+        foreach (var item in updated) SelectedGroupMembers.Add(item);
+        RebuildFilteredGroupMembers();
     }
 
     private async Task HandleStatusEventAsync(CoreEventEnvelope ev)
@@ -7378,6 +8055,10 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         if (!string.IsNullOrWhiteSpace(ev.MeName))
         {
             MeDisplayName = ev.MeName;
+            if (string.IsNullOrWhiteSpace(MyProfileNameEdit) || ActiveSection != NavSection.Settings)
+            {
+                MyProfileNameEdit = ev.MeName;
+            }
             var active = _settings.GetActiveAccount();
             if (active.Label == "Principal" || active.Label.StartsWith("Cuenta "))
             {
@@ -7477,9 +8158,12 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
             if (ActiveSection == NavSection.Link) ActiveSection = NavSection.Chats;
             _ = _core.ListCallsAsync();
             _ = _core.ListStarredAsync();
+            _ = _core.ListAudioDevicesAsync();
             _ = PushCorePreferencesAsync();
             _ = _core.FetchAccountPrivacyAsync();
-            _ = _core.SetActiveChatAsync(SelectedChat?.Id, SelectedChat is not null && MainWindow.IsAppWindowForeground());
+            bool isFg = MainWindow.IsAppWindowForeground();
+            _ = _core.SetWindowOnlineAsync(isFg);
+            _ = _core.SetActiveChatAsync(SelectedChat?.Id, SelectedChat is not null && isFg);
             foreach (var c in FilteredChats.Take(32))
             {
                 if (string.IsNullOrEmpty(c.AvatarPath))
@@ -7686,6 +8370,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
             var prevPhone = existing.Phone;
             bool orderOrFilterChanged =
                 existing.IsPinned != dto.IsPinned ||
+                existing.IsFavorite != dto.IsFavorite ||
                 existing.IsArchived != dto.IsArchived ||
                 existing.LastTimestamp != dto.LastTimestamp ||
                 existing.UnreadCount != dto.UnreadCount;
@@ -7737,6 +8422,10 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                 query = query.Where(c => c.UnreadCount > 0);
             }
             else if (SelectedFilterIndex == 2)
+            {
+                query = query.Where(c => c.IsFavorite);
+            }
+            else if (SelectedFilterIndex == 3)
             {
                 query = query.Where(c => c.IsGroup);
             }
@@ -7881,6 +8570,10 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         ActiveCallChatId = call.ChatId;
         ActiveCallPeerName = string.IsNullOrWhiteSpace(call.PeerName) ? call.ChatId : call.PeerName;
         ActiveCallIsVideo = call.IsVideo;
+        ActiveCallIsGroup = call.IsGroupCall;
+        ActiveCallParticipantCount = (int)call.ParticipantCount;
+        ActiveCallParticipantsSummary = BuildCallParticipantsSummary(call.IsGroupCall, call.ParticipantCount, call.Participants);
+        OnPropertyChanged(nameof(HasActiveCallParticipantsSummary));
         IsCallMuted = call.Muted;
         IsCallCameraEnabled = call.IsCameraEnabled;
 
@@ -7906,6 +8599,19 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         }
 
         ActiveCallPhase = call.Phase;
+    }
+
+    private static string BuildCallParticipantsSummary(bool isGroupCall, uint count, List<string>? names)
+    {
+        if (!isGroupCall) return string.Empty;
+        if (names is { Count: > 0 })
+        {
+            var top = names.Take(3).ToList();
+            var listStr = string.Join(", ", top) + (names.Count > 3 ? $" +{names.Count - 3}" : string.Empty);
+            int totalWithMe = names.Count + 1;
+            return $"{totalWithMe} en llamada · {listStr}";
+        }
+        return count > 0 ? $"{count + 1} en llamada grupal" : "Llamada grupal";
     }
 
     private CallEntryItem MapCallEntry(CallEntryDto dto) => new()
@@ -7963,6 +8669,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         LastSenderName = dto.LastSenderName,
         UnreadCount = dto.UnreadCount,
         IsPinned = dto.IsPinned,
+        IsFavorite = dto.IsFavorite,
         IsArchived = dto.IsArchived,
         IsMuted = dto.IsMuted,
         AvatarPath = dto.AvatarPath,
@@ -7983,6 +8690,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         target.LastSenderName = dto.LastSenderName;
         target.UnreadCount = dto.UnreadCount;
         target.IsPinned = dto.IsPinned;
+        target.IsFavorite = dto.IsFavorite;
         target.IsArchived = dto.IsArchived;
         target.IsMuted = dto.IsMuted;
         target.DisappearingSecs = dto.DisappearingSecs;
@@ -8268,7 +8976,16 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
 
         if (isGroup)
         {
+            bool adminChanged = IsSelectedChatMeAdmin != info.IsMeAdmin;
             IsSelectedChatMeAdmin = info.IsMeAdmin;
+            _isSyncingGroupPermissions = true;
+            IsSelectedGroupLocked = info.IsLocked;
+            IsSelectedGroupAnnouncement = info.IsAnnouncement;
+            _isSyncingGroupPermissions = false;
+            if (adminChanged && SelectedGroupMembers.Count > 0)
+            {
+                RefreshGroupMembersAdminFlags();
+            }
             var metaParts = new List<string>();
             if (info.CreationTime is > 0)
             {
@@ -8277,10 +8994,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
             }
             if (info.IsAnnouncement) metaParts.Add("Solo admins envían mensajes");
             if (info.IsLocked) metaParts.Add("Solo admins editan info");
-            if (metaParts.Count > 0)
-            {
-                SelectedGroupMetaText = string.Join(" · ", metaParts);
-            }
+            SelectedGroupMetaText = metaParts.Count > 0 ? string.Join(" · ", metaParts) : string.Empty;
         }
 
         InfoMediaPhotos.Clear();
@@ -8426,6 +9140,10 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
             if (!string.IsNullOrWhiteSpace(ev.MeAbout))
             {
                 MeAbout = ev.MeAbout;
+                if (string.IsNullOrWhiteSpace(MyProfileAboutEdit) || ActiveSection != NavSection.Settings)
+                {
+                    MyProfileAboutEdit = ev.MeAbout;
+                }
             }
             IsAccountPrivacyLoaded = true;
             AccountPrivacyNote = "Sincronizado en tiempo real con tu cuenta de WhatsApp.";

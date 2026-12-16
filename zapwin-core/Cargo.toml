@@ -14,14 +14,22 @@ rusqlite = { version = "0.37", features = ["bundled", "functions"] }
 directories = "6"
 gethostname = "1"
 sha2 = "0.11"
-ureq = { version = "3", default-features = false, features = ["rustls"] }
+ureq = { version = "3", default-features = false, features = ["rustls", "socks-proxy"] }
+tokio-websockets = { version = "0.13.3", default-features = false, features = ["client"] }
+http = "1"
+base64 = "0.23"
+aes = "0.9"
+cbc = { version = "0.2", features = ["alloc", "block-padding"] }
+hkdf = "0.13"
+hmac = "0.13"
+zip = { version = "9", default-features = false, features = ["deflate"] }
 mime_guess2 = "2"
 image = { version = "0.25", default-features = false, features = ["webp", "png", "jpeg", "gif", "bmp"] }
 async-channel = "2.5"
 cpal = "0.15"
 ringbuf = "0.4"
 openh264 = { version = "0.9", default-features = false, features = ["source"] }
-whatsapp-rust = { git = "https://github.com/oxidezap/whatsapp-rust", rev = "158df34744890b6fbef723ef0874bd27211c1c98", default-features = false, features = ["sqlite-storage", "tokio-transport", "tokio-runtime", "ureq-client", "tokio-native", "ring", "voip-mlow", "voip-relay-native"] }
+whatsapp-rust = { git = "https://github.com/oxidezap/whatsapp-rust", rev = "8d17998a49e08ffbc3d7ff24ba0df88819928572", default-features = false, features = ["sqlite-storage", "tokio-transport", "tokio-runtime", "ureq-client", "tokio-native", "voip", "ring"] }
 
 [profile.release]
 strip = true

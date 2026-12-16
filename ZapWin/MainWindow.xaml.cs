@@ -208,6 +208,7 @@ public sealed partial class MainWindow : Window
         if (!_forceExit && RootFrame.Content is MainPage page && page.Vm.MinimizeToTrayOnClose)
         {
             args.Cancel = true;
+            page.Vm.OnWindowFocusChanged(false);
             AppWindow.Hide();
             page.CloseYouTubeMiniPlayer();
             page.Vm.TrimMemoryForBackground();

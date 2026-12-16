@@ -11,6 +11,8 @@ namespace ZapWin.Helpers;
 
 public static partial class WhatsAppTextFormatter
 {
+    public static event Func<Uri, Task<bool>>? CustomLinkClicked;
+
     public static readonly DependencyProperty TextProperty =
         DependencyProperty.RegisterAttached(
             "Text",
@@ -266,7 +268,16 @@ public static partial class WhatsAppTextFormatter
                 link.Inlines.Add(new Run { Text = trimmedUrl });
                 link.Click += async (_, _) =>
                 {
-                    try { await Launcher.LaunchUriAsync(uri); } catch { }
+                    try
+                    {
+                        var handler = CustomLinkClicked;
+                        if (handler is not null && await handler(uri))
+                        {
+                            return;
+                        }
+                        await Launcher.LaunchUriAsync(uri);
+                    }
+                    catch { }
                 };
                 inlines.Add(link);
             }

@@ -2049,7 +2049,8 @@
                             Visibility="{x:Bind local:MainPage.InvertBoolToVisibility(Vm.IsMainSearchActive), Mode=OneWay}">
                             <SelectorBarItem x:Name="FilterAll" IsSelected="True" Tag="0" Text="Todos" />
                             <SelectorBarItem x:Name="FilterUnread" Tag="1" Text="No leídos" />
-                            <SelectorBarItem x:Name="FilterGroups" Tag="2" Text="Grupos" />
+                            <SelectorBarItem x:Name="FilterFavorites" Tag="2" Text="Favoritos" />
+                            <SelectorBarItem x:Name="FilterGroups" Tag="3" Text="Grupos" />
                         </SelectorBar>
 
                         <ProgressBar
@@ -2086,6 +2087,11 @@
                                                     <FontIcon Glyph="&#xE718;" />
                                                 </MenuFlyoutItem.Icon>
                                             </MenuFlyoutItem>
+                                            <MenuFlyoutItem Click="OnChatFavoriteClick" Text="{x:Bind FavoriteMenuText, Mode=OneWay}">
+                                                <MenuFlyoutItem.Icon>
+                                                    <FontIcon Glyph="&#xE734;" />
+                                                </MenuFlyoutItem.Icon>
+                                            </MenuFlyoutItem>
                                             <MenuFlyoutItem Click="OnChatMarkUnreadClick" Text="Marcar como no leído">
                                                 <MenuFlyoutItem.Icon>
                                                     <FontIcon Glyph="&#xE715;" />
@@ -2099,6 +2105,12 @@
                                             <MenuFlyoutItem Click="OnChatArchiveClick" Text="{x:Bind ArchiveMenuText, Mode=OneWay}">
                                                 <MenuFlyoutItem.Icon>
                                                     <FontIcon Glyph="&#xE7B8;" />
+                                                </MenuFlyoutItem.Icon>
+                                            </MenuFlyoutItem>
+                                            <MenuFlyoutSeparator />
+                                            <MenuFlyoutItem Click="OnChatDeleteClick" Foreground="{ThemeResource CallDangerBrush}" Text="Eliminar chat…">
+                                                <MenuFlyoutItem.Icon>
+                                                    <FontIcon Foreground="{ThemeResource CallDangerBrush}" Glyph="&#xE74D;" />
                                                 </MenuFlyoutItem.Icon>
                                             </MenuFlyoutItem>
                                         </MenuFlyout>
@@ -2139,6 +2151,11 @@
                                                 VerticalAlignment="Center"
                                                 Orientation="Horizontal"
                                                 Spacing="4">
+                                                <FontIcon
+                                                    FontSize="11"
+                                                    Foreground="{ThemeResource StarAccentBrush}"
+                                                    Glyph="&#xE735;"
+                                                    Visibility="{x:Bind local:MainPage.BoolToVisibility(IsFavorite), Mode=OneWay}" />
                                                 <FontIcon
                                                     FontSize="11"
                                                     Foreground="{ThemeResource TextFillColorTertiaryBrush}"
@@ -2820,6 +2837,16 @@
                             Title="Aviso"
                             Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.HasError), Mode=OneWay}" />
 
+                        <InfoBar
+                            Margin="16,10,16,0"
+                            AutomationProperties.AutomationId="GlobalNoticeInfoBar"
+                            CloseButtonCommand="{x:Bind Vm.ClearNoticeCommand}"
+                            IsClosable="True"
+                            IsOpen="{x:Bind Vm.HasNotice, Mode=OneWay}"
+                            Message="{x:Bind Vm.NoticeBannerMessage, Mode=OneWay}"
+                            Severity="Success"
+                            Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.HasNotice), Mode=OneWay}" />
+
                         <!-- Incoming Call Banner -->
                         <Border
                             Margin="16,10,16,0"
@@ -3072,7 +3099,7 @@
                                         AutomationProperties.AutomationId="LoadOlderMessagesButton"
                                         Command="{x:Bind Vm.LoadOlderMessagesCommand}"
                                         IsEnabled="{x:Bind local:MainPage.InvertBool(Vm.IsLoadingOlderMessages), Mode=OneWay}"
-                                        Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.HasMoreOlderMessages), Mode=OneWay}">
+                                        Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.ShowLoadOlderHeaderButton), Mode=OneWay}">
                                         <StackPanel Orientation="Horizontal" Spacing="8">
                                             <ProgressRing
                                                 Width="14"
@@ -3401,6 +3428,17 @@
                                                         <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE718;" /></MenuFlyoutItem.Icon>
                                                     </MenuFlyoutItem>
                                                     <MenuFlyoutItem
+                                                        Command="{x:Bind Vm.ToggleFavoriteSelectedChatCommand}"
+                                                        Text="{x:Bind Vm.SelectedChatFavoriteButtonText, Mode=OneWay}">
+                                                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE734;" /></MenuFlyoutItem.Icon>
+                                                    </MenuFlyoutItem>
+                                                    <MenuFlyoutItem
+                                                        Click="OnSaveSelectedContactClick"
+                                                        Text="Guardar / editar contacto…"
+                                                        Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.ShowSelectedChatSaveContactButton), Mode=OneWay}">
+                                                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE77B;" /></MenuFlyoutItem.Icon>
+                                                    </MenuFlyoutItem>
+                                                    <MenuFlyoutItem
                                                         Command="{x:Bind Vm.ToggleArchiveSelectedChatCommand}"
                                                         Text="{x:Bind Vm.SelectedChatArchiveButtonText, Mode=OneWay}">
                                                         <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE7B8;" /></MenuFlyoutItem.Icon>
@@ -3426,6 +3464,12 @@
                                                         Click="OnClearChatClick"
                                                         Text="Vaciar chat">
                                                         <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE75C;" /></MenuFlyoutItem.Icon>
+                                                    </MenuFlyoutItem>
+                                                    <MenuFlyoutItem
+                                                        Click="OnDeleteSelectedChatClick"
+                                                        Foreground="{ThemeResource CallDangerBrush}"
+                                                        Text="Eliminar chat…">
+                                                        <MenuFlyoutItem.Icon><FontIcon Foreground="{ThemeResource CallDangerBrush}" Glyph="&#xE74D;" /></MenuFlyoutItem.Icon>
                                                     </MenuFlyoutItem>
                                                     <MenuFlyoutSeparator />
                                                     <MenuFlyoutItem
@@ -3814,10 +3858,11 @@
                                         Background="{ThemeResource QuotedSurfaceBrush}"
                                         CornerRadius="10"
                                         Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.HasPendingAttachment), Mode=OneWay}">
-                                        <Grid ColumnSpacing="10">
+                                        <Grid ColumnSpacing="8">
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="Auto" />
                                                 <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
                                                 <ColumnDefinition Width="Auto" />
                                                 <ColumnDefinition Width="Auto" />
                                             </Grid.ColumnDefinitions>
@@ -3852,8 +3897,24 @@
                                                     Text="{x:Bind Vm.PendingAttachment.FormattedSize, Mode=OneWay, FallbackValue=''}" />
                                             </StackPanel>
 
-                                            <ToggleButton
+                                            <Button
                                                 Grid.Column="2"
+                                                Padding="10,6"
+                                                VerticalAlignment="Center"
+                                                AutomationProperties.AutomationId="EditPendingImageButton"
+                                                AutomationProperties.Name="Recortar o girar imagen"
+                                                Click="OnEditPendingImageClick"
+                                                CornerRadius="16"
+                                                ToolTipService.ToolTip="Recortar o girar imagen antes de enviar"
+                                                Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.ShowPendingImageEditButton), Mode=OneWay}">
+                                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                                    <FontIcon FontSize="13" Glyph="&#xE7A8;" />
+                                                    <TextBlock FontSize="12" Text="Recortar / Girar" />
+                                                </StackPanel>
+                                            </Button>
+
+                                            <ToggleButton
+                                                Grid.Column="3"
                                                 Padding="10,6"
                                                 VerticalAlignment="Center"
                                                 AutomationProperties.AutomationId="AttachmentViewOnceToggle"
@@ -3882,7 +3943,7 @@
                                             </ToggleButton>
 
                                             <Button
-                                                Grid.Column="3"
+                                                Grid.Column="4"
                                                 AutomationProperties.AutomationId="ClearAttachmentButton"
                                                 AutomationProperties.Name="Quitar adjunto"
                                                 Command="{x:Bind Vm.ClearPendingAttachmentCommand}"
@@ -4437,6 +4498,16 @@
                                                                             </StackPanel>
                                                                         </Button>
                                                                     </Grid>
+                                                                    <Button
+                                                                        HorizontalAlignment="Stretch"
+                                                                        AutomationProperties.AutomationId="ImportStickerPackButton"
+                                                                        Click="OnImportStickerPackClick"
+                                                                        FontSize="12">
+                                                                        <StackPanel Orientation="Horizontal" Spacing="6">
+                                                                            <FontIcon FontSize="12" Glyph="&#xE896;" />
+                                                                            <TextBlock Text="Importar pack (.wastickers / .zip / Signal)…" />
+                                                                        </StackPanel>
+                                                                    </Button>
                                                                 </StackPanel>
                                                             </StackPanel>
                                                         </ScrollViewer>
@@ -4875,6 +4946,17 @@
                                             </Button>
                                         </StackPanel>
 
+                                        <Button
+                                            HorizontalAlignment="Stretch"
+                                            AutomationProperties.AutomationId="InfoDrawerSaveContactButton"
+                                            Click="OnSaveSelectedContactClick"
+                                            Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.ShowSelectedChatSaveContactButton), Mode=OneWay}">
+                                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                                <FontIcon FontSize="13" Glyph="&#xE77B;" />
+                                                <TextBlock Text="Guardar / editar contacto…" />
+                                            </StackPanel>
+                                        </Button>
+
                                         <MenuFlyoutSeparator />
 
                                         <!-- Disappearing messages -->
@@ -5185,6 +5267,85 @@
                                                     TextWrapping="Wrap" />
                                             </StackPanel>
 
+                                            <!-- Group Administration Controls (visible when current user is a Group Admin) -->
+                                            <Border
+                                                Padding="12"
+                                                Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
+                                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                                BorderThickness="1"
+                                                CornerRadius="8"
+                                                Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.ShowSelectedGroupAdminControls), Mode=OneWay}">
+                                                <StackPanel Spacing="10">
+                                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                                        <FontIcon FontSize="13" Foreground="{ThemeResource BrandAccentBrush}" Glyph="&#xE7EF;" />
+                                                        <TextBlock FontWeight="SemiBold" Text="Administración del grupo" />
+                                                    </StackPanel>
+
+                                                    <Grid ColumnSpacing="6">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="*" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <Button
+                                                            Grid.Column="0"
+                                                            HorizontalAlignment="Stretch"
+                                                            Click="OnRenameGroupClick"
+                                                            Content="Editar nombre"
+                                                            FontSize="12" />
+                                                        <Button
+                                                            Grid.Column="1"
+                                                            HorizontalAlignment="Stretch"
+                                                            Click="OnEditGroupDescriptionClick"
+                                                            Content="Descripción"
+                                                            FontSize="12" />
+                                                    </Grid>
+
+                                                    <Grid ColumnSpacing="6">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <Button
+                                                            Grid.Column="0"
+                                                            HorizontalAlignment="Stretch"
+                                                            Click="OnChangeGroupPictureClick"
+                                                            Content="Cambiar foto del grupo…"
+                                                            FontSize="12" />
+                                                        <Button
+                                                            Grid.Column="1"
+                                                            Click="OnRemoveGroupPictureClick"
+                                                            Content="Quitar"
+                                                            FontSize="12" />
+                                                    </Grid>
+
+                                                    <Button
+                                                        HorizontalAlignment="Stretch"
+                                                        Click="OnAddGroupMemberClick"
+                                                        Style="{StaticResource AccentButtonStyle}">
+                                                        <StackPanel Orientation="Horizontal" Spacing="6">
+                                                            <FontIcon FontSize="13" Glyph="&#xE8FA;" />
+                                                            <TextBlock FontSize="12" Text="Añadir participante…" />
+                                                        </StackPanel>
+                                                    </Button>
+
+                                                    <MenuFlyoutSeparator />
+
+                                                    <ToggleSwitch
+                                                        FontSize="12"
+                                                        Header="Solo admins editan info"
+                                                        IsOn="{x:Bind Vm.IsSelectedGroupLocked, Mode=TwoWay}"
+                                                        OffContent="Todos"
+                                                        OnContent="Solo admins" />
+
+                                                    <ToggleSwitch
+                                                        FontSize="12"
+                                                        Header="Solo admins envían mensajes"
+                                                        IsOn="{x:Bind Vm.IsSelectedGroupAnnouncement, Mode=TwoWay}"
+                                                        OffContent="Todos"
+                                                        OnContent="Solo admins" />
+                                                </StackPanel>
+                                            </Border>
+
                                             <!-- Invite via link -->
                                             <StackPanel Spacing="6">
                                                 <TextBlock FontWeight="SemiBold" Text="Enlace de invitación" />
@@ -5224,37 +5385,92 @@
                                                     </ItemsRepeater.Layout>
                                                     <ItemsRepeater.ItemTemplate>
                                                         <DataTemplate x:DataType="models:GroupMemberItem">
-                                                            <Button
-                                                                Padding="6,4"
-                                                                HorizontalAlignment="Stretch"
-                                                                HorizontalContentAlignment="Stretch"
-                                                                Click="OnGroupMemberClick"
-                                                                CornerRadius="6"
-                                                                Style="{StaticResource SubtleButtonStyle}"
-                                                                Tag="{x:Bind}">
-                                                                <Grid ColumnSpacing="8">
-                                                                    <Grid.ColumnDefinitions>
-                                                                        <ColumnDefinition Width="Auto" />
-                                                                        <ColumnDefinition Width="*" />
-                                                                        <ColumnDefinition Width="Auto" />
-                                                                    </Grid.ColumnDefinitions>
-                                                                    <PersonPicture Width="28" Height="28" DisplayName="{x:Bind Name, Mode=OneWay}" Initials="{x:Bind Initials, Mode=OneWay}" />
-                                                                    <TextBlock
-                                                                        Grid.Column="1"
-                                                                        VerticalAlignment="Center"
-                                                                        FontSize="12"
-                                                                        MaxLines="1"
-                                                                        Text="{x:Bind Name, Mode=OneWay}"
-                                                                        TextTrimming="CharacterEllipsis" />
-                                                                    <TextBlock
-                                                                        Grid.Column="2"
-                                                                        VerticalAlignment="Center"
-                                                                        FontSize="11"
-                                                                        FontWeight="SemiBold"
-                                                                        Foreground="{ThemeResource BrandAccentBrush}"
-                                                                        Text="{x:Bind RoleLabel, Mode=OneWay}" />
-                                                                </Grid>
-                                                            </Button>
+                                                            <Grid ColumnSpacing="4">
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="*" />
+                                                                    <ColumnDefinition Width="Auto" />
+                                                                </Grid.ColumnDefinitions>
+                                                                <Button
+                                                                    Grid.Column="0"
+                                                                    Padding="6,4"
+                                                                    HorizontalAlignment="Stretch"
+                                                                    HorizontalContentAlignment="Stretch"
+                                                                    Click="OnGroupMemberClick"
+                                                                    CornerRadius="6"
+                                                                    Style="{StaticResource SubtleButtonStyle}"
+                                                                    Tag="{x:Bind}">
+                                                                    <Button.ContextFlyout>
+                                                                        <MenuFlyout>
+                                                                            <MenuFlyoutItem Click="OnGroupMemberClick" Tag="{x:Bind}" Text="Abrir chat privado">
+                                                                                <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8BD;" /></MenuFlyoutItem.Icon>
+                                                                            </MenuFlyoutItem>
+                                                                            <MenuFlyoutItem
+                                                                                Click="OnGroupMemberToggleAdminClick"
+                                                                                Tag="{x:Bind}"
+                                                                                Text="{x:Bind AdminToggleText, Mode=OneWay}"
+                                                                                Visibility="{x:Bind local:MainPage.BoolToVisibility(CanManageAsAdmin), Mode=OneWay}">
+                                                                                <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE7EF;" /></MenuFlyoutItem.Icon>
+                                                                            </MenuFlyoutItem>
+                                                                            <MenuFlyoutItem
+                                                                                Click="OnGroupMemberRemoveClick"
+                                                                                Foreground="{ThemeResource CallDangerBrush}"
+                                                                                Tag="{x:Bind}"
+                                                                                Text="Expulsar del grupo…"
+                                                                                Visibility="{x:Bind local:MainPage.BoolToVisibility(CanManageAsAdmin), Mode=OneWay}">
+                                                                                <MenuFlyoutItem.Icon><FontIcon Foreground="{ThemeResource CallDangerBrush}" Glyph="&#xE74D;" /></MenuFlyoutItem.Icon>
+                                                                            </MenuFlyoutItem>
+                                                                        </MenuFlyout>
+                                                                    </Button.ContextFlyout>
+                                                                    <Grid ColumnSpacing="8">
+                                                                        <Grid.ColumnDefinitions>
+                                                                            <ColumnDefinition Width="Auto" />
+                                                                            <ColumnDefinition Width="*" />
+                                                                            <ColumnDefinition Width="Auto" />
+                                                                        </Grid.ColumnDefinitions>
+                                                                        <PersonPicture
+                                                                            Width="28"
+                                                                            Height="28"
+                                                                            DisplayName="{x:Bind Name, Mode=OneWay}"
+                                                                            Initials="{x:Bind Initials, Mode=OneWay}"
+                                                                            ProfilePicture="{x:Bind AvatarImage, Mode=OneWay}" />
+                                                                        <TextBlock
+                                                                            Grid.Column="1"
+                                                                            VerticalAlignment="Center"
+                                                                            FontSize="12"
+                                                                            MaxLines="1"
+                                                                            Text="{x:Bind Name, Mode=OneWay}"
+                                                                            TextTrimming="CharacterEllipsis" />
+                                                                        <TextBlock
+                                                                            Grid.Column="2"
+                                                                            VerticalAlignment="Center"
+                                                                            FontSize="11"
+                                                                            FontWeight="SemiBold"
+                                                                            Foreground="{ThemeResource BrandAccentBrush}"
+                                                                            Text="{x:Bind RoleLabel, Mode=OneWay}" />
+                                                                    </Grid>
+                                                                </Button>
+                                                                <Button
+                                                                    Grid.Column="1"
+                                                                    Width="28"
+                                                                    Height="28"
+                                                                    Padding="0"
+                                                                    VerticalAlignment="Center"
+                                                                    Style="{StaticResource SubtleButtonStyle}"
+                                                                    ToolTipService.ToolTip="Opciones de participante"
+                                                                    Visibility="{x:Bind local:MainPage.BoolToVisibility(CanManageAsAdmin), Mode=OneWay}">
+                                                                    <FontIcon FontSize="12" Glyph="&#xE712;" />
+                                                                    <Button.Flyout>
+                                                                        <MenuFlyout Placement="BottomEdgeAlignedRight">
+                                                                            <MenuFlyoutItem Click="OnGroupMemberToggleAdminClick" Tag="{x:Bind}" Text="{x:Bind AdminToggleText, Mode=OneWay}">
+                                                                                <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE7EF;" /></MenuFlyoutItem.Icon>
+                                                                            </MenuFlyoutItem>
+                                                                            <MenuFlyoutItem Click="OnGroupMemberRemoveClick" Foreground="{ThemeResource CallDangerBrush}" Tag="{x:Bind}" Text="Expulsar del grupo…">
+                                                                                <MenuFlyoutItem.Icon><FontIcon Foreground="{ThemeResource CallDangerBrush}" Glyph="&#xE74D;" /></MenuFlyoutItem.Icon>
+                                                                            </MenuFlyoutItem>
+                                                                        </MenuFlyout>
+                                                                    </Button.Flyout>
+                                                                </Button>
+                                                            </Grid>
                                                         </DataTemplate>
                                                     </ItemsRepeater.ItemTemplate>
                                                 </ItemsRepeater>
@@ -5275,6 +5491,11 @@
                                                 AutomationProperties.AutomationId="TogglePinChatInfoButton"
                                                 Command="{x:Bind Vm.TogglePinSelectedChatCommand}"
                                                 Content="{x:Bind Vm.SelectedChatPinButtonText, Mode=OneWay}" />
+                                            <Button
+                                                HorizontalAlignment="Stretch"
+                                                AutomationProperties.AutomationId="ToggleFavoriteChatInfoButton"
+                                                Command="{x:Bind Vm.ToggleFavoriteSelectedChatCommand}"
+                                                Content="{x:Bind Vm.SelectedChatFavoriteButtonText, Mode=OneWay}" />
                                             <Button
                                                 HorizontalAlignment="Stretch"
                                                 AutomationProperties.AutomationId="ToggleArchiveChatInfoButton"
@@ -5298,6 +5519,12 @@
                                                 AutomationProperties.AutomationId="ClearChatButton"
                                                 Click="OnClearChatClick"
                                                 Content="Vaciar chat…"
+                                                Foreground="{ThemeResource CallDangerBrush}" />
+                                            <Button
+                                                HorizontalAlignment="Stretch"
+                                                AutomationProperties.AutomationId="DeleteChatButton"
+                                                Click="OnDeleteSelectedChatClick"
+                                                Content="Eliminar chat…"
                                                 Foreground="{ThemeResource CallDangerBrush}" />
                                         </StackPanel>
                                     </StackPanel>
@@ -5493,15 +5720,16 @@
                                 CornerRadius="8"
                                 Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.ShowSettingsConnectionCard), Mode=OneWay}">
                                 <StackPanel Spacing="14">
-                                    <TextBlock Style="{StaticResource SubtitleTextBlockStyle}" Text="Cuenta y conexión" />
+                                    <TextBlock Style="{StaticResource SubtitleTextBlockStyle}" Text="Cuenta, perfil y conexión" />
                                     <Grid ColumnSpacing="14">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="Auto" />
                                             <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
                                         <PersonPicture
-                                            Width="54"
-                                            Height="54"
+                                            Width="60"
+                                            Height="60"
                                             DisplayName="{x:Bind Vm.MeDisplayName, Mode=OneWay}"
                                             Initials="{x:Bind Vm.ActiveAccountInitials, Mode=OneWay}"
                                             ProfilePicture="{x:Bind Vm.MeAvatarImage, Mode=OneWay}" />
@@ -5519,18 +5747,145 @@
                                                 TextWrapping="Wrap"
                                                 Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.HasMeAbout), Mode=OneWay}" />
                                         </StackPanel>
+                                        <Button
+                                            Grid.Column="2"
+                                            VerticalAlignment="Center"
+                                            AutomationProperties.AutomationId="ChangeMyProfilePictureButton"
+                                            Click="OnChangeMyProfilePictureClick"
+                                            Content="Cambiar foto…" />
                                     </Grid>
+
+                                    <MenuFlyoutSeparator />
+
+                                    <!-- Edición de perfil de WhatsApp -->
+                                    <Grid ColumnSpacing="12">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBox
+                                            Grid.Column="0"
+                                            AutomationProperties.AutomationId="MyProfileNameBox"
+                                            FontFamily="Segoe UI, Segoe UI Emoji"
+                                            Header="Tu nombre en WhatsApp"
+                                            PlaceholderText="Tu nombre visible"
+                                            Text="{x:Bind Vm.MyProfileNameEdit, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                        <TextBox
+                                            Grid.Column="1"
+                                            AutomationProperties.AutomationId="MyProfileAboutBox"
+                                            FontFamily="Segoe UI, Segoe UI Emoji"
+                                            Header="Info (estado)"
+                                            PlaceholderText="Ej. Disponible, En el trabajo…"
+                                            Text="{x:Bind Vm.MyProfileAboutEdit, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                    </Grid>
+                                    <Button
+                                        HorizontalAlignment="Left"
+                                        AutomationProperties.AutomationId="SaveMyProfileButton"
+                                        Command="{x:Bind Vm.SaveMyProfileCommand}"
+                                        Content="Guardar perfil"
+                                        IsEnabled="{x:Bind local:MainPage.InvertBool(Vm.IsSavingMyProfile), Mode=OneWay}"
+                                        Style="{StaticResource AccentButtonStyle}" />
+
+                                    <MenuFlyoutSeparator />
+
                                     <TextBlock Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="{x:Bind Vm.StatusSummary, Mode=OneWay}" TextWrapping="Wrap" />
                                     <StackPanel Orientation="Horizontal" Spacing="10">
                                         <Button
                                             AutomationProperties.AutomationId="SettingsLiveModeButton"
                                             Command="{x:Bind Vm.SwitchToLiveModeCommand}"
-                                            Content="Reconectar WhatsApp"
-                                            Style="{StaticResource AccentButtonStyle}" />
+                                            Content="Reconectar WhatsApp" />
                                         <Button
                                             AutomationProperties.AutomationId="SettingsLogoutButton"
                                             Command="{x:Bind Vm.LogoutCommand}"
                                             Content="Cerrar sesión" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Dispositivos de audio y vídeo (Llamadas VoIP) -->
+                            <Border
+                                Padding="20"
+                                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                BorderThickness="1"
+                                CornerRadius="8"
+                                Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.ShowSettingsDevicesCard), Mode=OneWay}">
+                                <StackPanel Spacing="14">
+                                    <Grid ColumnSpacing="12">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Style="{StaticResource SubtitleTextBlockStyle}" Text="Dispositivos de audio y vídeo" />
+                                        <Button
+                                            Grid.Column="1"
+                                            VerticalAlignment="Center"
+                                            Click="OnRefreshAudioVideoDevicesClick"
+                                            Content="Actualizar lista" />
+                                    </Grid>
+                                    <TextBlock
+                                        FontSize="12"
+                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                        Text="Elige qué micrófono, altavoz y cámara utilizar en tus llamadas y videollamadas de WhatsApp."
+                                        TextWrapping="Wrap" />
+
+                                    <ComboBox
+                                        HorizontalAlignment="Stretch"
+                                        AutomationProperties.AutomationId="PreferredMicrophoneComboBox"
+                                        Header="Micrófono"
+                                        ItemsSource="{x:Bind Vm.AvailableMicrophones, Mode=OneWay}"
+                                        SelectedIndex="{x:Bind Vm.SelectedMicrophoneIndex, Mode=TwoWay}" />
+
+                                    <ComboBox
+                                        HorizontalAlignment="Stretch"
+                                        AutomationProperties.AutomationId="PreferredSpeakerComboBox"
+                                        Header="Altavoz o auriculares"
+                                        ItemsSource="{x:Bind Vm.AvailableSpeakers, Mode=OneWay}"
+                                        SelectedIndex="{x:Bind Vm.SelectedSpeakerIndex, Mode=TwoWay}" />
+
+                                    <ComboBox
+                                        HorizontalAlignment="Stretch"
+                                        AutomationProperties.AutomationId="PreferredCameraComboBox"
+                                        Header="Cámara web"
+                                        ItemsSource="{x:Bind Vm.AvailableCameras, Mode=OneWay}"
+                                        SelectedIndex="{x:Bind Vm.SelectedCameraIndex, Mode=TwoWay}" />
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Red y Proxy -->
+                            <Border
+                                Padding="20"
+                                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                BorderThickness="1"
+                                CornerRadius="8"
+                                Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.ShowSettingsProxyCard), Mode=OneWay}">
+                                <StackPanel Spacing="12">
+                                    <TextBlock Style="{StaticResource SubtitleTextBlockStyle}" Text="Red y servidor proxy" />
+                                    <TextBlock
+                                        FontSize="12"
+                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                        Text="Enruta la conexión de WhatsApp y las descargas multimedia a través de un proxy HTTP o SOCKS5."
+                                        TextWrapping="Wrap" />
+                                    <TextBox
+                                        AutomationProperties.AutomationId="ProxyUrlTextBox"
+                                        Header="URL del proxy (http://, socks5:// o socks5h://)"
+                                        PlaceholderText="Ej. socks5://127.0.0.1:1080 o http://usuario:clave@host:8080"
+                                        Text="{x:Bind Vm.ProxyUrlInput, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                    <TextBlock
+                                        FontSize="12"
+                                        Foreground="{ThemeResource BrandAccentBrush}"
+                                        Text="{x:Bind Vm.ProxyStatusNote, Mode=OneWay}" />
+                                    <StackPanel Orientation="Horizontal" Spacing="10">
+                                        <Button
+                                            AutomationProperties.AutomationId="ApplyProxyButton"
+                                            Command="{x:Bind Vm.ApplyProxyCommand}"
+                                            Content="Aplicar proxy"
+                                            Style="{StaticResource AccentButtonStyle}" />
+                                        <Button
+                                            AutomationProperties.AutomationId="ClearProxyButton"
+                                            Command="{x:Bind Vm.ClearProxyCommand}"
+                                            Content="Conexión directa" />
                                     </StackPanel>
                                 </StackPanel>
                             </Border>
@@ -6996,8 +7351,19 @@
                                     <TextBlock
                                         FontSize="12"
                                         Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                        Text="Llamadas de voz cifradas E2EE con whatsapp-rust (MLOW) y audio nativo WASAPI." />
+                                        Text="Llamadas individuales, grupales y enlaces call.whatsapp.com cifradas E2EE con audio nativo WASAPI." />
                                 </StackPanel>
+                                <Button
+                                    Grid.Column="1"
+                                    VerticalAlignment="Center"
+                                    AutomationProperties.AutomationId="JoinCallLinkButton"
+                                    Click="OnJoinCallLinkClick"
+                                    Style="{StaticResource AccentButtonStyle}">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <FontIcon FontSize="14" Glyph="&#xE71B;" />
+                                        <TextBlock Text="Unirse con enlace" />
+                                    </StackPanel>
+                                </Button>
                             </Grid>
                         </Border>
 

@@ -278,6 +278,14 @@ impl Archive {
             let _ = archive.set_meta("schema_ver", "4");
         }
 
+        if archive.get_meta("favorites_col_v1").is_none() {
+            let _ = archive.conn.execute(
+                "ALTER TABLE chats ADD COLUMN is_favorite INTEGER NOT NULL DEFAULT 0",
+                [],
+            );
+            let _ = archive.set_meta("favorites_col_v1", "1");
+        }
+
         if archive.get_meta("sticker_categories_v1").is_none() {
             let _ = archive.conn.execute(
                 "UPDATE stickers SET is_recent = 1 WHERE is_favorite = 0 AND is_recent = 0 AND is_received = 0",
@@ -3223,6 +3231,146 @@ impl Archive {
         self.get_chat(&resolved)
     }
 
+    pub fn set_favorite(&self, chat_id: &str, favorite: bool) -> Result<Option<ChatDto>> {
+        if chat_id.ends_with("@newsletter") || chat_id.ends_with("@broadcast") {
+            return Ok(None);
+        }
+        let resolved = self.resolve_existing_chat_id(chat_id);
+        for cid in self.related_chat_ids(&resolved) {
+            let _ = self.conn.execute(
+                "UPDATE chats SET is_favorite = ?2 WHERE id = ?1",
+                params![cid, favorite as i32],
+            );
+        }
+        self.get_chat(&resolved)
+    }
+
+    pub fn apply_phone_favorites(&self, raw_ids: &[String]) -> Result<()> {
+        let mut canon_set = Vec::new();
+        for raw in raw_ids {
+            if raw.ends_with("@newsletter") || raw.ends_with("@broadcast") {
+                continue;
+            }
+            let c = self.canonical_chat_id(raw);
+            if !c.is_empty() && !canon_set.contains(&c) {
+                canon_set.push(c);
+            }
+        }
+        let _ = self.conn.execute("UPDATE chats SET is_favorite = 0", []);
+        for cid in &canon_set {
+            for alias in self.related_chat_ids(cid) {
+                let _ = self.conn.execute(
+                    "UPDATE chats SET is_favorite = 1 WHERE id = ?1",
+                    params![alias],
+                );
+            }
+        }
+        Ok(())
+    }
+
+    pub fn list_favorite_chat_ids(&self) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id FROM chats
+             WHERE is_favorite = 1 AND id NOT LIKE '%@newsletter' AND id NOT LIKE '%@broadcast'
+             ORDER BY is_pinned DESC, last_timestamp DESC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .flatten()
+            .collect();
+        Ok(rows)
+    }
+
+    pub fn set_chat_name(&self, chat_id: &str, name: &str) -> Result<Option<ChatDto>> {
+        let resolved = self.resolve_existing_chat_id(chat_id);
+        let clean = name.trim();
+        if !clean.is_empty() {
+            let _ = self.upsert_contact_with_priority(&resolved, clean, 3);
+            for cid in self.related_chat_ids(&resolved) {
+                let _ = self.conn.execute(
+                    "UPDATE chats SET name = ?2 WHERE id = ?1",
+                    params![cid, clean],
+                );
+            }
+        }
+        self.get_chat(&resolved)
+    }
+
+    pub fn get_oldest_message_anchor(&self, chat_id: &str) -> Option<(String, bool, i64)> {
+        let resolved = self.resolve_existing_chat_id(chat_id);
+        self.conn
+            .query_row(
+                "SELECT id, from_me, timestamp FROM messages
+                 WHERE chat_id = ?1
+                 ORDER BY timestamp ASC, rowid ASC
+                 LIMIT 1",
+                params![resolved],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, i32>(1)? != 0, r.get::<_, i64>(2)?)),
+            )
+            .ok()
+    }
+
+    pub fn get_latest_message_timestamp(&self, chat_id: &str) -> i64 {
+        let resolved = self.resolve_existing_chat_id(chat_id);
+        let msg_ts: i64 = self
+            .conn
+            .query_row(
+                "SELECT COALESCE(MAX(timestamp), 0) FROM messages WHERE chat_id = ?1",
+                params![resolved],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if msg_ts > 0 {
+            return msg_ts;
+        }
+        self.conn
+            .query_row(
+                "SELECT COALESCE(last_timestamp, 0) FROM chats WHERE id = ?1",
+                params![resolved],
+                |r| r.get(0),
+            )
+            .unwrap_or(0)
+    }
+
+    pub fn delete_chat_completely(&self, chat_id: &str) -> Result<bool> {
+        let canon = self.canonical_chat_id(chat_id);
+        let mut deleted = false;
+        for cid in self.related_chat_ids(&canon) {
+            let _ = self.conn.execute("DELETE FROM messages WHERE chat_id = ?1", params![cid]);
+            let _ = self.conn.execute("DELETE FROM reactions WHERE chat_id = ?1", params![cid]);
+            let _ = self.conn.execute("DELETE FROM message_receipts WHERE chat_id = ?1", params![cid]);
+            let _ = self.conn.execute("DELETE FROM pinned_messages WHERE chat_id = ?1", params![cid]);
+            let _ = self.conn.execute("DELETE FROM group_members WHERE chat_id = ?1", params![cid]);
+            let _ = self.conn.execute("DELETE FROM group_meta WHERE chat_id = ?1", params![cid]);
+            let n = self.conn.execute("DELETE FROM chats WHERE id = ?1", params![cid])?;
+            if n > 0 {
+                deleted = true;
+            }
+        }
+        Ok(deleted)
+    }
+
+    pub fn export_all_chat_messages(&self, chat_id: &str) -> Result<Vec<MessageDto>> {
+        let resolved = self.resolve_existing_chat_id(chat_id);
+        let mut stmt = self.conn.prepare(
+            "SELECT id, chat_id, sender, sender_name, from_me, timestamp, text, kind, status,
+                    quoted_id, quoted_sender, quoted_text,
+                    media_path, media_mime, media_filename, media_size, media_duration_secs,
+                    is_edited, is_starred, has_media, poll_json,
+                    latitude, longitude, location_name, location_address,
+                    is_deleted, link_title, link_description, link_url, link_thumb_path, is_view_once, sticker_audio_path
+             FROM messages
+             WHERE chat_id = ?1 AND is_deleted = 0
+             ORDER BY timestamp ASC, rowid ASC",
+        )?;
+        let iter = stmt.query_map(params![resolved], row_to_message)?;
+        let mut out = Vec::new();
+        for item in iter {
+            out.push(item?);
+        }
+        Ok(out)
+    }
+
     pub fn get_chat(&self, chat_id: &str) -> Result<Option<ChatDto>> {
         let mut stmt = self.conn.prepare(
             "SELECT c.id, c.name, c.is_group, c.last_message, c.last_timestamp, c.unread_count,
@@ -3251,7 +3399,8 @@ impl Archive {
                         WHERE m.chat_id = c.id AND m.from_me = 0
                         ORDER BY m.timestamp DESC, m.rowid DESC
                         LIMIT 1
-                    ) ELSE '' END AS last_sender_name
+                    ) ELSE '' END AS last_sender_name,
+                    c.is_favorite
              FROM chats c
              LEFT JOIN jid_aliases ja ON ja.lid = c.id
              WHERE c.id = ?1",
@@ -3292,7 +3441,8 @@ impl Archive {
                         WHERE m.chat_id = c.id AND m.from_me = 0
                         ORDER BY m.timestamp DESC, m.rowid DESC
                         LIMIT 1
-                    ) ELSE '' END AS last_sender_name
+                    ) ELSE '' END AS last_sender_name,
+                    c.is_favorite
              FROM chats c
              LEFT JOIN jid_aliases ja ON ja.lid = c.id
              WHERE c.id NOT LIKE '%@newsletter' AND c.id NOT LIKE '%@broadcast'
@@ -4026,6 +4176,7 @@ fn row_to_chat(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChatDto> {
         last_status: row.get::<_, String>(13).unwrap_or_default(),
         unread_count: row.get::<_, u32>(5)?,
         is_pinned: row.get::<_, i32>(6)? != 0,
+        is_favorite: row.get::<_, i32>(16).unwrap_or(0) != 0,
         is_archived: row.get::<_, i32>(7)? != 0,
         is_muted: row.get::<_, i32>(8)? != 0,
         avatar_path: row.get(9)?,

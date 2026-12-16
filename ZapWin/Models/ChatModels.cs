@@ -23,11 +23,26 @@ public sealed record QuotedPreview(string Id, string SenderName, string Text, Im
 
 public sealed class PendingAttachment : ObservableObject
 {
-    public required string FilePath { get; init; }
-    public required string FileName { get; init; }
+    public required string FilePath { get; set; }
+    public required string FileName { get; set; }
     public required bool IsImage { get; init; }
-    public long FileSizeBytes { get; init; }
-    public BitmapImage? Thumbnail { get; init; }
+    public long FileSizeBytes { get; set; }
+    public BitmapImage? Thumbnail { get; set; }
+    public bool IsEditedImage { get; private set; }
+
+    public void ApplyEditedImage(string newPath, long newSizeBytes, BitmapImage? newThumb)
+    {
+        FilePath = newPath;
+        FileSizeBytes = newSizeBytes;
+        Thumbnail = newThumb;
+        IsEditedImage = true;
+        OnPropertyChanged(nameof(FilePath));
+        OnPropertyChanged(nameof(FileSizeBytes));
+        OnPropertyChanged(nameof(FormattedSize));
+        OnPropertyChanged(nameof(Thumbnail));
+        OnPropertyChanged(nameof(IsEditedImage));
+        OnPropertyChanged(nameof(KindLabel));
+    }
 
     public string FormattedSize => FormatBytes(FileSizeBytes);
     public bool IsVideo => !IsImage && (
@@ -38,7 +53,9 @@ public sealed class PendingAttachment : ObservableObject
         FileName.EndsWith(".m4v", StringComparison.OrdinalIgnoreCase) ||
         FileName.EndsWith(".avi", StringComparison.OrdinalIgnoreCase));
     public bool SupportsViewOnce => IsImage || IsVideo;
-    public string KindLabel => IsImage ? "Foto adjunta" : (IsVideo ? "Vídeo adjunto" : "Documento adjunto");
+    public string KindLabel => IsImage
+        ? (IsEditedImage ? "Foto adjunta (editada)" : "Foto adjunta")
+        : (IsVideo ? "Vídeo adjunto" : "Documento adjunto");
 
     public static string FormatBytes(long bytes)
     {
@@ -688,6 +705,15 @@ public sealed partial class CallEntryItem : ObservableObject
         OnPropertyChanged(nameof(OutcomeLabel));
     }
     partial void OnDurationSecsChanged(uint value) => OnPropertyChanged(nameof(OutcomeLabel));
+    public void ForceReloadAvatar(string? path)
+    {
+        Helpers.ImageCache.InvalidatePath(path ?? AvatarPath);
+        _avatarImage = null;
+        _avatarImageResolved = false;
+        AvatarPath = path;
+        OnPropertyChanged(nameof(AvatarImage));
+    }
+
     partial void OnAvatarPathChanged(string? value)
     {
         _avatarImage = null;
@@ -743,6 +769,10 @@ public sealed class GroupMemberItem : ObservableObject
     public bool HasAvatar => !IsEveryone && !string.IsNullOrWhiteSpace(AvatarPath) && File.Exists(AvatarPath);
     public bool ShowInitials => !IsEveryone && !HasAvatar;
     public string RoleLabel => IsAdmin ? "Admin" : string.Empty;
+    public bool IsMe { get; init; }
+    public bool CanManageAsAdmin { get; init; }
+    public string AdminToggleText => IsAdmin ? "Quitar admin del grupo" : "Hacer admin del grupo";
+    public string AdminToggleAction => IsAdmin ? "demote" : "promote";
 
     public string PhoneLabel
     {
@@ -816,6 +846,9 @@ public sealed partial class ChatItem : ObservableObject
 
     [ObservableProperty]
     public partial bool IsPinned { get; set; }
+
+    [ObservableProperty]
+    public partial bool IsFavorite { get; set; }
 
     [ObservableProperty]
     public partial bool IsArchived { get; set; }
@@ -907,6 +940,7 @@ public sealed partial class ChatItem : ObservableObject
         }
     }
     public string PinMenuText => IsPinned ? "Desfijar chat" : "Fijar chat";
+    public string FavoriteMenuText => IsFavorite ? "Quitar de favoritos" : "Añadir a favoritos";
     public string ArchiveMenuText => IsArchived ? "Desarchivar chat" : "Archivar chat";
     public string MuteMenuText => IsMuted ? "Activar notificaciones" : "Silenciar chat";
     public string BlockButtonText => IsBlocked ? "Desbloquear contacto" : "Bloquear contacto";
@@ -1039,6 +1073,7 @@ public sealed partial class ChatItem : ObservableObject
     partial void OnNameChanged(string value) => OnPropertyChanged(nameof(Initials));
     partial void OnPhoneChanged(string? value) => OnPropertyChanged(nameof(PhoneOrJidLabel));
     partial void OnIsPinnedChanged(bool value) => OnPropertyChanged(nameof(PinMenuText));
+    partial void OnIsFavoriteChanged(bool value) => OnPropertyChanged(nameof(FavoriteMenuText));
     partial void OnIsArchivedChanged(bool value) => OnPropertyChanged(nameof(ArchiveMenuText));
     partial void OnIsMutedChanged(bool value) => OnPropertyChanged(nameof(MuteMenuText));
     partial void OnIsBlockedChanged(bool value) => OnPropertyChanged(nameof(BlockButtonText));
@@ -1047,6 +1082,15 @@ public sealed partial class ChatItem : ObservableObject
         OnPropertyChanged(nameof(DisappearingLabel));
         OnPropertyChanged(nameof(DisappearingOptionIndex));
     }
+    public void ForceReloadAvatar(string? path)
+    {
+        Helpers.ImageCache.InvalidatePath(path ?? AvatarPath);
+        _avatarImage = null;
+        _avatarImageResolved = false;
+        AvatarPath = path;
+        OnPropertyChanged(nameof(AvatarImage));
+    }
+
     partial void OnAvatarPathChanged(string? value)
     {
         _avatarImage = null;
@@ -1882,6 +1926,7 @@ public sealed class ChatDto
     [JsonPropertyName("last_sender_name")] public string LastSenderName { get; set; } = string.Empty;
     [JsonPropertyName("unread_count")] public int UnreadCount { get; set; }
     [JsonPropertyName("is_pinned")] public bool IsPinned { get; set; }
+    [JsonPropertyName("is_favorite")] public bool IsFavorite { get; set; }
     [JsonPropertyName("is_archived")] public bool IsArchived { get; set; }
     [JsonPropertyName("is_muted")] public bool IsMuted { get; set; }
     [JsonPropertyName("avatar_path")] public string? AvatarPath { get; set; }
@@ -1925,6 +1970,9 @@ public sealed class CallStateDto
     [JsonPropertyName("is_camera_enabled")] public bool IsCameraEnabled { get; set; }
     [JsonPropertyName("video_port")] public int? VideoPort { get; set; }
     [JsonPropertyName("reason")] public string? Reason { get; set; }
+    [JsonPropertyName("is_group_call")] public bool IsGroupCall { get; set; }
+    [JsonPropertyName("participant_count")] public uint ParticipantCount { get; set; }
+    [JsonPropertyName("participants")] public List<string>? Participants { get; set; }
 }
 
 public sealed class CommunitySubgroupDto
@@ -2184,4 +2232,15 @@ public sealed class CoreEventEnvelope
     [JsonPropertyName("read_receipts")] public string? PrivacyReadReceipts { get; set; }
     [JsonPropertyName("me_about")] public string? MeAbout { get; set; }
     [JsonIgnore] public string? PrivacyOnline { get; set; }
+    [JsonPropertyName("microphones")] public List<string>? Microphones { get; set; }
+    [JsonPropertyName("speakers")] public List<string>? Speakers { get; set; }
+    [JsonPropertyName("added_count")] public int AddedCount { get; set; }
+    [JsonPropertyName("name")] public string? ProfileName { get; set; }
+    [JsonPropertyName("about")] public string? ProfileAbout { get; set; }
+    [JsonPropertyName("pack_name")] public string? PackName { get; set; }
+    [JsonPropertyName("count")] public int Count { get; set; }
+    [JsonPropertyName("output_path")] public string? OutputPath { get; set; }
+    [JsonPropertyName("message_count")] public int MessageCount { get; set; }
+    [JsonPropertyName("media_count")] public int MediaCount { get; set; }
+    [JsonIgnore] public string? NoticeText { get; set; }
 }

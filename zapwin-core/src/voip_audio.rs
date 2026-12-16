@@ -44,11 +44,64 @@ fn resample_linear(src: &[i16], src_rate: u32, dst_rate: u32) -> Vec<i16> {
     out
 }
 
-pub fn spawn_mic(muted: Arc<AtomicBool>) -> Result<async_channel::Receiver<Vec<i16>>> {
+pub fn list_audio_devices() -> (Vec<String>, Vec<String>) {
     let host = cpal::default_host();
-    let device = host
-        .default_input_device()
-        .ok_or_else(|| anyhow!("No hay micrófono predeterminado disponible"))?;
+    let mut mics = Vec::new();
+    if let Ok(inputs) = host.input_devices() {
+        for dev in inputs {
+            if let Ok(name) = dev.name() {
+                let clean = name.trim().to_owned();
+                if !clean.is_empty() && !mics.contains(&clean) {
+                    mics.push(clean);
+                }
+            }
+        }
+    }
+    let mut speakers = Vec::new();
+    if let Ok(outputs) = host.output_devices() {
+        for dev in outputs {
+            if let Ok(name) = dev.name() {
+                let clean = name.trim().to_owned();
+                if !clean.is_empty() && !speakers.contains(&clean) {
+                    speakers.push(clean);
+                }
+            }
+        }
+    }
+    (mics, speakers)
+}
+
+fn select_device(host: &cpal::Host, input: bool, preferred: Option<&str>) -> Option<cpal::Device> {
+    if let Some(target) = preferred.map(str::trim).filter(|s| !s.is_empty()) {
+        let iter_res = if input {
+            host.input_devices()
+        } else {
+            host.output_devices()
+        };
+        if let Ok(mut iter) = iter_res {
+            if let Some(found) = iter.find(|d| {
+                d.name()
+                    .ok()
+                    .is_some_and(|n| n.trim().eq_ignore_ascii_case(target))
+            }) {
+                return Some(found);
+            }
+        }
+    }
+    if input {
+        host.default_input_device()
+    } else {
+        host.default_output_device()
+    }
+}
+
+pub fn spawn_mic(
+    muted: Arc<AtomicBool>,
+    preferred_device: Option<&str>,
+) -> Result<async_channel::Receiver<Vec<i16>>> {
+    let host = cpal::default_host();
+    let device = select_device(&host, true, preferred_device)
+        .ok_or_else(|| anyhow!("No hay micrófono disponible"))?;
     let (config, format) = default_config(&device, true)?;
     let src_rate = config.sample_rate.0;
     let channels = config.channels as usize;
@@ -152,11 +205,10 @@ where
     }
 }
 
-pub fn spawn_speaker() -> Result<async_channel::Sender<Vec<i16>>> {
+pub fn spawn_speaker(preferred_device: Option<&str>) -> Result<async_channel::Sender<Vec<i16>>> {
     let host = cpal::default_host();
-    let device = host
-        .default_output_device()
-        .ok_or_else(|| anyhow!("No hay altavoz predeterminado disponible"))?;
+    let device = select_device(&host, false, preferred_device)
+        .ok_or_else(|| anyhow!("No hay altavoz disponible"))?;
     let (config, format) = default_config(&device, false)?;
     let dst_rate = config.sample_rate.0;
     let channels = config.channels as usize;

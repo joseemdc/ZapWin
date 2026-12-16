@@ -361,6 +361,89 @@ pub enum IncomingCommand {
         #[serde(default)]
         chat_id: Option<String>,
     },
+    JoinCallLink {
+        link_or_token: String,
+        #[serde(default)]
+        video: bool,
+    },
+    ListAudioDevices,
+    SetPreferredAudioDevices {
+        #[serde(default)]
+        microphone: Option<String>,
+        #[serde(default)]
+        speaker: Option<String>,
+    },
+    SetWindowOnline {
+        online: bool,
+    },
+    MarkPlayed {
+        chat_id: String,
+        message_id: String,
+    },
+    DeleteChat {
+        chat_id: String,
+    },
+    FetchOlderMessages {
+        chat_id: String,
+    },
+    SetFavoriteChat {
+        chat_id: String,
+        favorite: bool,
+    },
+    UpdateMyProfile {
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        about: Option<String>,
+        #[serde(default)]
+        picture_path: Option<String>,
+    },
+    SetGroupName {
+        chat_id: String,
+        name: String,
+    },
+    SetGroupDescription {
+        chat_id: String,
+        description: String,
+    },
+    SetGroupPicture {
+        chat_id: String,
+        #[serde(default)]
+        path: Option<String>,
+    },
+    AddGroupMembers {
+        chat_id: String,
+        members: Vec<String>,
+    },
+    ChangeGroupMember {
+        chat_id: String,
+        member_jid: String,
+        action: String,
+    },
+    SetGroupPermission {
+        chat_id: String,
+        permission: String,
+        admins_only: bool,
+    },
+    SaveContact {
+        phone_or_jid: String,
+        full_name: String,
+        #[serde(default)]
+        first_name: Option<String>,
+    },
+    SetProxy {
+        #[serde(default)]
+        proxy_url: String,
+    },
+    ImportStickerPack {
+        source: String,
+    },
+    ExportChat {
+        chat_id: String,
+        output_path: String,
+        #[serde(default)]
+        include_media: bool,
+    },
     Reconnect,
     Relink,
     Logout,
@@ -526,6 +609,36 @@ pub enum OutgoingEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         sender_name: Option<String>,
     },
+    AudioDevices {
+        microphones: Vec<String>,
+        speakers: Vec<String>,
+    },
+    OlderHistoryResult {
+        chat_id: String,
+        added_count: usize,
+        has_more: bool,
+    },
+    ProfileUpdated {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        about: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        avatar_path: Option<String>,
+    },
+    StickerPackImported {
+        pack_name: String,
+        count: usize,
+    },
+    ChatExported {
+        chat_id: String,
+        output_path: String,
+        message_count: usize,
+        media_count: usize,
+    },
+    Notice {
+        message: String,
+    },
     Error {
         message: String,
     },
@@ -546,6 +659,8 @@ pub struct ChatDto {
     pub last_status: String,
     pub unread_count: u32,
     pub is_pinned: bool,
+    #[serde(default)]
+    pub is_favorite: bool,
     pub is_archived: bool,
     pub is_muted: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -604,6 +719,12 @@ pub struct CallStateDto {
     pub video_port: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    #[serde(default)]
+    pub is_group_call: bool,
+    #[serde(default)]
+    pub participant_count: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub participants: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

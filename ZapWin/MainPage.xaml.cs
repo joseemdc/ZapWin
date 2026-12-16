@@ -78,6 +78,7 @@ public sealed partial class MainPage : Page
         Vm.LocalVideoFrameReady += OnLocalVideoFrameReady;
         Vm.RemoteVideoFrameReady += OnRemoteVideoFrameReady;
         Vm.PropertyChanged += OnVmPropertyChanged;
+        WhatsAppTextFormatter.CustomLinkClicked += OnCustomMessageLinkClicked;
 
         NavRailGrid.Loaded += OnNavRailLoaded;
         NavRailGrid.SizeChanged += OnNavRailSizeChanged;
@@ -797,6 +798,13 @@ public sealed partial class MainPage : Page
     private void OnMessagesScrollViewChanged(object? sender, ScrollViewerViewChangedEventArgs e)
     {
         UpdateScrollToBottomVisibility();
+        if (!e.IsIntermediate &&
+            _messagesScrollViewer is { ScrollableHeight: > 60, VerticalOffset: <= 24 } &&
+            Vm.HasMoreOlderMessages &&
+            !Vm.IsLoadingOlderMessages)
+        {
+            _ = Vm.LoadOlderMessagesAsync();
+        }
     }
 
     private void UpdateScrollToBottomVisibility()
@@ -2197,44 +2205,10 @@ public sealed partial class MainPage : Page
             picker.FileTypeChoices.Add("Archivo ZIP con multimedia (.zip)", [".zip"]);
             InitializeWithWindow.Initialize(picker, App.WindowHandle);
             var file = await picker.PickSaveFileAsync();
-            if (file is not null)
+            if (file is not null && !string.IsNullOrEmpty(file.Path))
             {
-                var content = Vm.BuildExportTranscript();
-                if (file.Path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
-                {
-                    var mediaList = Vm.GetExportableMediaPaths();
-                    await Task.Run(() =>
-                    {
-                        using var fs = new FileStream(file.Path, FileMode.Create, FileAccess.Write, FileShare.None);
-                        using var zip = new System.IO.Compression.ZipArchive(fs, System.IO.Compression.ZipArchiveMode.Create);
-                        var txtEntry = zip.CreateEntry("chat.txt", System.IO.Compression.CompressionLevel.Optimal);
-                        using (var writer = new StreamWriter(txtEntry.Open(), System.Text.Encoding.UTF8))
-                        {
-                            writer.Write(content);
-                        }
-                        var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                        foreach (var (path, rawName) in mediaList)
-                        {
-                            if (!File.Exists(path)) continue;
-                            var cleanName = string.Concat(rawName.Where(c => !Path.GetInvalidFileNameChars().Contains(c)));
-                            if (string.IsNullOrWhiteSpace(cleanName)) cleanName = Path.GetFileName(path);
-                            var entryName = cleanName;
-                            int n = 2;
-                            while (!usedNames.Add(entryName))
-                            {
-                                entryName = $"{Path.GetFileNameWithoutExtension(cleanName)}_{n++}{Path.GetExtension(cleanName)}";
-                            }
-                            var mEntry = zip.CreateEntry($"media/{entryName}", System.IO.Compression.CompressionLevel.Fastest);
-                            using var src = File.OpenRead(path);
-                            using var dst = mEntry.Open();
-                            src.CopyTo(dst);
-                        }
-                    });
-                }
-                else
-                {
-                    await FileIO.WriteTextAsync(file, content);
-                }
+                bool includeMedia = file.Path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
+                await Vm.ExportSelectedChatToFileAsync(file.Path, includeMedia);
             }
         }
         catch (Exception ex)
@@ -3922,6 +3896,7 @@ public sealed partial class MainPage : Page
 
         if (!string.IsNullOrWhiteSpace(msg.LinkUrl) && Uri.TryCreate(msg.LinkUrl, UriKind.Absolute, out var uri))
         {
+            if (await OnCustomMessageLinkClicked(uri)) return;
             try { await Windows.System.Launcher.LaunchUriAsync(uri); } catch { }
         }
     }
@@ -4131,11 +4106,13 @@ public sealed partial class MainPage : Page
             Title = "Nuevo chat",
             Content = panel,
             PrimaryButtonText = "Abrir chat",
+            SecondaryButtonText = "Guardar nuevo contacto…",
             CloseButtonText = "Cancelar",
             DefaultButton = ContentDialogButton.Primary
         };
 
-        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+        var res = await dialog.ShowAsync();
+        if (res == ContentDialogResult.Primary)
         {
             if (contactsList.SelectedItem is ContactItem contact)
             {
@@ -4145,6 +4122,10 @@ public sealed partial class MainPage : Page
             {
                 await Vm.StartDirectChatAsync(filterBox.Text);
             }
+        }
+        else if (res == ContentDialogResult.Secondary)
+        {
+            await OpenSaveContactDialogAsync(filterBox.Text.Trim(), string.Empty);
         }
     }
 
@@ -4298,6 +4279,7 @@ public sealed partial class MainPage : Page
             ((fe.Tag as SharedLinkItem) ?? (fe.DataContext as SharedLinkItem)) is { } link &&
             Uri.TryCreate(link.Url, UriKind.Absolute, out var uri))
         {
+            if (await OnCustomMessageLinkClicked(uri)) return;
             try
             {
                 await Windows.System.Launcher.LaunchUriAsync(uri);
@@ -4366,6 +4348,812 @@ public sealed partial class MainPage : Page
         }
     }
 
+    private async void OnChatFavoriteClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.DataContext is ChatItem chat)
+        {
+            await Vm.ToggleFavoriteChatAsync(chat);
+        }
+    }
+
+    private async void OnChatDeleteClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.DataContext is ChatItem chat)
+        {
+            await ConfirmAndDeleteChatAsync(chat);
+        }
+    }
+
+    private async void OnDeleteSelectedChatClick(object sender, RoutedEventArgs e)
+    {
+        if (Vm.SelectedChat is { } chat)
+        {
+            await ConfirmAndDeleteChatAsync(chat);
+        }
+    }
+
+    private async Task ConfirmAndDeleteChatAsync(ChatItem chat)
+    {
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = $"¿Eliminar «{chat.Name}»?",
+            Content = "Se eliminarán todos los mensajes de este chat en ZapWin y se sincronizará la eliminación con tu teléfono.",
+            PrimaryButtonText = "Eliminar chat",
+            CloseButtonText = "Cancelar",
+            DefaultButton = ContentDialogButton.Close
+        };
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+        {
+            await Vm.DeleteChatAsync(chat);
+        }
+    }
+
+    private async Task<bool> OnCustomMessageLinkClicked(Uri uri)
+    {
+        var raw = uri.AbsoluteUri;
+        var (isCallLink, isVideo) = MainPageViewModel.TryDetectWhatsAppCallLink(raw);
+        if (isCallLink)
+        {
+            var dlg = new ContentDialog
+            {
+                XamlRoot = XamlRoot,
+                Title = isVideo ? "Unirse a videollamada de WhatsApp" : "Unirse a llamada de WhatsApp",
+                Content = $"¿Quieres unirte directamente en ZapWin a este enlace?\n{raw}",
+                PrimaryButtonText = isVideo ? "Unirse con vídeo" : "Unirse con voz",
+                SecondaryButtonText = "Abrir en navegador",
+                CloseButtonText = "Cancelar",
+                DefaultButton = ContentDialogButton.Primary
+            };
+            var res = await dlg.ShowAsync();
+            if (res == ContentDialogResult.Primary)
+            {
+                await Vm.JoinCallLinkAsync(raw, isVideo);
+            }
+            else if (res == ContentDialogResult.Secondary)
+            {
+                try { await Launcher.LaunchUriAsync(uri); } catch { }
+            }
+            return true;
+        }
+
+        if (string.Equals(uri.Host, "signal.art", StringComparison.OrdinalIgnoreCase) &&
+            uri.AbsolutePath.Contains("addstickers", StringComparison.OrdinalIgnoreCase))
+        {
+            var dlg = new ContentDialog
+            {
+                XamlRoot = XamlRoot,
+                Title = "Importar pack de stickers de Signal",
+                Content = "¿Quieres descargar e importar este pack de stickers en ZapWin?",
+                PrimaryButtonText = "Importar pack",
+                CloseButtonText = "Cancelar",
+                DefaultButton = ContentDialogButton.Primary
+            };
+            if (await dlg.ShowAsync() == ContentDialogResult.Primary)
+            {
+                await Vm.ImportStickerPackAsync(raw);
+            }
+            return true;
+        }
+
+        return false;
+    }
+
+    private async void OnJoinCallLinkClick(object sender, RoutedEventArgs e)
+    {
+        var linkBox = new TextBox
+        {
+            Header = "Enlace o código de llamada de WhatsApp",
+            PlaceholderText = "https://call.whatsapp.com/video/… o https://call.whatsapp.com/voice/…"
+        };
+        var modeCombo = new ComboBox
+        {
+            Header = "Modo de llamada",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            SelectedIndex = 0
+        };
+        modeCombo.Items.Add("Llamada de voz");
+        modeCombo.Items.Add("Videollamada");
+
+        linkBox.TextChanged += (_, _) =>
+        {
+            var (isCall, isVid) = MainPageViewModel.TryDetectWhatsAppCallLink(linkBox.Text);
+            if (isCall)
+            {
+                modeCombo.SelectedIndex = isVid ? 1 : 0;
+            }
+        };
+
+        var panel = new StackPanel { Spacing = 12, Width = 400 };
+        panel.Children.Add(linkBox);
+        panel.Children.Add(modeCombo);
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "Unirse a llamada con enlace",
+            Content = panel,
+            PrimaryButtonText = "Unirse ahora",
+            CloseButtonText = "Cancelar",
+            DefaultButton = ContentDialogButton.Primary
+        };
+
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary && !string.IsNullOrWhiteSpace(linkBox.Text))
+        {
+            await Vm.JoinCallLinkAsync(linkBox.Text, isVideo: modeCombo.SelectedIndex == 1);
+        }
+    }
+
+    private async void OnChangeMyProfilePictureClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.PicturesLibrary };
+            foreach (var ext in new[] { ".jpg", ".jpeg", ".png", ".webp", ".bmp" }) picker.FileTypeFilter.Add(ext);
+            InitializeWithWindow.Initialize(picker, App.WindowHandle);
+            var file = await picker.PickSingleFileAsync();
+            if (file is not null && !string.IsNullOrEmpty(file.Path))
+            {
+                await Vm.ChangeMyProfilePictureAsync(file.Path);
+            }
+        }
+        catch (Exception ex)
+        {
+            Vm.ShowError($"No se pudo elegir la imagen de perfil: {ex.Message}");
+        }
+    }
+
+    private async void OnRefreshAudioVideoDevicesClick(object sender, RoutedEventArgs e)
+    {
+        await Vm.RefreshAudioVideoDevicesAsync();
+    }
+
+    private async void OnSaveSelectedContactClick(object sender, RoutedEventArgs e)
+    {
+        if (Vm.SelectedChat is null || Vm.SelectedChat.IsGroup) return;
+        var initialPhone = Vm.SelectedChat.Phone ?? Vm.SelectedChat.Id;
+        var initialName = Vm.SelectedChat.Name.StartsWith('+') || Vm.SelectedChat.Name == "Contacto"
+            ? string.Empty
+            : Vm.SelectedChat.Name;
+        await OpenSaveContactDialogAsync(initialPhone, initialName);
+    }
+
+    private async Task OpenSaveContactDialogAsync(string initialPhoneOrJid, string initialName)
+    {
+        var phoneBox = new TextBox
+        {
+            Header = "Número con prefijo internacional o JID",
+            PlaceholderText = "Ej. +34 612 345 678",
+            Text = initialPhoneOrJid
+        };
+        var nameBox = new TextBox
+        {
+            FontFamily = new FontFamily("Segoe UI, Segoe UI Emoji"),
+            Header = "Nombre completo del contacto",
+            PlaceholderText = "Ej. María López",
+            Text = initialName
+        };
+        var panel = new StackPanel { Spacing = 12, Width = 380 };
+        panel.Children.Add(phoneBox);
+        panel.Children.Add(nameBox);
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "Guardar contacto en WhatsApp",
+            Content = panel,
+            PrimaryButtonText = "Guardar contacto",
+            CloseButtonText = "Cancelar",
+            DefaultButton = ContentDialogButton.Primary
+        };
+
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+        {
+            if (string.IsNullOrWhiteSpace(phoneBox.Text) || string.IsNullOrWhiteSpace(nameBox.Text))
+            {
+                Vm.ShowError("Introduce tanto el número como el nombre del contacto.");
+                return;
+            }
+            await Vm.SaveOrEditContactAsync(phoneBox.Text, nameBox.Text);
+        }
+    }
+
+    private async void OnRenameGroupClick(object sender, RoutedEventArgs e)
+    {
+        if (Vm.SelectedChat is not { IsGroup: true } chat) return;
+        var nameBox = new TextBox
+        {
+            FontFamily = new FontFamily("Segoe UI, Segoe UI Emoji"),
+            Header = "Nombre del grupo",
+            Text = chat.Name,
+            MaxLength = 100
+        };
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "Editar nombre del grupo",
+            Content = nameBox,
+            PrimaryButtonText = "Guardar",
+            CloseButtonText = "Cancelar",
+            DefaultButton = ContentDialogButton.Primary
+        };
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary && !string.IsNullOrWhiteSpace(nameBox.Text))
+        {
+            await Vm.RenameSelectedGroupAsync(nameBox.Text);
+        }
+    }
+
+    private async void OnEditGroupDescriptionClick(object sender, RoutedEventArgs e)
+    {
+        if (Vm.SelectedChat is not { IsGroup: true }) return;
+        var descBox = new TextBox
+        {
+            FontFamily = new FontFamily("Segoe UI, Segoe UI Emoji"),
+            Header = "Descripción del grupo",
+            PlaceholderText = "Añade una descripción para los participantes…",
+            Text = Vm.SelectedGroupDescription,
+            AcceptsReturn = true,
+            TextWrapping = TextWrapping.Wrap,
+            MinHeight = 110
+        };
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "Editar descripción del grupo",
+            Content = descBox,
+            PrimaryButtonText = "Guardar",
+            CloseButtonText = "Cancelar",
+            DefaultButton = ContentDialogButton.Primary
+        };
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+        {
+            await Vm.UpdateSelectedGroupDescriptionAsync(descBox.Text);
+        }
+    }
+
+    private async void OnChangeGroupPictureClick(object sender, RoutedEventArgs e)
+    {
+        if (Vm.SelectedChat is not { IsGroup: true }) return;
+        try
+        {
+            var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.PicturesLibrary };
+            foreach (var ext in new[] { ".jpg", ".jpeg", ".png", ".webp", ".bmp" }) picker.FileTypeFilter.Add(ext);
+            InitializeWithWindow.Initialize(picker, App.WindowHandle);
+            var file = await picker.PickSingleFileAsync();
+            if (file is not null && !string.IsNullOrEmpty(file.Path))
+            {
+                await Vm.SetSelectedGroupPictureAsync(file.Path);
+            }
+        }
+        catch (Exception ex)
+        {
+            Vm.ShowError($"No se pudo elegir la imagen del grupo: {ex.Message}");
+        }
+    }
+
+    private async void OnRemoveGroupPictureClick(object sender, RoutedEventArgs e)
+    {
+        if (Vm.SelectedChat is not { IsGroup: true } chat) return;
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "Quitar foto del grupo",
+            Content = $"¿Seguro que quieres eliminar la imagen de perfil de «{chat.Name}»?",
+            PrimaryButtonText = "Quitar foto",
+            CloseButtonText = "Cancelar",
+            DefaultButton = ContentDialogButton.Close
+        };
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+        {
+            await Vm.SetSelectedGroupPictureAsync(null);
+        }
+    }
+
+    private async void OnAddGroupMemberClick(object sender, RoutedEventArgs e)
+    {
+        if (Vm.SelectedChat is not { IsGroup: true }) return;
+        await Vm.EnsureContactsLoadedAsync();
+        await Task.Delay(100);
+
+        var existingJids = new HashSet<string>(Vm.SelectedGroupMembers.Select(m => m.Jid), StringComparer.OrdinalIgnoreCase);
+        var availableContacts = Vm.Contacts.Where(c => !existingJids.Contains(c.Jid)).ToList();
+
+        var phoneOrSearchBox = new TextBox
+        {
+            Header = "Buscar contacto o escribir número (+34…)",
+            PlaceholderText = "Filtra contactos o escribe un teléfono…"
+        };
+        var contactsList = new ListView
+        {
+            ItemsSource = availableContacts,
+            SelectionMode = ListViewSelectionMode.Multiple,
+            MaxHeight = 250
+        };
+        phoneOrSearchBox.TextChanged += (_, _) =>
+        {
+            var q = phoneOrSearchBox.Text.Trim();
+            contactsList.ItemsSource = string.IsNullOrEmpty(q)
+                ? availableContacts
+                : availableContacts.Where(c =>
+                    c.Name.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                    c.PhoneLabel.Contains(q, StringComparison.OrdinalIgnoreCase)).ToList();
+        };
+
+        var panel = new StackPanel { Spacing = 10, Width = 380 };
+        panel.Children.Add(phoneOrSearchBox);
+        panel.Children.Add(contactsList);
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "Añadir participantes al grupo",
+            Content = panel,
+            PrimaryButtonText = "Añadir",
+            CloseButtonText = "Cancelar",
+            DefaultButton = ContentDialogButton.Primary
+        };
+
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+        {
+            var selected = contactsList.SelectedItems.OfType<ContactItem>().Select(c => c.Jid).ToList();
+            if (selected.Count == 0 && !string.IsNullOrWhiteSpace(phoneOrSearchBox.Text))
+            {
+                selected.Add(phoneOrSearchBox.Text.Trim());
+            }
+            if (selected.Count > 0)
+            {
+                await Vm.AddSelectedGroupMembersAsync(selected);
+            }
+        }
+    }
+
+    private async void OnGroupMemberToggleAdminClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && ((fe.Tag as GroupMemberItem) ?? (fe.DataContext as GroupMemberItem)) is { } member)
+        {
+            await Vm.ChangeSelectedGroupMemberAsync(member, member.AdminToggleAction);
+        }
+    }
+
+    private async void OnGroupMemberRemoveClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement fe || ((fe.Tag as GroupMemberItem) ?? (fe.DataContext as GroupMemberItem)) is not { } member)
+        {
+            return;
+        }
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = $"¿Expulsar a «{member.Name}»?",
+            Content = "Este participante será eliminado del grupo.",
+            PrimaryButtonText = "Expulsar",
+            CloseButtonText = "Cancelar",
+            DefaultButton = ContentDialogButton.Close
+        };
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+        {
+            await Vm.ChangeSelectedGroupMemberAsync(member, "remove");
+        }
+    }
+
+    private async void OnImportStickerPackClick(object sender, RoutedEventArgs e)
+    {
+        EmojiStickerFlyout.Hide();
+        var sourceBox = new TextBox
+        {
+            Header = "Enlace de Signal Stickers o ruta de archivo (.wastickers / .zip)",
+            PlaceholderText = "https://signal.art/addstickers/#pack_id=…&pack_key=…"
+        };
+        var pickFileBtn = new Button
+        {
+            Content = "Elegir archivo .wastickers o .zip…"
+        };
+        pickFileBtn.Click += async (_, _) =>
+        {
+            try
+            {
+                var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.Downloads };
+                picker.FileTypeFilter.Add(".wastickers");
+                picker.FileTypeFilter.Add(".zip");
+                InitializeWithWindow.Initialize(picker, App.WindowHandle);
+                var file = await picker.PickSingleFileAsync();
+                if (file is not null && !string.IsNullOrEmpty(file.Path))
+                {
+                    sourceBox.Text = file.Path;
+                }
+            }
+            catch
+            {
+            }
+        };
+
+        var hint = new TextBlock
+        {
+            FontSize = 12,
+            Opacity = 0.75,
+            TextWrapping = TextWrapping.Wrap,
+            Text = "Compatible con archivos .wastickers, paquetes .zip con imágenes PNG/WebP y enlaces directos de signalstickers.org (signal.art/addstickers)."
+        };
+
+        var panel = new StackPanel { Spacing = 10, Width = 420 };
+        panel.Children.Add(sourceBox);
+        panel.Children.Add(pickFileBtn);
+        panel.Children.Add(hint);
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "Importar pack de stickers",
+            Content = panel,
+            PrimaryButtonText = "Importar pack",
+            CloseButtonText = "Cancelar",
+            DefaultButton = ContentDialogButton.Primary
+        };
+
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary && !string.IsNullOrWhiteSpace(sourceBox.Text))
+        {
+            await Vm.ImportStickerPackAsync(sourceBox.Text);
+        }
+    }
+
+    private async void OnEditPendingImageClick(object sender, RoutedEventArgs e)
+    {
+        if (Vm.PendingAttachment is not { IsImage: true } att || !File.Exists(att.FilePath)) return;
+        await OpenPendingImageCropRotateDialogAsync(att);
+    }
+
+    private async Task OpenPendingImageCropRotateDialogAsync(PendingAttachment att)
+    {
+        const double stageW = 468.0;
+        const double stageH = 330.0;
+
+        int rotationSteps = 0;
+        double normX = 0.0, normY = 0.0, normW = 1.0, normH = 1.0;
+        double? lockedAspect = null; // width / height in pixels when locked
+        int imgPixelW = 1, imgPixelH = 1;
+        double dispLeft = 0, dispTop = 0, dispW = stageW, dispH = stageH;
+
+        var sbSource = new SoftwareBitmapSource();
+        var previewImg = new Image
+        {
+            Width = stageW,
+            Height = stageH,
+            Stretch = Stretch.Uniform,
+            Source = sbSource
+        };
+
+        var overlayCanvas = new Canvas
+        {
+            Width = stageW,
+            Height = stageH,
+            Background = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0))
+        };
+
+        Border MakeMask() => new() { Background = new SolidColorBrush(Color.FromArgb(145, 0, 0, 0)), IsHitTestVisible = false };
+        var maskTop = MakeMask();
+        var maskBottom = MakeMask();
+        var maskLeft = MakeMask();
+        var maskRight = MakeMask();
+
+        var cropBox = new Border
+        {
+            BorderBrush = new SolidColorBrush(Color.FromArgb(255, 0x25, 0xD3, 0x66)),
+            BorderThickness = new Thickness(2),
+            Background = new SolidColorBrush(Color.FromArgb(4, 255, 255, 255))
+        };
+
+        Border MakeHandle() => new()
+        {
+            Width = 14,
+            Height = 14,
+            CornerRadius = new CornerRadius(7),
+            Background = new SolidColorBrush(Color.FromArgb(255, 0x25, 0xD3, 0x66)),
+            BorderBrush = new SolidColorBrush(Microsoft.UI.Colors.White),
+            BorderThickness = new Thickness(2)
+        };
+        var handleNW = MakeHandle();
+        var handleNE = MakeHandle();
+        var handleSW = MakeHandle();
+        var handleSE = MakeHandle();
+
+        overlayCanvas.Children.Add(maskTop);
+        overlayCanvas.Children.Add(maskBottom);
+        overlayCanvas.Children.Add(maskLeft);
+        overlayCanvas.Children.Add(maskRight);
+        overlayCanvas.Children.Add(cropBox);
+        overlayCanvas.Children.Add(handleNW);
+        overlayCanvas.Children.Add(handleNE);
+        overlayCanvas.Children.Add(handleSW);
+        overlayCanvas.Children.Add(handleSE);
+
+        var resLabel = new TextBlock
+        {
+            FontSize = 11.5,
+            Opacity = 0.78,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+
+        void UpdateOverlayLayout()
+        {
+            if (imgPixelW <= 0 || imgPixelH <= 0) return;
+            double scale = Math.Min(stageW / imgPixelW, stageH / imgPixelH);
+            dispW = Math.Max(1.0, imgPixelW * scale);
+            dispH = Math.Max(1.0, imgPixelH * scale);
+            dispLeft = (stageW - dispW) * 0.5;
+            dispTop = (stageH - dispH) * 0.5;
+
+            double cx = dispLeft + normX * dispW;
+            double cy = dispTop + normY * dispH;
+            double cw = Math.Max(12.0, normW * dispW);
+            double ch = Math.Max(12.0, normH * dispH);
+
+            Canvas.SetLeft(maskTop, dispLeft);
+            Canvas.SetTop(maskTop, dispTop);
+            maskTop.Width = dispW;
+            maskTop.Height = Math.Max(0, cy - dispTop);
+
+            Canvas.SetLeft(maskBottom, dispLeft);
+            Canvas.SetTop(maskBottom, cy + ch);
+            maskBottom.Width = dispW;
+            maskBottom.Height = Math.Max(0, (dispTop + dispH) - (cy + ch));
+
+            Canvas.SetLeft(maskLeft, dispLeft);
+            Canvas.SetTop(maskLeft, cy);
+            maskLeft.Width = Math.Max(0, cx - dispLeft);
+            maskLeft.Height = ch;
+
+            Canvas.SetLeft(maskRight, cx + cw);
+            Canvas.SetTop(maskRight, cy);
+            maskRight.Width = Math.Max(0, (dispLeft + dispW) - (cx + cw));
+            maskRight.Height = ch;
+
+            Canvas.SetLeft(cropBox, cx);
+            Canvas.SetTop(cropBox, cy);
+            cropBox.Width = cw;
+            cropBox.Height = ch;
+
+            void PlaceHandle(Border h, double x, double y)
+            {
+                Canvas.SetLeft(h, x - 7);
+                Canvas.SetTop(h, y - 7);
+            }
+            PlaceHandle(handleNW, cx, cy);
+            PlaceHandle(handleNE, cx + cw, cy);
+            PlaceHandle(handleSW, cx, cy + ch);
+            PlaceHandle(handleSE, cx + cw, cy + ch);
+
+            int outW = Math.Max(1, (int)Math.Round(normW * imgPixelW));
+            int outH = Math.Max(1, (int)Math.Round(normH * imgPixelH));
+            resLabel.Text = $"Tamaño resultante: {outW} × {outH} px · Arrastra las esquinas o el recuadro para recortar";
+        }
+
+        void ApplyAspectPreset(double? targetRatio)
+        {
+            lockedAspect = targetRatio;
+            if (targetRatio is null)
+            {
+                normX = 0; normY = 0; normW = 1; normH = 1;
+            }
+            else
+            {
+                double imgRatio = (double)imgPixelW / Math.Max(1, imgPixelH);
+                double want = targetRatio.Value;
+                if (imgRatio > want)
+                {
+                    normH = 1.0;
+                    normW = Math.Clamp(want / imgRatio, 0.05, 1.0);
+                    normX = (1.0 - normW) * 0.5;
+                    normY = 0.0;
+                }
+                else
+                {
+                    normW = 1.0;
+                    normH = Math.Clamp(imgRatio / want, 0.05, 1.0);
+                    normX = 0.0;
+                    normY = (1.0 - normH) * 0.5;
+                }
+            }
+            UpdateOverlayLayout();
+        }
+
+        async Task ReloadRotatedAsync()
+        {
+            try
+            {
+                var (sb, w, h) = await ImageEditService.DecodeRotatedBitmapAsync(att.FilePath, rotationSteps);
+                using (sb)
+                {
+                    imgPixelW = Math.Max(1, w);
+                    imgPixelH = Math.Max(1, h);
+                    await sbSource.SetBitmapAsync(sb);
+                }
+                ApplyAspectPreset(lockedAspect);
+            }
+            catch (Exception ex)
+            {
+                Vm.ShowError($"No se pudo abrir la imagen para editar: {ex.Message}");
+            }
+        }
+
+        // Interactive pointer dragging (corners + move inside box)
+        string dragMode = string.Empty;
+        Windows.Foundation.Point dragStartPt = default;
+        double startNX = 0, startNY = 0, startNW = 1, startNH = 1;
+
+        overlayCanvas.PointerPressed += (s, args) =>
+        {
+            var pt = args.GetCurrentPoint(overlayCanvas).Position;
+            double cx = dispLeft + normX * dispW;
+            double cy = dispTop + normY * dispH;
+            double cw = normW * dispW;
+            double ch = normH * dispH;
+
+            static bool Near(Windows.Foundation.Point p, double x, double y) =>
+                Math.Abs(p.X - x) <= 16 && Math.Abs(p.Y - y) <= 16;
+
+            if (Near(pt, cx, cy)) dragMode = "NW";
+            else if (Near(pt, cx + cw, cy)) dragMode = "NE";
+            else if (Near(pt, cx, cy + ch)) dragMode = "SW";
+            else if (Near(pt, cx + cw, cy + ch)) dragMode = "SE";
+            else if (pt.X >= cx && pt.X <= cx + cw && pt.Y >= cy && pt.Y <= cy + ch) dragMode = "MOVE";
+            else return;
+
+            dragStartPt = pt;
+            startNX = normX; startNY = normY; startNW = normW; startNH = normH;
+            overlayCanvas.CapturePointer(args.Pointer);
+            args.Handled = true;
+        };
+
+        overlayCanvas.PointerMoved += (s, args) =>
+        {
+            if (string.IsNullOrEmpty(dragMode) || dispW <= 1 || dispH <= 1) return;
+            var pt = args.GetCurrentPoint(overlayCanvas).Position;
+            double dx = (pt.X - dragStartPt.X) / dispW;
+            double dy = (pt.Y - dragStartPt.Y) / dispH;
+            const double minFrac = 0.08;
+
+            if (dragMode == "MOVE")
+            {
+                normX = Math.Clamp(startNX + dx, 0.0, 1.0 - startNW);
+                normY = Math.Clamp(startNY + dy, 0.0, 1.0 - startNH);
+            }
+            else
+            {
+                double left = startNX, top = startNY, right = startNX + startNW, bottom = startNY + startNH;
+                if (dragMode.Contains('W')) left = Math.Clamp(startNX + dx, 0.0, right - minFrac);
+                if (dragMode.Contains('E')) right = Math.Clamp(startNX + startNW + dx, left + minFrac, 1.0);
+                if (dragMode.Contains('N')) top = Math.Clamp(startNY + dy, 0.0, bottom - minFrac);
+                if (dragMode.Contains('S')) bottom = Math.Clamp(startNY + startNH + dy, top + minFrac, 1.0);
+
+                double nw = right - left;
+                double nh = bottom - top;
+                if (lockedAspect.HasValue)
+                {
+                    double imgRatio = (double)imgPixelW / Math.Max(1, imgPixelH);
+                    double normRatio = lockedAspect.Value / imgRatio; // desired (nw / nh)
+                    nh = nw / normRatio;
+                    if (top + nh > 1.0)
+                    {
+                        nh = 1.0 - top;
+                        nw = nh * normRatio;
+                    }
+                    if (left + nw > 1.0)
+                    {
+                        nw = 1.0 - left;
+                        nh = nw / normRatio;
+                    }
+                    right = left + nw;
+                    bottom = top + nh;
+                }
+                normX = left;
+                normY = top;
+                normW = Math.Max(minFrac, right - left);
+                normH = Math.Max(minFrac, bottom - top);
+            }
+            UpdateOverlayLayout();
+            args.Handled = true;
+        };
+
+        void EndDrag(PointerRoutedEventArgs args)
+        {
+            if (string.IsNullOrEmpty(dragMode)) return;
+            dragMode = string.Empty;
+            overlayCanvas.ReleasePointerCapture(args.Pointer);
+            args.Handled = true;
+        }
+        overlayCanvas.PointerReleased += (_, args) => EndDrag(args);
+        overlayCanvas.PointerCaptureLost += (_, _) => dragMode = string.Empty;
+
+        var rotLeftBtn = new Button { Content = "↺ Girar -90°" };
+        var rotRightBtn = new Button { Content = "↻ Girar +90°" };
+        var resetBtn = new Button { Content = "Restablecer" };
+        rotLeftBtn.Click += async (_, _) => { rotationSteps = (rotationSteps + 3) % 4; await ReloadRotatedAsync(); };
+        rotRightBtn.Click += async (_, _) => { rotationSteps = (rotationSteps + 1) % 4; await ReloadRotatedAsync(); };
+        resetBtn.Click += async (_, _) =>
+        {
+            rotationSteps = 0;
+            lockedAspect = null;
+            await ReloadRotatedAsync();
+        };
+
+        var rotRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        rotRow.Children.Add(rotLeftBtn);
+        rotRow.Children.Add(rotRightBtn);
+        rotRow.Children.Add(resetBtn);
+
+        var aspectRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        void AddAspectBtn(string label, double? ratio)
+        {
+            var b = new Button { Content = label, Padding = new Thickness(10, 4, 10, 4), FontSize = 12 };
+            b.Click += (_, _) => ApplyAspectPreset(ratio);
+            aspectRow.Children.Add(b);
+        }
+        AddAspectBtn("Libre", null);
+        AddAspectBtn("1:1", 1.0);
+        AddAspectBtn("4:3", 4.0 / 3.0);
+        AddAspectBtn("16:9", 16.0 / 9.0);
+        AddAspectBtn("9:16", 9.0 / 16.0);
+
+        var stageHost = new Border
+        {
+            Width = stageW,
+            Height = stageH,
+            CornerRadius = new CornerRadius(10),
+            Background = new SolidColorBrush(Color.FromArgb(255, 16, 22, 26)),
+            Child = new Grid { Children = { previewImg, overlayCanvas } }
+        };
+
+        var root = new StackPanel { Spacing = 10, Width = stageW };
+        root.Children.Add(rotRow);
+        root.Children.Add(aspectRow);
+        root.Children.Add(stageHost);
+        root.Children.Add(resLabel);
+
+        await ReloadRotatedAsync();
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "Recortar y girar imagen",
+            Content = root,
+            PrimaryButtonText = "Aplicar",
+            CloseButtonText = "Cancelar",
+            DefaultButton = ContentDialogButton.Primary
+        };
+
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+        {
+            try
+            {
+                var (outPath, outBytes) = await ImageEditService.RenderRotatedAndCroppedAsync(
+                    att.FilePath, rotationSteps, normX, normY, normW, normH);
+                BitmapImage? newThumb = null;
+                try
+                {
+                    newThumb = new BitmapImage { DecodePixelWidth = 120, UriSource = new Uri(outPath) };
+                }
+                catch { }
+                att.ApplyEditedImage(outPath, outBytes, newThumb);
+                Vm.NotifyPendingAttachmentEdited();
+            }
+            catch (Exception ex)
+            {
+                Vm.ShowError($"No se pudo procesar la imagen: {ex.Message}");
+            }
+        }
+        sbSource.Dispose();
+    }
+
     public void Shutdown()
     {
         Vm.ScrollToBottomRequested -= OnScrollToBottomRequested;
@@ -4381,6 +5169,7 @@ public sealed partial class MainPage : Page
         Vm.LocalVideoFrameReady -= OnLocalVideoFrameReady;
         Vm.RemoteVideoFrameReady -= OnRemoteVideoFrameReady;
         Vm.PropertyChanged -= OnVmPropertyChanged;
+        WhatsAppTextFormatter.CustomLinkClicked -= OnCustomMessageLinkClicked;
         NavRailGrid.Loaded -= OnNavRailLoaded;
         NavRailGrid.SizeChanged -= OnNavRailSizeChanged;
         CloseFloatingCallWindow();

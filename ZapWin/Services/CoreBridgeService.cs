@@ -31,7 +31,7 @@ public sealed class CoreBridgeService : IDisposable
         return candidates.FirstOrDefault(File.Exists);
     }
 
-    public async Task<bool> StartAsync(string? accountDataDir = null)
+    public async Task<bool> StartAsync(string? accountDataDir = null, string? proxyUrl = null)
     {
         Stop();
 
@@ -55,6 +55,12 @@ public sealed class CoreBridgeService : IDisposable
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8
         };
+
+        if (!string.IsNullOrWhiteSpace(proxyUrl))
+        {
+            psi.ArgumentList.Add("--proxy");
+            psi.ArgumentList.Add(proxyUrl.Trim());
+        }
 
         var dataDir = string.IsNullOrWhiteSpace(accountDataDir)
             ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ZapWin", "accounts", "default")
@@ -431,6 +437,74 @@ public sealed class CoreBridgeService : IDisposable
     public Task SearchMessagesAsync(string query, string? chatId = null) =>
         SendCommandAsync(new { type = "search_messages", query, chat_id = chatId });
 
+    public Task JoinCallLinkAsync(string linkOrToken, bool isVideo = false) =>
+        SendCommandAsync(new { type = "join_call_link", link_or_token = linkOrToken, video = isVideo });
+
+    public Task ListAudioDevicesAsync() =>
+        SendCommandAsync(new { type = "list_audio_devices" });
+
+    public Task SetPreferredAudioDevicesAsync(string? microphone, string? speaker) =>
+        SendCommandAsync(new
+        {
+            type = "set_preferred_audio_devices",
+            microphone = string.IsNullOrWhiteSpace(microphone) ? null : microphone,
+            speaker = string.IsNullOrWhiteSpace(speaker) ? null : speaker
+        });
+
+    public Task SetWindowOnlineAsync(bool online) =>
+        SendCommandAsync(new { type = "set_window_online", online });
+
+    public Task MarkPlayedAsync(string chatId, string messageId) =>
+        SendCommandAsync(new { type = "mark_played", chat_id = chatId, message_id = messageId });
+
+    public Task DeleteChatAsync(string chatId) =>
+        SendCommandAsync(new { type = "delete_chat", chat_id = chatId });
+
+    public Task FetchOlderMessagesAsync(string chatId) =>
+        SendCommandAsync(new { type = "fetch_older_messages", chat_id = chatId });
+
+    public Task SetFavoriteChatAsync(string chatId, bool favorite) =>
+        SendCommandAsync(new { type = "set_favorite_chat", chat_id = chatId, favorite });
+
+    public Task UpdateMyProfileAsync(string? name = null, string? about = null, string? picturePath = null) =>
+        SendCommandAsync(new
+        {
+            type = "update_my_profile",
+            name,
+            about,
+            picture_path = picturePath
+        });
+
+    public Task SetGroupNameAsync(string chatId, string name) =>
+        SendCommandAsync(new { type = "set_group_name", chat_id = chatId, name });
+
+    public Task SetGroupDescriptionAsync(string chatId, string description) =>
+        SendCommandAsync(new { type = "set_group_description", chat_id = chatId, description });
+
+    public Task SetGroupPictureAsync(string chatId, string? path) =>
+        SendCommandAsync(new { type = "set_group_picture", chat_id = chatId, path });
+
+    public Task AddGroupMembersAsync(string chatId, IReadOnlyList<string> members) =>
+        SendCommandAsync(new { type = "add_group_members", chat_id = chatId, members });
+
+    public Task ChangeGroupMemberAsync(string chatId, string memberJid, string action) =>
+        SendCommandAsync(new { type = "change_group_member", chat_id = chatId, member_jid = memberJid, action });
+
+    public Task SetGroupPermissionAsync(string chatId, string permission, bool adminsOnly) =>
+        SendCommandAsync(new { type = "set_group_permission", chat_id = chatId, permission, admins_only = adminsOnly });
+
+    public Task SaveContactAsync(string phoneOrJid, string fullName, string? firstName = null) =>
+        SendCommandAsync(new { type = "save_contact", phone_or_jid = phoneOrJid, full_name = fullName, first_name = firstName });
+
+    public Task SetProxyAsync(string? proxyUrl) =>
+        SendCommandAsync(new { type = "set_proxy", proxy_url = proxyUrl ?? string.Empty });
+
+    public Task ImportStickerPackAsync(string source) =>
+        SendCommandAsync(new { type = "import_sticker_pack", source });
+
+    public Task ExportChatAsync(string chatId, string outputPath, bool includeMedia) =>
+        SendCommandAsync(new { type = "export_chat", chat_id = chatId, output_path = outputPath, include_media = includeMedia });
+
     public Task ReconnectAsync() => SendCommandAsync(new { type = "reconnect" });
     public Task RelinkAsync() => SendCommandAsync(new { type = "relink" });
     public Task LogoutAsync() => SendCommandAsync(new { type = "logout" });
@@ -478,6 +552,23 @@ public sealed class CoreBridgeService : IDisposable
                             ? mProp.GetString() ?? "Error desconocido"
                             : "Error desconocido";
                         CoreError?.Invoke(errMsg);
+                        continue;
+                    }
+
+                    if (line.Contains("\"type\":\"notice\"", StringComparison.Ordinal))
+                    {
+                        using var doc = JsonDocument.Parse(line);
+                        var noticeMsg = doc.RootElement.TryGetProperty("message", out var nProp)
+                            ? nProp.GetString() ?? string.Empty
+                            : string.Empty;
+                        if (!string.IsNullOrWhiteSpace(noticeMsg))
+                        {
+                            EventReceived?.Invoke(new CoreEventEnvelope
+                            {
+                                Type = "notice",
+                                NoticeText = noticeMsg
+                            });
+                        }
                         continue;
                     }
 

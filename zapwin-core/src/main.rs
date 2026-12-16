@@ -1,5 +1,7 @@
 mod archive;
 mod protocol;
+mod proxy;
+mod sticker_import;
 mod voip_audio;
 mod voip_video;
 
@@ -107,6 +109,8 @@ struct ActiveCall {
     peer_name: String,
     is_video: bool,
     is_incoming: bool,
+    is_group_call: bool,
+    participants: Vec<String>,
     started_at: i64,
     connected_at: Option<i64>,
     muted: Arc<AtomicBool>,
@@ -203,6 +207,7 @@ enum InternalEvent {
         peer_name: String,
         is_video: bool,
         is_incoming: bool,
+        is_group_call: bool,
         muted: Arc<AtomicBool>,
         camera_enabled: Option<Arc<AtomicBool>>,
         video_stop: Option<Arc<AtomicBool>>,
@@ -213,6 +218,10 @@ enum InternalEvent {
         call_id: String,
         phase: String,
         reason: Option<String>,
+    },
+    CallGroupRosterUpdated {
+        call_id: String,
+        participant_jids: Vec<String>,
     },
     GroupsLoaded(Vec<(String, Option<String>, Option<u32>)>),
     LidMappingsResolved(Vec<(String, String)>),
@@ -268,6 +277,35 @@ enum InternalEvent {
         group_add: String,
         read_receipts: String,
         me_about: Option<String>,
+    },
+    OlderRequestFailed {
+        chat_id: String,
+    },
+    ProfileSaved {
+        name: Option<String>,
+        about: Option<String>,
+        avatar_path: Option<String>,
+        error: Option<String>,
+    },
+    GroupAdminDone {
+        chat_id: String,
+        new_name: Option<String>,
+        new_avatar_path: Option<String>,
+        notice: Option<String>,
+        error: Option<String>,
+    },
+    ContactSavedResult {
+        jid: String,
+        full_name: String,
+        error: Option<String>,
+    },
+    StickerPackPrepared {
+        result: Result<(String, Vec<(String, String, String)>), String>,
+    },
+    ChatExportFinished {
+        chat_id: String,
+        output_path: String,
+        result: Result<(usize, usize), String>,
     },
 }
 
@@ -2154,6 +2192,87 @@ fn collect_jid_candidates(
     strings.into_iter().filter_map(|s| s.parse::<Jid>().ok()).collect()
 }
 
+fn parse_call_link_token(raw: &str, default_video: bool) -> Result<(String, bool), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Introduce un enlace o código de llamada de WhatsApp.".to_owned());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let is_video = if lower.contains("/video/") {
+        true
+    } else if lower.contains("/voice/") || lower.contains("/audio/") {
+        false
+    } else {
+        default_video
+    };
+    let tail = trimmed
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(trimmed)
+        .trim_end_matches('/');
+    let token = tail.rsplit('/').next().unwrap_or(tail).trim();
+    if token.len() < 4 || !token.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+        return Err("Enlace de llamada no válido. Ejemplo: https://call.whatsapp.com/video/...".to_owned());
+    }
+    Ok((token.to_owned(), is_video))
+}
+
+fn encode_profile_jpeg_square(path: &Path) -> Result<Vec<u8>, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("No se pudo leer la imagen: {e}"))?;
+    let img = image::load_from_memory(&bytes).map_err(|e| format!("Imagen no válida: {e}"))?;
+    let (w, h) = (img.width(), img.height());
+    let side = w.min(h).max(1);
+    let cropped = img.crop_imm((w - side) / 2, (h - side) / 2, side, side);
+    let target_side = side.min(640);
+    let resized = if side > target_side {
+        cropped.resize_exact(target_side, target_side, image::imageops::FilterType::Lanczos3)
+    } else {
+        cropped
+    };
+    let rgb = resized.to_rgb8();
+    let mut out = Vec::new();
+    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 86);
+    enc.encode_image(&rgb).map_err(|e| format!("Error codificando JPEG: {e}"))?;
+    Ok(out)
+}
+
+fn format_export_timestamp(unix_secs: i64) -> String {
+    let secs = unix_secs.max(0);
+    let days = secs / 86_400;
+    let rem = secs % 86_400;
+    let hh = rem / 3600;
+    let mm = (rem % 3600) / 60;
+    let ss = rem % 60;
+    // Civil date from Unix days (Howard Hinnant algorithm)
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    format!("{d:02}/{m:02}/{year:04}, {hh:02}:{mm:02}:{ss:02}")
+}
+
+fn normalize_contact_jid(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.contains('@') {
+        return Some(strip_device_from_jid(trimmed));
+    }
+    let digits: String = trimmed.chars().filter(|c| c.is_ascii_digit()).collect();
+    if digits.len() >= 7 {
+        Some(format!("{digits}@s.whatsapp.net"))
+    } else {
+        None
+    }
+}
+
 fn attach_chat_expiration(archive: &Archive, chat_id: &str, ctx: &mut Option<wa::ContextInfo>) {
     let exp = archive.get_chat_disappearing_secs(chat_id);
     if exp > 0 {
@@ -2436,6 +2555,10 @@ struct Worker {
     send_read_receipts: bool,
     send_typing: bool,
     keep_chats_archived: bool,
+    window_online: bool,
+    preferred_mic: Option<String>,
+    preferred_speaker: Option<String>,
+    pending_older_chats: std::collections::HashSet<String>,
     media_dl_sem: Arc<tokio::sync::Semaphore>,
     avatar_sem: Arc<tokio::sync::Semaphore>,
 }
@@ -2518,6 +2641,10 @@ impl Worker {
             send_read_receipts: true,
             send_typing: true,
             keep_chats_archived: true,
+            window_online: true,
+            preferred_mic: None,
+            preferred_speaker: None,
+            pending_older_chats: std::collections::HashSet::new(),
             media_dl_sem: Arc::new(tokio::sync::Semaphore::new(4)),
             avatar_sem: Arc::new(tokio::sync::Semaphore::new(3)),
         })
@@ -2794,16 +2921,18 @@ impl Worker {
             tx: self.wa_tx.clone(),
         };
 
-        let bot = Bot::builder()
+        let mut builder = Bot::builder()
             .with_backend(store)
             .with_device_props(
                 DevicePropsOverride::new()
                     .with_os(device_name())
                     .with_platform_type(wa::device_props::PlatformType::DESKTOP),
             )
-            .with_event_handler(handler)
-            .build()
-            .await;
+            .with_event_handler(handler);
+        if let Some(p) = proxy::current_proxy() {
+            builder = builder.with_transport_factory(proxy::ProxyTransportFactory::new(p));
+        }
+        let bot = builder.build().await;
 
         match bot {
             Ok(bot) => {
@@ -3385,6 +3514,9 @@ impl Worker {
                     is_camera_enabled: false,
                     video_port: None,
                     reason,
+                    is_group_call: call.is_group_call,
+                    participant_count: call.participants.len() as u32,
+                    participants: call.participants,
                 },
             });
         }
@@ -5728,12 +5860,7 @@ impl Worker {
                 let Ok(jid) = chat_id.parse::<Jid>() else {
                     return true;
                 };
-                if jid.is_group() {
-                    emit(&OutgoingEvent::Error {
-                        message: "Las llamadas directas son para chats 1:1.".to_owned(),
-                    });
-                    return true;
-                }
+                let is_group_call = jid.is_group();
                 let peer_name = self.peer_display_name(&chat_id);
                 let muted = Arc::new(AtomicBool::new(false));
                 emit(&OutgoingEvent::CallState {
@@ -5747,34 +5874,60 @@ impl Worker {
                         is_camera_enabled: video,
                         video_port: None,
                         reason: None,
+                        is_group_call,
+                        participant_count: 0,
+                        participants: Vec::new(),
                     },
                 });
                 let internal_tx = self.internal_tx.clone();
                 let muted_clone = muted.clone();
+                let pref_mic = self.preferred_mic.clone();
+                let pref_speaker = self.preferred_speaker.clone();
                 tokio::spawn(async move {
                     let mut video_port = None;
                     let mut camera_enabled = None;
                     let mut video_stop = None;
 
                     let result = async {
-                        let mic = voip_audio::spawn_mic(muted_clone).map_err(|e| e.to_string())?;
-                        let speaker = voip_audio::spawn_speaker().map_err(|e| e.to_string())?;
+                        let mic = voip_audio::spawn_mic(muted_clone, pref_mic.as_deref())
+                            .map_err(|e| e.to_string())?;
+                        let speaker = voip_audio::spawn_speaker(pref_speaker.as_deref())
+                            .map_err(|e| e.to_string())?;
                         let voip = client.voip();
-                        let builder = voip.call(&jid).audio(mic, speaker);
-                        if video {
-                            let vb = voip_video::spawn_video_bridge()
-                                .await
-                                .map_err(|e| e.to_string())?;
-                            video_port = Some(vb.local_port);
-                            camera_enabled = Some(vb.camera_enabled);
-                            video_stop = Some(vb.stop_flag);
-                            builder
-                                .video(vb.video_source_rx, vb.video_sink_tx)
-                                .start()
-                                .await
-                                .map_err(|e| e.to_string())
+                        if is_group_call {
+                            let builder = voip.group_call_by_id(&jid).audio(mic, speaker);
+                            if video {
+                                let vb = voip_video::spawn_video_bridge()
+                                    .await
+                                    .map_err(|e| e.to_string())?;
+                                video_port = Some(vb.local_port);
+                                camera_enabled = Some(vb.camera_enabled);
+                                video_stop = Some(vb.stop_flag);
+                                builder
+                                    .video(vb.video_source_rx, vb.video_sink_tx)
+                                    .start()
+                                    .await
+                                    .map_err(|e| e.to_string())
+                            } else {
+                                builder.start().await.map_err(|e| e.to_string())
+                            }
                         } else {
-                            builder.start().await.map_err(|e| e.to_string())
+                            let builder = voip.call(&jid).audio(mic, speaker);
+                            if video {
+                                let vb = voip_video::spawn_video_bridge()
+                                    .await
+                                    .map_err(|e| e.to_string())?;
+                                video_port = Some(vb.local_port);
+                                camera_enabled = Some(vb.camera_enabled);
+                                video_stop = Some(vb.stop_flag);
+                                builder
+                                    .video(vb.video_source_rx, vb.video_sink_tx)
+                                    .start()
+                                    .await
+                                    .map_err(|e| e.to_string())
+                            } else {
+                                builder.start().await.map_err(|e| e.to_string())
+                            }
                         }
                     }
                     .await;
@@ -5783,6 +5936,7 @@ impl Worker {
                         peer_name,
                         is_video: video,
                         is_incoming: false,
+                        is_group_call,
                         muted,
                         camera_enabled,
                         video_stop,
@@ -5802,21 +5956,34 @@ impl Worker {
                 let Some(client) = self.client.clone() else {
                     return true;
                 };
-                let chat_id = offer.from.to_non_ad_string();
+                let (chat_id, is_group_call) = match &offer.action {
+                    CallAction::Offer {
+                        group_jid: Some(gjid),
+                        ..
+                    } => (gjid.to_non_ad_string(), true),
+                    _ => (
+                        offer.from.to_non_ad_string(),
+                        matches!(offer.from.server, whatsapp_rust::prelude::Server::Call),
+                    ),
+                };
                 let peer_name = self.peer_display_name(&chat_id);
                 let offer_is_video = matches!(offer.action, CallAction::Offer { is_video: true, .. });
                 let is_video = offer_is_video || video;
                 let muted = Arc::new(AtomicBool::new(false));
                 let internal_tx = self.internal_tx.clone();
                 let muted_clone = muted.clone();
+                let pref_mic = self.preferred_mic.clone();
+                let pref_speaker = self.preferred_speaker.clone();
                 tokio::spawn(async move {
                     let mut video_port = None;
                     let mut camera_enabled = None;
                     let mut video_stop = None;
 
                     let result = async {
-                        let mic = voip_audio::spawn_mic(muted_clone).map_err(|e| e.to_string())?;
-                        let speaker = voip_audio::spawn_speaker().map_err(|e| e.to_string())?;
+                        let mic = voip_audio::spawn_mic(muted_clone, pref_mic.as_deref())
+                            .map_err(|e| e.to_string())?;
+                        let speaker = voip_audio::spawn_speaker(pref_speaker.as_deref())
+                            .map_err(|e| e.to_string())?;
                         let voip = client.voip();
                         let builder = voip.accept(&offer).audio(mic, speaker);
                         if is_video {
@@ -5841,6 +6008,7 @@ impl Worker {
                         peer_name,
                         is_video,
                         is_incoming: true,
+                        is_group_call,
                         muted,
                         camera_enabled,
                         video_stop,
@@ -5851,7 +6019,16 @@ impl Worker {
             }
             IncomingCommand::RejectCall { call_id } => {
                 if let Some(offer) = self.pending_offer.take() {
-                    let chat_id = offer.from.to_non_ad_string();
+                    let (chat_id, is_group_call) = match &offer.action {
+                        CallAction::Offer {
+                            group_jid: Some(gjid),
+                            ..
+                        } => (gjid.to_non_ad_string(), true),
+                        _ => (
+                            offer.from.to_non_ad_string(),
+                            matches!(offer.from.server, whatsapp_rust::prelude::Server::Call),
+                        ),
+                    };
                     let peer_name = self.peer_display_name(&chat_id);
                     let is_video = matches!(offer.action, CallAction::Offer { is_video: true, .. });
                     if let Some(client) = self.client.clone() {
@@ -5881,6 +6058,9 @@ impl Worker {
                             is_camera_enabled: false,
                             video_port: None,
                             reason: Some("Llamada rechazada".to_owned()),
+                            is_group_call,
+                            participant_count: 0,
+                            participants: Vec::new(),
                         },
                     });
                 }
@@ -5927,6 +6107,9 @@ impl Worker {
                             is_camera_enabled: false,
                             video_port: None,
                             reason: Some("Llamada finalizada".to_owned()),
+                            is_group_call: call.is_group_call,
+                            participant_count: call.participants.len() as u32,
+                            participants: call.participants,
                         },
                     });
                 }
@@ -5955,6 +6138,9 @@ impl Worker {
                             is_camera_enabled: cam_on,
                             video_port: call.video_port,
                             reason: None,
+                            is_group_call: call.is_group_call,
+                            participant_count: call.participants.len() as u32,
+                            participants: call.participants.clone(),
                         },
                     });
                 }
@@ -5980,6 +6166,9 @@ impl Worker {
                             is_camera_enabled: enabled,
                             video_port: call.video_port,
                             reason: None,
+                            is_group_call: call.is_group_call,
+                            participant_count: call.participants.len() as u32,
+                            participants: call.participants.clone(),
                         },
                     });
                 }
@@ -6094,17 +6283,55 @@ impl Worker {
                                 .await;
                         });
                     }
+                } else if let (Some(client), Ok(jid), Some(t), Ok(mid)) = (
+                    self.client.clone(),
+                    chat_id.parse::<Jid>(),
+                    target_before,
+                    MessageId::new(message_id),
+                ) {
+                    let participant = if jid.is_group() && !t.from_me && !t.sender.is_empty() {
+                        prefer_lid_jid(&self.archive, &t.sender).parse::<Jid>().ok()
+                    } else {
+                        None
+                    };
+                    let ts = t.timestamp;
+                    let from_me = t.from_me;
+                    tokio::spawn(async move {
+                        if let Ok(target) = MessageRef::new(&jid, mid, participant.as_ref(), from_me) {
+                            let _ = client
+                                .chat_actions()
+                                .delete_message_for_me(&target, true, Some(ts))
+                                .await;
+                        }
+                    });
                 }
             }
             IncomingCommand::ClearChat { chat_id } => {
+                let through = self.archive.get_latest_message_timestamp(&chat_id).max(now_unix());
                 if let Ok(Some(chat)) = self.archive.clear_chat(&chat_id) {
+                    let cid = chat.id.clone();
                     emit(&OutgoingEvent::ChatUpdated { chat });
                     emit(&OutgoingEvent::Messages {
-                        chat_id,
+                        chat_id: cid.clone(),
                         messages: Vec::new(),
                         prepend: false,
                         has_more: false,
                     });
+                    if let (Some(client), Ok(jid)) = (self.client.clone(), cid.parse::<Jid>()) {
+                        tokio::spawn(async move {
+                            let opts = whatsapp_rust::ClearChatOptions::default()
+                                .with_starred_messages(whatsapp_rust::StarredMessages::Delete)
+                                .with_media(whatsapp_rust::MediaDeletion::Delete);
+                            let _ = client
+                                .chat_actions()
+                                .clear_chat_with_options(
+                                    &jid,
+                                    opts,
+                                    Some(whatsapp_rust::message_range(through, None, Vec::new())),
+                                )
+                                .await;
+                        });
+                    }
                 }
             }
             IncomingCommand::SetDisappearing { chat_id, seconds } => {
@@ -6571,6 +6798,757 @@ impl Worker {
                     });
                 }
             }
+            IncomingCommand::JoinCallLink {
+                link_or_token,
+                video,
+            } => {
+                if self.active_call.is_some() {
+                    emit(&OutgoingEvent::Error {
+                        message: "Ya tienes una llamada activa.".to_owned(),
+                    });
+                    return true;
+                }
+                let Some(client) = self.client.clone() else {
+                    emit(&OutgoingEvent::Error {
+                        message: "No conectado a WhatsApp para unirse a la llamada.".to_owned(),
+                    });
+                    return true;
+                };
+                let (token, resolved_video) = match parse_call_link_token(&link_or_token, video) {
+                    Ok(pair) => pair,
+                    Err(msg) => {
+                        emit(&OutgoingEvent::Error { message: msg });
+                        return true;
+                    }
+                };
+                let chat_id = format!("calllink:{token}");
+                let peer_name = "Enlace de llamada".to_owned();
+                let muted = Arc::new(AtomicBool::new(false));
+                emit(&OutgoingEvent::CallState {
+                    call: CallStateDto {
+                        call_id: "pending".to_owned(),
+                        chat_id: chat_id.clone(),
+                        peer_name: peer_name.clone(),
+                        phase: "dialing".to_owned(),
+                        is_video: resolved_video,
+                        is_muted: false,
+                        is_camera_enabled: resolved_video,
+                        video_port: None,
+                        reason: None,
+                        is_group_call: true,
+                        participant_count: 0,
+                        participants: Vec::new(),
+                    },
+                });
+                let internal_tx = self.internal_tx.clone();
+                let muted_clone = muted.clone();
+                let pref_mic = self.preferred_mic.clone();
+                let pref_speaker = self.preferred_speaker.clone();
+                tokio::spawn(async move {
+                    let mut video_port = None;
+                    let mut camera_enabled = None;
+                    let mut video_stop = None;
+
+                    let result = async {
+                        let mic = voip_audio::spawn_mic(muted_clone, pref_mic.as_deref())
+                            .map_err(|e| e.to_string())?;
+                        let speaker = voip_audio::spawn_speaker(pref_speaker.as_deref())
+                            .map_err(|e| e.to_string())?;
+                        let media = if resolved_video {
+                            whatsapp_rust::types::group_call::CallLinkMedia::Video
+                        } else {
+                            whatsapp_rust::types::group_call::CallLinkMedia::Audio
+                        };
+                        let voip = client.voip();
+                        let builder = voip.call_link(&token, media).audio(mic, speaker);
+                        if resolved_video {
+                            let vb = voip_video::spawn_video_bridge()
+                                .await
+                                .map_err(|e| e.to_string())?;
+                            video_port = Some(vb.local_port);
+                            camera_enabled = Some(vb.camera_enabled);
+                            video_stop = Some(vb.stop_flag);
+                            builder
+                                .video(vb.video_source_rx, vb.video_sink_tx)
+                                .start()
+                                .await
+                                .map_err(|e| e.to_string())
+                        } else {
+                            builder.start().await.map_err(|e| e.to_string())
+                        }
+                    }
+                    .await;
+                    let _ = internal_tx.send(InternalEvent::CallStarted {
+                        chat_id,
+                        peer_name,
+                        is_video: resolved_video,
+                        is_incoming: false,
+                        is_group_call: true,
+                        muted,
+                        camera_enabled,
+                        video_stop,
+                        video_port,
+                        result,
+                    });
+                });
+            }
+            IncomingCommand::ListAudioDevices => {
+                let (microphones, speakers) = voip_audio::list_audio_devices();
+                emit(&OutgoingEvent::AudioDevices {
+                    microphones,
+                    speakers,
+                });
+            }
+            IncomingCommand::SetPreferredAudioDevices {
+                microphone,
+                speaker,
+            } => {
+                self.preferred_mic = microphone.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+                self.preferred_speaker = speaker.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+            }
+            IncomingCommand::SetWindowOnline { online } => {
+                self.window_online = online;
+                if self.is_connected {
+                    if let Some(client) = self.client.clone() {
+                        tokio::spawn(async move {
+                            let p = client.presence();
+                            let _ = if online {
+                                p.set_available().await
+                            } else {
+                                p.set_unavailable().await
+                            };
+                        });
+                    }
+                }
+            }
+            IncomingCommand::MarkPlayed {
+                chat_id,
+                message_id,
+            } => {
+                let resolved = self.archive.resolve_existing_chat_id(&chat_id);
+                if let Ok(Some(msg)) = self.archive.get_message(&resolved, &message_id) {
+                    if !msg.from_me {
+                        let is_group = resolved.ends_with("@g.us");
+                        if self.send_read_receipts || is_group {
+                            if let (Some(client), Ok(jid)) = (self.client.clone(), resolved.parse::<Jid>()) {
+                                let sender_jid = if is_group && !msg.sender.is_empty() {
+                                    msg.sender.parse::<Jid>().ok()
+                                } else {
+                                    None
+                                };
+                                tokio::spawn(async move {
+                                    let _ = client
+                                        .mark_as_played(&jid, sender_jid.as_ref(), &[message_id.as_str()])
+                                        .await;
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            IncomingCommand::DeleteChat { chat_id } => {
+                let resolved = self.archive.resolve_existing_chat_id(&chat_id);
+                let through = self.archive.get_latest_message_timestamp(&resolved).max(now_unix());
+                if self.archive.delete_chat_completely(&resolved).unwrap_or(false) {
+                    if self.open_chat_id.as_deref() == Some(resolved.as_str()) {
+                        self.open_chat_id = None;
+                    }
+                    if self.active_foreground_chat_id.as_deref() == Some(resolved.as_str()) {
+                        self.active_foreground_chat_id = None;
+                    }
+                    emit(&OutgoingEvent::ChatDeleted {
+                        chat_id: resolved.clone(),
+                    });
+                }
+                if let (Some(client), Ok(jid)) = (self.client.clone(), resolved.parse::<Jid>()) {
+                    tokio::spawn(async move {
+                        let _ = client
+                            .chat_actions()
+                            .delete_chat(
+                                &jid,
+                                true,
+                                Some(whatsapp_rust::message_range(through, None, Vec::new())),
+                            )
+                            .await;
+                    });
+                }
+            }
+            IncomingCommand::FetchOlderMessages { chat_id } => {
+                let resolved = self.archive.resolve_existing_chat_id(&chat_id);
+                let (Some(client), Ok(jid)) = (self.client.clone(), resolved.parse::<Jid>()) else {
+                    emit(&OutgoingEvent::OlderHistoryResult {
+                        chat_id,
+                        added_count: 0,
+                        has_more: false,
+                    });
+                    return true;
+                };
+                if !self.pending_older_chats.insert(resolved.clone()) {
+                    return true;
+                }
+                let (oldest_id, from_me, ts) = self
+                    .archive
+                    .get_oldest_message_anchor(&resolved)
+                    .unwrap_or_else(|| (String::new(), false, now_unix()));
+                let tx = self.internal_tx.clone();
+                tokio::spawn(async move {
+                    if client
+                        .fetch_message_history(&jid, &oldest_id, from_me, ts, 50)
+                        .await
+                        .is_err()
+                    {
+                        let _ = tx.send(InternalEvent::OlderRequestFailed { chat_id: resolved });
+                    }
+                });
+            }
+            IncomingCommand::SetFavoriteChat { chat_id, favorite } => {
+                if let Ok(Some(chat)) = self.archive.set_favorite(&chat_id, favorite) {
+                    emit(&OutgoingEvent::ChatUpdated { chat });
+                    if let Some(client) = self.client.clone() {
+                        let all_favs = self.archive.list_favorite_chat_ids().unwrap_or_default();
+                        tokio::spawn(async move {
+                            let mut val = wa::SyncActionValue::default();
+                            val.timestamp = Some(now_unix().saturating_mul(1000));
+                            let mut act = wa::sync_action_value::FavoritesAction::default();
+                            act.favorites = all_favs
+                                .into_iter()
+                                .map(|id| {
+                                    let mut f = wa::sync_action_value::favorites_action::Favorite::default();
+                                    f.id = Some(id);
+                                    f
+                                })
+                                .collect();
+                            val.favorites_action = MessageField::some(act);
+                            let _ = client
+                                .send_app_state_action(&whatsapp_rust::schemas::FAVORITES, &[], &val)
+                                .await;
+                        });
+                    }
+                }
+            }
+            IncomingCommand::UpdateMyProfile {
+                name,
+                about,
+                picture_path,
+            } => {
+                let Some(client) = self.client.clone() else {
+                    emit(&OutgoingEvent::Error {
+                        message: "No conectado a WhatsApp para actualizar el perfil.".to_owned(),
+                    });
+                    return true;
+                };
+                let clean_name = name.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+                let clean_about = about.map(|s| s.trim().to_owned());
+                let pic_file = picture_path
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty());
+                let me_jid = self.me_jid.clone();
+                let avatar_dir = self.data_dir.join("avatars");
+                let tx = self.internal_tx.clone();
+                tokio::spawn(async move {
+                    let mut saved_name = None;
+                    let mut saved_about = None;
+                    let mut saved_avatar_path = None;
+                    let mut first_err: Option<String> = None;
+
+                    if let Some(ref n) = clean_name {
+                        match client.profile().set_push_name(n).await {
+                            Ok(_) => saved_name = Some(n.clone()),
+                            Err(e) => {
+                                let _ = first_err.get_or_insert_with(|| format!("No se pudo cambiar el nombre: {e}"));
+                            }
+                        }
+                    }
+                    if let Some(ref a) = clean_about {
+                        match client.profile().set_status_text(a).await {
+                            Ok(()) => saved_about = Some(a.clone()),
+                            Err(e) => {
+                                let _ = first_err.get_or_insert_with(|| format!("No se pudo cambiar la info: {e}"));
+                            }
+                        }
+                    }
+                    if let Some(ref p) = pic_file {
+                        let p_buf = PathBuf::from(p);
+                        match tokio::task::spawn_blocking(move || encode_profile_jpeg_square(&p_buf)).await {
+                            Ok(Ok(jpeg)) => match client.profile().set_profile_picture(jpeg.clone()).await {
+                                Ok(_) => {
+                                    if let Some(ref me) = me_jid {
+                                        let _ = std::fs::create_dir_all(&avatar_dir);
+                                        let dst = avatar_dir.join(format!("{}.jpg", short_hash(me)));
+                                        if std::fs::write(&dst, &jpeg).is_ok() {
+                                            saved_avatar_path = Some(dst.to_string_lossy().into_owned());
+                                        }
+                                    }
+                                }
+                                Err(e) => {
+                                    first_err.get_or_insert_with(|| format!("No se pudo actualizar la foto: {e}"));
+                                }
+                            },
+                            Ok(Err(e)) => {
+                                first_err.get_or_insert_with(|| e);
+                            }
+                            Err(e) => {
+                                first_err.get_or_insert_with(|| e.to_string());
+                            }
+                        }
+                    }
+
+                    let _ = tx.send(InternalEvent::ProfileSaved {
+                        name: saved_name,
+                        about: saved_about,
+                        avatar_path: saved_avatar_path,
+                        error: first_err,
+                    });
+                });
+            }
+            IncomingCommand::SetGroupName { chat_id, name } => {
+                let clean = name.trim().to_owned();
+                if clean.is_empty() {
+                    return true;
+                }
+                let (Some(client), Ok(jid)) = (self.client.clone(), chat_id.parse::<Jid>()) else {
+                    return true;
+                };
+                let Ok(subject) = whatsapp_rust::GroupSubject::new(clean.clone()) else {
+                    emit(&OutgoingEvent::Error {
+                        message: "El nombre del grupo no es válido.".to_owned(),
+                    });
+                    return true;
+                };
+                let tx = self.internal_tx.clone();
+                tokio::spawn(async move {
+                    let res = client.groups().set_subject(jid, subject).await;
+                    let _ = tx.send(InternalEvent::GroupAdminDone {
+                        chat_id,
+                        new_name: res.is_ok().then_some(clean),
+                        new_avatar_path: None,
+                        notice: res.is_ok().then(|| "Nombre del grupo actualizado.".to_owned()),
+                        error: res.err().map(|e| format!("No se pudo cambiar el nombre del grupo: {e}")),
+                    });
+                });
+            }
+            IncomingCommand::SetGroupDescription {
+                chat_id,
+                description,
+            } => {
+                let (Some(client), Ok(jid)) = (self.client.clone(), chat_id.parse::<Jid>()) else {
+                    return true;
+                };
+                let desc_opt = if description.trim().is_empty() {
+                    None
+                } else {
+                    match whatsapp_rust::GroupDescription::new(description.trim().to_owned()) {
+                        Ok(d) => Some(d),
+                        Err(_) => {
+                            emit(&OutgoingEvent::Error {
+                                message: "La descripción del grupo es demasiado larga.".to_owned(),
+                            });
+                            return true;
+                        }
+                    }
+                };
+                let tx = self.internal_tx.clone();
+                tokio::spawn(async move {
+                    let res = client
+                        .groups()
+                        .set_description(jid, desc_opt, whatsapp_rust::PreviousDescription::Resolve)
+                        .await;
+                    let _ = tx.send(InternalEvent::GroupAdminDone {
+                        chat_id,
+                        new_name: None,
+                        new_avatar_path: None,
+                        notice: res.is_ok().then(|| "Descripción del grupo actualizada.".to_owned()),
+                        error: res.err().map(|e| format!("No se pudo cambiar la descripción: {e}")),
+                    });
+                });
+            }
+            IncomingCommand::SetGroupPicture { chat_id, path } => {
+                let (Some(client), Ok(jid)) = (self.client.clone(), chat_id.parse::<Jid>()) else {
+                    return true;
+                };
+                let clean_path = path.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+                let avatar_dir = self.data_dir.join("avatars");
+                let tx = self.internal_tx.clone();
+                tokio::spawn(async move {
+                    if let Some(p) = clean_path {
+                        let p_buf = PathBuf::from(p);
+                        match tokio::task::spawn_blocking(move || encode_profile_jpeg_square(&p_buf)).await {
+                            Ok(Ok(jpeg)) => {
+                                let res = client.groups().set_profile_picture(jid, jpeg.clone()).await;
+                                let mut saved_path = None;
+                                if res.is_ok() {
+                                    let _ = std::fs::create_dir_all(&avatar_dir);
+                                    let dst = avatar_dir.join(format!("{}.jpg", short_hash(&chat_id)));
+                                    if std::fs::write(&dst, &jpeg).is_ok() {
+                                        saved_path = Some(dst.to_string_lossy().into_owned());
+                                    }
+                                }
+                                let _ = tx.send(InternalEvent::GroupAdminDone {
+                                    chat_id,
+                                    new_name: None,
+                                    new_avatar_path: saved_path,
+                                    notice: res.is_ok().then(|| "Foto del grupo actualizada.".to_owned()),
+                                    error: res.err().map(|e| format!("No se pudo cambiar la foto del grupo: {e}")),
+                                });
+                            }
+                            Ok(Err(e)) => {
+                                let _ = tx.send(InternalEvent::GroupAdminDone {
+                                    chat_id,
+                                    new_name: None,
+                                    new_avatar_path: None,
+                                    notice: None,
+                                    error: Some(e),
+                                });
+                            }
+                            Err(e) => {
+                                let _ = tx.send(InternalEvent::GroupAdminDone {
+                                    chat_id,
+                                    new_name: None,
+                                    new_avatar_path: None,
+                                    notice: None,
+                                    error: Some(e.to_string()),
+                                });
+                            }
+                        }
+                    } else {
+                        let res = client.groups().remove_profile_picture(jid).await;
+                        let _ = tx.send(InternalEvent::GroupAdminDone {
+                            chat_id,
+                            new_name: None,
+                            new_avatar_path: None,
+                            notice: res.is_ok().then(|| "Foto del grupo eliminada.".to_owned()),
+                            error: res.err().map(|e| format!("No se pudo eliminar la foto del grupo: {e}")),
+                        });
+                    }
+                });
+            }
+            IncomingCommand::AddGroupMembers { chat_id, members } => {
+                let (Some(client), Ok(jid)) = (self.client.clone(), chat_id.parse::<Jid>()) else {
+                    return true;
+                };
+                let jids: Vec<Jid> = members
+                    .iter()
+                    .filter_map(|m| normalize_contact_jid(m))
+                    .filter_map(|s| s.parse::<Jid>().ok())
+                    .collect();
+                if jids.is_empty() {
+                    emit(&OutgoingEvent::Error {
+                        message: "Introduce un número o contacto válido para añadir al grupo.".to_owned(),
+                    });
+                    return true;
+                }
+                let tx = self.internal_tx.clone();
+                tokio::spawn(async move {
+                    let res = client.groups().add_participants(jid, &jids).await;
+                    let _ = tx.send(InternalEvent::GroupAdminDone {
+                        chat_id,
+                        new_name: None,
+                        new_avatar_path: None,
+                        notice: res.is_ok().then(|| "Participantes actualizados.".to_owned()),
+                        error: res.err().map(|e| format!("No se pudo añadir al participante: {e}")),
+                    });
+                });
+            }
+            IncomingCommand::ChangeGroupMember {
+                chat_id,
+                member_jid,
+                action,
+            } => {
+                let (Some(client), Ok(jid)) = (self.client.clone(), chat_id.parse::<Jid>()) else {
+                    return true;
+                };
+                let Some(target) = normalize_contact_jid(&member_jid).and_then(|s| s.parse::<Jid>().ok()) else {
+                    return true;
+                };
+                let act = action.trim().to_ascii_lowercase();
+                let tx = self.internal_tx.clone();
+                tokio::spawn(async move {
+                    let targets = [target];
+                    let res = match act.as_str() {
+                        "promote" => client.groups().promote_participants(jid, &targets).await,
+                        "demote" => client.groups().demote_participants(jid, &targets).await,
+                        "remove" => client.groups().remove_participants(jid, &targets).await,
+                        _ => return,
+                    };
+                    let label = match act.as_str() {
+                        "promote" => "Ahora es administrador del grupo.",
+                        "demote" => "Ya no es administrador del grupo.",
+                        _ => "Participante expulsado del grupo.",
+                    };
+                    let _ = tx.send(InternalEvent::GroupAdminDone {
+                        chat_id,
+                        new_name: None,
+                        new_avatar_path: None,
+                        notice: res.is_ok().then(|| label.to_owned()),
+                        error: res.err().map(|e| format!("No se pudo modificar al participante: {e}")),
+                    });
+                });
+            }
+            IncomingCommand::SetGroupPermission {
+                chat_id,
+                permission,
+                admins_only,
+            } => {
+                let (Some(client), Ok(jid)) = (self.client.clone(), chat_id.parse::<Jid>()) else {
+                    return true;
+                };
+                let perm = permission.trim().to_ascii_lowercase();
+                let tx = self.internal_tx.clone();
+                tokio::spawn(async move {
+                    let res = match perm.as_str() {
+                        "edit_info" => client.groups().set_locked(jid, admins_only).await,
+                        "send_messages" => client.groups().set_announce(jid, admins_only).await,
+                        _ => return,
+                    };
+                    let _ = tx.send(InternalEvent::GroupAdminDone {
+                        chat_id,
+                        new_name: None,
+                        new_avatar_path: None,
+                        notice: res.is_ok().then(|| "Permisos del grupo actualizados.".to_owned()),
+                        error: res.err().map(|e| format!("No se pudieron cambiar los permisos: {e}")),
+                    });
+                });
+            }
+            IncomingCommand::SaveContact {
+                phone_or_jid,
+                full_name,
+                first_name,
+            } => {
+                let clean_full = full_name.trim().to_owned();
+                if clean_full.is_empty() {
+                    emit(&OutgoingEvent::Error {
+                        message: "Introduce un nombre para guardar el contacto.".to_owned(),
+                    });
+                    return true;
+                }
+                let Some(initial_jid_str) = normalize_contact_jid(&phone_or_jid) else {
+                    emit(&OutgoingEvent::Error {
+                        message: "Introduce un número con prefijo internacional o JID válido.".to_owned(),
+                    });
+                    return true;
+                };
+                let clean_first = first_name
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| clean_full.split_whitespace().next().map(str::to_owned));
+
+                if let Some(client) = self.client.clone() {
+                    let tx = self.internal_tx.clone();
+                    tokio::spawn(async move {
+                        let mut final_jid_str = initial_jid_str.clone();
+                        if let Ok(cand) = initial_jid_str.parse::<Jid>() {
+                            if !cand.is_group() && initial_jid_str.ends_with("@s.whatsapp.net") {
+                                if let Ok(results) = client.contacts().is_on_whatsapp(&[cand]).await {
+                                    if let Some(reg) = results.iter().find(|r| r.is_registered) {
+                                        final_jid_str = reg
+                                            .pn_jid
+                                            .as_ref()
+                                            .unwrap_or(&reg.jid)
+                                            .to_non_ad_string();
+                                    } else if !results.is_empty() {
+                                        let _ = tx.send(InternalEvent::ContactSavedResult {
+                                            jid: initial_jid_str,
+                                            full_name: clean_full,
+                                            error: Some("Ese número no está registrado en WhatsApp.".to_owned()),
+                                        });
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                        let mut err_msg = None;
+                        if let Ok(jid) = final_jid_str.parse::<Jid>() {
+                            if let Err(e) = client
+                                .chat_actions()
+                                .save_contact(&jid, Some(clean_full.clone()), clean_first, true)
+                                .await
+                            {
+                                err_msg = Some(format!("Guardado localmente (no se pudo sincronizar con la nube: {e})"));
+                            }
+                        }
+                        let _ = tx.send(InternalEvent::ContactSavedResult {
+                            jid: final_jid_str,
+                            full_name: clean_full,
+                            error: err_msg,
+                        });
+                    });
+                } else {
+                    let _ = self.archive.upsert_contact_with_priority(&initial_jid_str, &clean_full, 3);
+                    let _ = self.archive.ensure_chat(&initial_jid_str, Some(&clean_full), false, now_unix());
+                    if let Ok(Some(chat)) = self.archive.set_chat_name(&initial_jid_str, &clean_full) {
+                        emit(&OutgoingEvent::ChatUpdated { chat });
+                    }
+                    if let Ok(contacts) = self.archive.list_contacts(1500) {
+                        emit(&OutgoingEvent::Contacts { contacts });
+                    }
+                }
+            }
+            IncomingCommand::SetProxy { proxy_url } => {
+                match proxy::set_global_proxy(&proxy_url) {
+                    Ok(cfg_opt) => {
+                        let msg = match cfg_opt {
+                            Some(cfg) => format!("Proxy configurado ({}). Reconectando…", cfg.redacted()),
+                            None => "Proxy desactivado. Reconectando directamente…".to_owned(),
+                        };
+                        emit(&OutgoingEvent::Notice { message: msg });
+                        self.start_bot().await;
+                    }
+                    Err(err) => {
+                        emit(&OutgoingEvent::Error { message: err });
+                    }
+                }
+            }
+            IncomingCommand::ImportStickerPack { source } => {
+                let src_trimmed = source.trim().to_owned();
+                if src_trimmed.is_empty() {
+                    return true;
+                }
+                let stickers_dir = self.data_dir.join("stickers");
+                let tx = self.internal_tx.clone();
+                tokio::task::spawn_blocking(move || {
+                    let loaded = if src_trimmed.starts_with("http://")
+                        || src_trimmed.starts_with("https://")
+                        || src_trimmed.contains("signal.art")
+                    {
+                        sticker_import::load_signal_pack_raw(&src_trimmed)
+                    } else {
+                        sticker_import::load_archive_pack_raw(Path::new(&src_trimmed))
+                    };
+                    let result = loaded.and_then(|(pack_name, raw_items)| {
+                        let _ = std::fs::create_dir_all(&stickers_dir);
+                        let tmp_dir = real_ffmpeg_temp_dir();
+                        let _ = std::fs::create_dir_all(&tmp_dir);
+                        let mut saved_items = Vec::new();
+                        for (idx, (entry_name, bytes)) in raw_items.into_iter().take(120).enumerate() {
+                            let ext = Path::new(&entry_name)
+                                .extension()
+                                .and_then(|e| e.to_str())
+                                .unwrap_or("webp");
+                            let tmp_file = tmp_dir.join(format!("imp_{}_{idx}.{ext}", std::process::id()));
+                            if std::fs::write(&tmp_file, &bytes).is_err() {
+                                continue;
+                            }
+                            if let Ok((raw_webp, w, h, _)) = ensure_sticker_webp(&tmp_file, false) {
+                                let webp_bytes = inject_whatsapp_sticker_exif(
+                                    &raw_webp,
+                                    w,
+                                    h,
+                                    Some(&pack_name),
+                                    Some("ZapWin"),
+                                );
+                                let hash_hex = sticker_content_id(&webp_bytes);
+                                let saved_webp = stickers_dir.join(format!("fav_{hash_hex}.webp"));
+                                let saved_base = stickers_dir.join(format!("fav_{hash_hex}"));
+                                if std::fs::write(&saved_webp, &webp_bytes).is_ok() {
+                                    let preview = render_sticker_preview(&saved_webp, &saved_base)
+                                        .unwrap_or_else(|_| saved_webp.to_string_lossy().into_owned());
+                                    saved_items.push((
+                                        hash_hex,
+                                        preview,
+                                        saved_webp.to_string_lossy().into_owned(),
+                                    ));
+                                }
+                            }
+                            let _ = std::fs::remove_file(&tmp_file);
+                        }
+                        if saved_items.is_empty() {
+                            Err("No se encontraron stickers válidos en el paquete.".to_owned())
+                        } else {
+                            Ok((pack_name, saved_items))
+                        }
+                    });
+                    let _ = tx.send(InternalEvent::StickerPackPrepared { result });
+                });
+            }
+            IncomingCommand::ExportChat {
+                chat_id,
+                output_path,
+                include_media,
+            } => {
+                let resolved = self.archive.resolve_existing_chat_id(&chat_id);
+                let chat_title = self.peer_display_name(&resolved);
+                let messages = self.archive.export_all_chat_messages(&resolved).unwrap_or_default();
+                let out_clone = output_path.clone();
+                let tx = self.internal_tx.clone();
+                tokio::task::spawn_blocking(move || {
+                    let result = (|| -> Result<(usize, usize), String> {
+                        let is_zip = out_clone.to_ascii_lowercase().ends_with(".zip") || include_media;
+                        let mut transcript = String::with_capacity(messages.len() * 80 + 128);
+                        transcript.push_str(&format!("Exportación de chat de WhatsApp — {chat_title}\r\n"));
+                        transcript.push_str("--------------------------------------------------\r\n");
+
+                        let mut media_to_pack: Vec<(String, PathBuf)> = Vec::new();
+                        let mut used_names: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+                        for m in &messages {
+                            let ts_str = format_export_timestamp(m.timestamp);
+                            let author = if m.from_me { "Tú" } else { m.sender_name.as_str() };
+                            let mut body = m.text.clone();
+                            if is_zip && include_media {
+                                if let Some(ref mp) = m.media_path {
+                                    let p = Path::new(mp);
+                                    if p.exists() {
+                                        let base_name = m
+                                            .media_filename
+                                            .clone()
+                                            .filter(|s| !s.trim().is_empty())
+                                            .or_else(|| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+                                            .unwrap_or_else(|| format!("{}.bin", m.id));
+                                        let mut safe_name = sanitize_fs_component(&base_name, "archivo");
+                                        if !used_names.insert(safe_name.to_ascii_lowercase()) {
+                                            safe_name = format!("{}_{safe_name}", media_to_pack.len() + 1);
+                                            used_names.insert(safe_name.to_ascii_lowercase());
+                                        }
+                                        media_to_pack.push((safe_name.clone(), p.to_path_buf()));
+                                        if body.is_empty() {
+                                            body = format!("<adjunto: {safe_name}>");
+                                        } else {
+                                            body = format!("{body} <adjunto: {safe_name}>");
+                                        }
+                                    }
+                                }
+                            }
+                            transcript.push_str(&format!("[{ts_str}] {author}: {body}\r\n"));
+                        }
+
+                        if let Some(parent) = Path::new(&out_clone).parent() {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
+
+                        if out_clone.to_ascii_lowercase().ends_with(".zip") {
+                            let file = std::fs::File::create(&out_clone)
+                                .map_err(|e| format!("No se pudo crear el archivo ZIP: {e}"))?;
+                            let mut zip = zip::ZipWriter::new(file);
+                            let opts = zip::write::SimpleFileOptions::default()
+                                .compression_method(zip::CompressionMethod::Deflated);
+                            zip.start_file("_chat.txt", opts).map_err(|e| e.to_string())?;
+                            zip.write_all(transcript.as_bytes()).map_err(|e| e.to_string())?;
+
+                            let mut packed = 0usize;
+                            for (archive_name, src_path) in &media_to_pack {
+                                if let Ok(bytes) = std::fs::read(src_path) {
+                                    if zip.start_file(format!("media/{archive_name}"), opts).is_ok()
+                                        && zip.write_all(&bytes).is_ok()
+                                    {
+                                        packed += 1;
+                                    }
+                                }
+                            }
+                            zip.finish().map_err(|e| e.to_string())?;
+                            Ok((messages.len(), packed))
+                        } else {
+                            std::fs::write(&out_clone, transcript.as_bytes())
+                                .map_err(|e| format!("No se pudo guardar el archivo TXT: {e}"))?;
+                            Ok((messages.len(), 0))
+                        }
+                    })();
+                    let _ = tx.send(InternalEvent::ChatExportFinished {
+                        chat_id: resolved,
+                        output_path: out_clone,
+                        result,
+                    });
+                });
+            }
             IncomingCommand::Reconnect => {
                 if let Some(client) = self.client.clone() {
                     tokio::spawn(async move {
@@ -6743,6 +7721,7 @@ impl Worker {
                 peer_name,
                 is_video,
                 is_incoming,
+                is_group_call,
                 muted,
                 camera_enabled,
                 video_stop,
@@ -6751,6 +7730,25 @@ impl Worker {
             } => match result {
                 Ok(handle) => {
                     let call_id = handle.call_id().to_owned();
+                    let mut initial_participants: Vec<String> = Vec::new();
+                    if is_group_call {
+                        if let Some(gs) = handle.group_state() {
+                            if let Some(snap) = gs.snapshot() {
+                                let me_jids = self.me_jids();
+                                for p in &snap.participants {
+                                    if p.is_connected() {
+                                        let jid_str = p.pn.as_ref().unwrap_or(&p.jid).to_non_ad_string();
+                                        if !me_jids.iter().any(|m| strip_device_from_jid(m) == strip_device_from_jid(&jid_str)) {
+                                            let name = self.peer_display_name(&jid_str);
+                                            if !initial_participants.contains(&name) {
+                                                initial_participants.push(name);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     let handle = Arc::new(handle);
                     if let Some(mut events) = handle.take_events() {
                         let tx = self.internal_tx.clone();
@@ -6763,6 +7761,18 @@ impl Worker {
                                             call_id: cid.clone(),
                                             phase: "active".to_owned(),
                                             reason: None,
+                                        });
+                                    }
+                                    CallEvent::GroupUpdated(update) => {
+                                        let jids: Vec<String> = update
+                                            .participants
+                                            .iter()
+                                            .filter(|p| p.is_connected())
+                                            .map(|p| p.pn.as_ref().unwrap_or(&p.jid).to_non_ad_string())
+                                            .collect();
+                                        let _ = tx.send(InternalEvent::CallGroupRosterUpdated {
+                                            call_id: cid.clone(),
+                                            participant_jids: jids,
                                         });
                                     }
                                     CallEvent::RelayAllocateFailed(code) => {
@@ -6787,19 +7797,26 @@ impl Worker {
                         });
                     }
 
-                    let phase = if is_incoming { "active" } else { "ringing" };
+                    let phase = if is_incoming || chat_id.starts_with("calllink:") || !initial_participants.is_empty() {
+                        "active"
+                    } else {
+                        "ringing"
+                    };
                     let cam_on = camera_enabled
                         .as_ref()
                         .map(|c| c.load(Ordering::Relaxed))
                         .unwrap_or(false);
+                    let p_count = initial_participants.len() as u32;
                     self.active_call = Some(ActiveCall {
                         call_id: call_id.clone(),
                         chat_id: chat_id.clone(),
                         peer_name: peer_name.clone(),
                         is_video,
                         is_incoming,
+                        is_group_call,
+                        participants: initial_participants.clone(),
                         started_at: now_unix(),
-                        connected_at: if is_incoming { Some(now_unix()) } else { None },
+                        connected_at: if phase == "active" { Some(now_unix()) } else { None },
                         muted,
                         camera_enabled,
                         video_stop,
@@ -6817,6 +7834,9 @@ impl Worker {
                             is_camera_enabled: cam_on,
                             video_port,
                             reason: None,
+                            is_group_call,
+                            participant_count: p_count,
+                            participants: initial_participants,
                         },
                     });
                 }
@@ -6838,6 +7858,9 @@ impl Worker {
                             is_camera_enabled: false,
                             video_port: None,
                             reason: Some(err),
+                            is_group_call,
+                            participant_count: 0,
+                            participants: Vec::new(),
                         },
                     });
                 }
@@ -6869,12 +7892,61 @@ impl Worker {
                                     is_camera_enabled: cam_on,
                                     video_port: call.video_port,
                                     reason: None,
+                                    is_group_call: call.is_group_call,
+                                    participant_count: call.participants.len() as u32,
+                                    participants: call.participants.clone(),
                                 },
                             });
                         }
                     }
                 } else if phase == "ended" {
                     self.finish_active_call("answered", reason);
+                }
+            }
+            InternalEvent::CallGroupRosterUpdated {
+                call_id,
+                participant_jids,
+            } => {
+                let me_jids = self.me_jids();
+                let mut names = Vec::new();
+                for jid_str in participant_jids {
+                    if !me_jids.iter().any(|m| strip_device_from_jid(m) == strip_device_from_jid(&jid_str)) {
+                        let n = self.peer_display_name(&jid_str);
+                        if !names.contains(&n) {
+                            names.push(n);
+                        }
+                    }
+                }
+                if let Some(call) = &mut self.active_call {
+                    if call.call_id == call_id {
+                        call.is_group_call = true;
+                        call.participants = names.clone();
+                        if !names.is_empty() && call.connected_at.is_none() {
+                            call.connected_at = Some(now_unix());
+                        }
+                        let cam_on = call
+                            .camera_enabled
+                            .as_ref()
+                            .map(|c| c.load(Ordering::Relaxed))
+                            .unwrap_or(false);
+                        let phase = if call.connected_at.is_some() { "active" } else { "ringing" };
+                        emit(&OutgoingEvent::CallState {
+                            call: CallStateDto {
+                                call_id: call.call_id.clone(),
+                                chat_id: call.chat_id.clone(),
+                                peer_name: call.peer_name.clone(),
+                                phase: phase.to_owned(),
+                                is_video: call.is_video,
+                                is_muted: call.muted.load(Ordering::Relaxed),
+                                is_camera_enabled: cam_on,
+                                video_port: call.video_port,
+                                reason: None,
+                                is_group_call: true,
+                                participant_count: names.len() as u32,
+                                participants: names,
+                            },
+                        });
+                    }
                 }
             }
             InternalEvent::MediaDownloaded {
@@ -7125,7 +8197,7 @@ impl Worker {
             }
             InternalEvent::StarsRecovered(ok) => {
                 if ok {
-                    let _ = self.archive.set_meta("regular_high_recovered_v4", "1");
+                    let _ = self.archive.set_meta("regular_high_recovered_v5", "1");
                 }
                 self.emit_starred();
                 self.emit_chats();
@@ -7377,6 +8449,168 @@ impl Worker {
                     me_about,
                 });
             }
+            InternalEvent::OlderRequestFailed { chat_id } => {
+                self.pending_older_chats.remove(&chat_id);
+                emit(&OutgoingEvent::OlderHistoryResult {
+                    chat_id,
+                    added_count: 0,
+                    has_more: false,
+                });
+            }
+            InternalEvent::ProfileSaved {
+                name,
+                about,
+                avatar_path,
+                error,
+            } => {
+                if let Some(ref n) = name {
+                    self.me_name = Some(n.clone());
+                    self.emit_status(if self.is_connected { "connected" } else { "disconnected" }, None);
+                }
+                if let (Some(me), Some(av)) = (self.me_jid.clone(), avatar_path.clone()) {
+                    let _ = self.archive.set_chat_avatar(&me, &av);
+                    emit(&OutgoingEvent::AvatarUpdated {
+                        chat_id: me,
+                        avatar_path: av,
+                    });
+                }
+                if name.is_some() || about.is_some() || avatar_path.is_some() {
+                    emit(&OutgoingEvent::ProfileUpdated {
+                        name,
+                        about,
+                        avatar_path,
+                    });
+                    emit(&OutgoingEvent::Notice {
+                        message: "Perfil actualizado correctamente.".to_owned(),
+                    });
+                }
+                if let Some(err) = error {
+                    emit(&OutgoingEvent::Error { message: err });
+                }
+            }
+            InternalEvent::GroupAdminDone {
+                chat_id,
+                new_name,
+                new_avatar_path,
+                notice,
+                error,
+            } => {
+                if let Some(ref n) = new_name {
+                    if let Ok(Some(chat)) = self.archive.set_chat_name(&chat_id, n) {
+                        emit(&OutgoingEvent::ChatUpdated { chat });
+                    }
+                }
+                if let Some(ref av) = new_avatar_path {
+                    let _ = self.archive.set_chat_avatar(&chat_id, av);
+                    emit(&OutgoingEvent::AvatarUpdated {
+                        chat_id: chat_id.clone(),
+                        avatar_path: av.clone(),
+                    });
+                    if let Ok(Some(chat)) = self.archive.get_chat(&chat_id) {
+                        emit(&OutgoingEvent::ChatUpdated { chat });
+                    }
+                }
+                if let Some(msg) = notice {
+                    emit(&OutgoingEvent::Notice { message: msg });
+                }
+                if let Some(err) = error {
+                    emit(&OutgoingEvent::Error { message: err });
+                }
+                // Refresh group metadata so members, admins, description, and permissions reflect server state
+                if let (Some(client), Ok(jid)) = (self.client.clone(), chat_id.parse::<Jid>()) {
+                    let tx = self.internal_tx.clone();
+                    tokio::spawn(async move {
+                        if let Ok(mut meta) = client.groups().fetch_metadata(&jid).await {
+                            client.groups().resolve_participant_addresses(&mut meta).await;
+                            let description = meta.description.unwrap_or_default();
+                            let creation_time = meta.creation_time.map(|v| v as i64);
+                            let is_locked = meta.is_locked;
+                            let is_announcement = meta.is_announcement;
+                            let participants = meta
+                                .participants
+                                .into_iter()
+                                .map(|p| {
+                                    let primary = p.phone_number.as_ref().unwrap_or(&p.jid).to_non_ad_string();
+                                    let lid = p.lid.as_ref().map(|l| l.to_non_ad_string());
+                                    (primary, lid, p.is_admin() || p.is_super_admin())
+                                })
+                                .collect();
+                            let _ = tx.send(InternalEvent::GroupInfoLoaded {
+                                chat_id,
+                                description,
+                                participants,
+                                creation_time,
+                                is_locked,
+                                is_announcement,
+                            });
+                        }
+                    });
+                }
+            }
+            InternalEvent::ContactSavedResult {
+                jid,
+                full_name,
+                error,
+            } => {
+                if error.as_deref().is_some_and(|e| e.contains("no está registrado")) {
+                    emit(&OutgoingEvent::Error {
+                        message: error.unwrap_or_default(),
+                    });
+                } else {
+                    let canonical = self.archive.canonical_chat_id(&jid);
+                    let _ = self.archive.upsert_contact_with_priority(&canonical, &full_name, 3);
+                    let _ = self.archive.ensure_chat(&canonical, Some(&full_name), false, now_unix());
+                    if let Ok(Some(chat)) = self.archive.set_chat_name(&canonical, &full_name) {
+                        emit(&OutgoingEvent::ChatUpdated { chat });
+                    }
+                    if let Ok(contacts) = self.archive.list_contacts(1500) {
+                        emit(&OutgoingEvent::Contacts { contacts });
+                    }
+                    emit(&OutgoingEvent::Notice {
+                        message: error.unwrap_or_else(|| format!("Contacto «{full_name}» guardado.")),
+                    });
+                }
+            }
+            InternalEvent::StickerPackPrepared { result } => match result {
+                Ok((pack_name, items)) => {
+                    let ts = now_unix();
+                    let count = items.len();
+                    for (id, preview_path, webp_path) in items {
+                        let _ = self.archive.upsert_sticker(
+                            &id,
+                            &preview_path,
+                            Some(&webp_path),
+                            None,
+                            true,
+                            false,
+                            false,
+                            ts,
+                        );
+                    }
+                    self.emit_stickers();
+                    emit(&OutgoingEvent::StickerPackImported { pack_name, count });
+                }
+                Err(err) => {
+                    emit(&OutgoingEvent::Error { message: err });
+                }
+            },
+            InternalEvent::ChatExportFinished {
+                chat_id,
+                output_path,
+                result,
+            } => match result {
+                Ok((message_count, media_count)) => {
+                    emit(&OutgoingEvent::ChatExported {
+                        chat_id,
+                        output_path,
+                        message_count,
+                        media_count,
+                    });
+                }
+                Err(err) => {
+                    emit(&OutgoingEvent::Error { message: err });
+                }
+            },
         }
     }
 
@@ -7388,7 +8622,16 @@ impl Worker {
         match &*event {
             E::IncomingCall(call) => {
                 let call_id = call.action.call_id().to_owned();
-                let chat_id = call.from.to_non_ad_string();
+                let (chat_id, is_group_call) = match &call.action {
+                    CallAction::Offer {
+                        group_jid: Some(gjid),
+                        ..
+                    } => (gjid.to_non_ad_string(), true),
+                    _ => (
+                        call.from.to_non_ad_string(),
+                        matches!(call.from.server, whatsapp_rust::prelude::Server::Call),
+                    ),
+                };
                 let peer_name = self.peer_display_name(&chat_id);
                 match &call.action {
                     CallAction::Offer { is_video, .. } => {
@@ -7413,7 +8656,22 @@ impl Worker {
                                 is_camera_enabled: *is_video,
                                 video_port: None,
                                 reason: None,
+                                is_group_call,
+                                participant_count: 0,
+                                participants: Vec::new(),
                             },
+                        });
+                    }
+                    CallAction::GroupUpdate { update } => {
+                        let jids: Vec<String> = update
+                            .participants
+                            .iter()
+                            .filter(|p| p.is_connected())
+                            .map(|p| p.pn.as_ref().unwrap_or(&p.jid).to_non_ad_string())
+                            .collect();
+                        self.handle_internal(InternalEvent::CallGroupRosterUpdated {
+                            call_id,
+                            participant_jids: jids,
                         });
                     }
                     CallAction::Terminate { .. } | CallAction::Reject { .. } => {
@@ -7445,12 +8703,15 @@ impl Worker {
                                     is_camera_enabled: false,
                                     video_port: None,
                                     reason: Some("Llamada terminada".to_owned()),
+                                    is_group_call,
+                                    participant_count: 0,
+                                    participants: Vec::new(),
                                 },
                             });
                         } else if self
                             .active_call
                             .as_ref()
-                            .is_some_and(|a| a.call_id == call_id)
+                            .is_some_and(|a| a.call_id == call_id && !a.is_group_call)
                         {
                             self.finish_active_call("answered", Some("El otro dispositivo colgó".to_owned()));
                         }
@@ -7480,7 +8741,16 @@ impl Worker {
                     .is_some_and(|p| p.action.call_id() == ended.call_id)
                 {
                     let offer = self.pending_offer.take().unwrap();
-                    let chat_id = offer.from.to_non_ad_string();
+                    let (chat_id, is_group_call) = match &offer.action {
+                        CallAction::Offer {
+                            group_jid: Some(gjid),
+                            ..
+                        } => (gjid.to_non_ad_string(), true),
+                        _ => (
+                            offer.from.to_non_ad_string(),
+                            matches!(offer.from.server, whatsapp_rust::prelude::Server::Call),
+                        ),
+                    };
                     let peer_name = self.peer_display_name(&chat_id);
                     emit(&OutgoingEvent::CallState {
                         call: CallStateDto {
@@ -7493,6 +8763,9 @@ impl Worker {
                             is_camera_enabled: false,
                             video_port: None,
                             reason: Some("Respondida en otro dispositivo".to_owned()),
+                            is_group_call,
+                            participant_count: 0,
+                            participants: Vec::new(),
                         },
                     });
                 }
@@ -7579,6 +8852,17 @@ impl Worker {
                 }
 
                 if let Some(client) = self.client.clone() {
+                    let win_online = self.window_online;
+                    let client_pres = client.clone();
+                    tokio::spawn(async move {
+                        let p = client_pres.presence();
+                        let _ = if win_online {
+                            p.set_available().await
+                        } else {
+                            p.set_unavailable().await
+                        };
+                    });
+
                     // 1. Fetch participating group names and exact participant counts (batch metadata for recent groups missing count)
                     let tx_groups = self.internal_tx.clone();
                     let client_groups = client.clone();
@@ -7692,8 +8976,8 @@ impl Worker {
                         });
                     }
 
-                    // 4. Replay RegularHigh snapshot once to sync muted chats, starred messages & deleted/cleared chats from phone
-                    if self.archive.get_meta("regular_high_recovered_v4").is_none() {
+                    // 4. Replay RegularHigh snapshot once to sync muted chats, favorite chats, starred messages & deleted/cleared chats from phone
+                    if self.archive.get_meta("regular_high_recovered_v5").is_none() {
                         let tx_stars = self.internal_tx.clone();
                         let client_stars = client.clone();
                         tokio::spawn(async move {
@@ -9003,6 +10287,30 @@ impl Worker {
                     }
                 }
             }
+            E::FavoritesUpdate(u) => {
+                let ids: Vec<String> = u
+                    .action
+                    .favorites
+                    .iter()
+                    .filter_map(|f| f.id.clone())
+                    .collect();
+                let _ = self.archive.apply_phone_favorites(&ids);
+                if !u.from_full_sync {
+                    self.emit_chats();
+                }
+            }
+            E::DeleteMessageForMeUpdate(u) => {
+                let chat_id = self.archive.canonical_chat_id(&u.chat_jid.to_non_ad_string());
+                if self.archive.delete_message(&chat_id, &u.message_id).unwrap_or(false) && !u.from_full_sync {
+                    emit(&OutgoingEvent::MessageDeleted {
+                        chat_id: chat_id.clone(),
+                        message_id: u.message_id.clone(),
+                    });
+                    if let Ok(Some(chat)) = self.archive.get_chat(&chat_id) {
+                        emit(&OutgoingEvent::ChatUpdated { chat });
+                    }
+                }
+            }
             E::DeleteChatUpdate(u) => {
                 let raw_chat_id = u.jid.to_non_ad_string();
                 let chat_id = self.archive.canonical_chat_id(&raw_chat_id);
@@ -9101,10 +10409,13 @@ impl Worker {
                 }
             }
             E::HistorySync(lazy) => {
-                if let Some(progress) = lazy.progress() {
-                    emit(&OutgoingEvent::SyncProgress {
-                        progress: progress.min(100),
-                    });
+                let is_on_demand = lazy.peer_data_request_session_id().is_some();
+                if !is_on_demand {
+                    if let Some(progress) = lazy.progress() {
+                        emit(&OutgoingEvent::SyncProgress {
+                            progress: progress.min(100),
+                        });
+                    }
                 }
                 let compressed = lazy.compressed_bytes().clone();
                 let data_dir_h = self.data_dir.clone();
@@ -9113,6 +10424,7 @@ impl Worker {
                     let me_jids = self.me_jids();
                     let open_chat_id = self.open_chat_id.clone();
                     let mut open_chat_new_msgs: Vec<MessageDto> = Vec::new();
+                    let mut per_chat_added: HashMap<String, usize> = HashMap::new();
                     let mut any_status = false;
                     let mut any_starred = false;
                     let mut any_call = false;
@@ -9188,6 +10500,7 @@ impl Worker {
                             }
                             let poll_ref = poll.as_ref().map(|(p, s)| (p, s.as_deref()));
                             let _ = archive.upsert_message(&msg, raw.as_deref(), poll_ref, false);
+                            *per_chat_added.entry(msg.chat_id.clone()).or_insert(0) += 1;
 
                             if let Some(ref open_cid) = open_chat_id {
                                 if open_aliases.iter().any(|a| a == &msg.chat_id) {
@@ -9395,6 +10708,18 @@ impl Worker {
                                 messages: open_chat_new_msgs,
                                 prepend: true,
                                 has_more: true,
+                            });
+                        }
+                    }
+
+                    if is_on_demand {
+                        let waiting: Vec<String> = self.pending_older_chats.drain().collect();
+                        for cid in waiting {
+                            let added = per_chat_added.get(&cid).copied().unwrap_or(0);
+                            emit(&OutgoingEvent::OlderHistoryResult {
+                                chat_id: cid,
+                                added_count: added,
+                                has_more: added > 0,
                             });
                         }
                     }
@@ -10138,6 +11463,14 @@ fn compute_storage_stats(data_dir: &Path, download_folder: Option<&Path>) -> Sto
 #[tokio::main]
 async fn main() -> Result<()> {
     init_stderr_logger();
+    let args: Vec<String> = std::env::args().collect();
+    for i in 1..args.len() {
+        if args[i] == "--proxy" {
+            if let Some(val) = args.get(i + 1) {
+                let _ = proxy::set_global_proxy(val);
+            }
+        }
+    }
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<IncomingCommand>();
     let (wa_tx, mut wa_rx) = mpsc::unbounded_channel::<(u64, Arc<wa_events::Event>)>();
     let (internal_tx, mut internal_rx) = mpsc::unbounded_channel::<InternalEvent>();

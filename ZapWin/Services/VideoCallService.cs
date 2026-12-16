@@ -59,6 +59,11 @@ public sealed class VideoCallService : IDisposable
     public string? ActiveCameraId => _preferredCameraId;
     public string ActiveCameraLabel => _activeCameraLabel;
 
+    public void SetPreferredCamera(string? deviceId)
+    {
+        _preferredCameraId = string.IsNullOrWhiteSpace(deviceId) ? null : deviceId;
+    }
+
     public static async Task<List<CameraDeviceInfo>> ListCamerasAsync()
     {
         var list = new List<CameraDeviceInfo>();

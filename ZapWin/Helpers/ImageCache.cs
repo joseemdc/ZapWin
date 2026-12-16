@@ -133,6 +133,25 @@ public static class ImageCache
         }
     }
 
+    public static void InvalidatePath(string? filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath)) return;
+        var norm = filePath.ToLowerInvariant();
+        List<(string, int)>? matches = null;
+        foreach (var k in Cache.Keys)
+        {
+            if (k.Path == norm)
+            {
+                matches ??= [];
+                matches.Add(k);
+            }
+        }
+        if (matches is not null)
+        {
+            foreach (var m in matches) Cache.Remove(m);
+        }
+    }
+
     public static void PruneDeadEntries()
     {
         List<(string, int)>? dead = null;
