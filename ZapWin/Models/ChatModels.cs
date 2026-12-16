@@ -19,7 +19,7 @@ public enum ConnectionPhase
     Demo
 }
 
-public sealed record QuotedPreview(string Id, string SenderName, string Text);
+public sealed record QuotedPreview(string Id, string SenderName, string Text, ImageSource? ThumbImage = null);
 
 public sealed class PendingAttachment : ObservableObject
 {
@@ -1326,6 +1326,13 @@ public sealed partial class MessageItem : ObservableObject
     public QuotedPreview? Quoted { get; init; }
 
     [ObservableProperty]
+    public partial ImageSource? QuotedThumbImage { get; set; }
+
+    public bool HasQuotedThumb => QuotedThumbImage is not null;
+
+    partial void OnQuotedThumbImageChanged(ImageSource? value) => OnPropertyChanged(nameof(HasQuotedThumb));
+
+    [ObservableProperty]
     public partial string? QuotedSenderOverride { get; set; }
 
     partial void OnQuotedSenderOverrideChanged(string? value) => OnPropertyChanged(nameof(QuotedSender));
@@ -1351,7 +1358,7 @@ public sealed partial class MessageItem : ObservableObject
         ? $"Varias opciones · {PollTotalVotes} votos"
         : $"Una opción · {PollTotalVotes} votos";
     public bool IsRead => string.Equals(Status, "read", StringComparison.OrdinalIgnoreCase);
-    public bool CanEdit => FromMe && Kind == "text";
+    public bool CanEdit => FromMe && !IsDeleted && !IsViewOnce && Kind is "text" or "image" or "video";
     public string StarMenuText => IsStarred ? "Quitar destacado" : "Destacar mensaje";
 
     private bool _hasLocalMedia;
@@ -1367,7 +1374,7 @@ public sealed partial class MessageItem : ObservableObject
     public bool IsPhotoWithFile => Kind == "image" && HasLocalMedia && MediaImage is not null;
     public bool IsInlineGif => Kind == "gif" && HasLocalMedia;
     public bool IsStickerWithFile => Kind == "sticker" && HasLocalMedia && MediaImage is not null;
-    public bool IsFramelessSticker => IsStickerWithFile && !IsDeleted && !IsViewOnce;
+    public bool IsFramelessSticker => IsStickerWithFile && !HasQuoted && !IsDeleted && !IsViewOnce;
     public bool ShowBubbleFrame => !IsFramelessSticker;
     public bool IsPhotoWithoutCaption => (IsPhotoWithFile || IsInlineGif) && !ShowBodyText;
     public bool ShowBottomContentArea => !IsPhotoWithoutCaption;
@@ -1504,6 +1511,50 @@ public sealed partial class MessageItem : ObservableObject
         : (Quoted?.SenderName ?? string.Empty);
     public string QuotedText => Quoted?.Text ?? string.Empty;
 
+    public ImageSource? BestQuoteThumbnail => MediaImage ?? DocumentPreviewImage ?? MapImage ?? LinkThumbImage;
+
+    public string QuoteDisplaySummary
+    {
+        get
+        {
+            if (!string.IsNullOrWhiteSpace(Text))
+            {
+                if (Kind == "video" && Text == "🎬 Vídeo" && MediaDurationSecs is > 0)
+                {
+                    var s = MediaDurationSecs.Value;
+                    return $"🎬 Vídeo ({s / 60}:{s % 60:D2})";
+                }
+                if (Kind == "voice" && Text is "🎤 Nota de voz" or "Nota de voz" && MediaDurationSecs is > 0)
+                {
+                    var s = MediaDurationSecs.Value;
+                    return $"🎤 Nota de voz ({s / 60}:{s % 60:D2})";
+                }
+                if (Kind == "document" && !Text.StartsWith("📄", StringComparison.Ordinal))
+                {
+                    return $"📄 {Text}";
+                }
+                return Text;
+            }
+            return Kind switch
+            {
+                "image" => "📷 Foto",
+                "video" => MediaDurationSecs is > 0
+                    ? $"🎬 Vídeo ({MediaDurationSecs.Value / 60}:{MediaDurationSecs.Value % 60:D2})"
+                    : "🎬 Vídeo",
+                "gif" => "🎞️ GIF",
+                "voice" => MediaDurationSecs is > 0
+                    ? $"🎤 Nota de voz ({MediaDurationSecs.Value / 60}:{MediaDurationSecs.Value % 60:D2})"
+                    : "🎤 Nota de voz",
+                "audio" => "🎵 Audio",
+                "sticker" => HasStickerAudio ? "🔊 Sticker con audio" : "✨ Sticker",
+                "location" => $"📍 {LocationTitle}",
+                "poll" => !string.IsNullOrWhiteSpace(PollQuestion) ? $"📊 {PollQuestion}" : "📊 Encuesta",
+                "document" => !string.IsNullOrWhiteSpace(MediaFilename) ? $"📄 {MediaFilename}" : "📄 Documento",
+                _ => "Mensaje"
+            };
+        }
+    }
+
     public static string FormatDateSeparator(long unixSecs)
     {
         if (unixSecs <= 0) return string.Empty;
@@ -1564,6 +1615,7 @@ public sealed partial class MessageItem : ObservableObject
         SenderAvatarImage = null;
         LinkThumbImage = null;
         MapImage = null;
+        QuotedThumbImage = null;
     }
 
     public List<ReactionDetailItem> ReactionDetails { get; } = [];

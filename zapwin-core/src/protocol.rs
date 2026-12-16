@@ -77,6 +77,12 @@ pub enum IncomingCommand {
         path: String,
         duration_secs: u32,
         #[serde(default)]
+        reply_to_id: Option<String>,
+        #[serde(default)]
+        reply_to_sender: Option<String>,
+        #[serde(default)]
+        reply_to_text: Option<String>,
+        #[serde(default)]
         view_once: bool,
     },
     SendSticker {
@@ -90,6 +96,12 @@ pub enum IncomingCommand {
         publisher: Option<String>,
         #[serde(default)]
         crop_square: bool,
+        #[serde(default)]
+        reply_to_id: Option<String>,
+        #[serde(default)]
+        reply_to_sender: Option<String>,
+        #[serde(default)]
+        reply_to_text: Option<String>,
     },
     SendVideoSticker {
         chat_id: String,
@@ -106,12 +118,24 @@ pub enum IncomingCommand {
         pack_name: Option<String>,
         #[serde(default)]
         publisher: Option<String>,
+        #[serde(default)]
+        reply_to_id: Option<String>,
+        #[serde(default)]
+        reply_to_sender: Option<String>,
+        #[serde(default)]
+        reply_to_text: Option<String>,
     },
     SendGif {
         chat_id: String,
         path: String,
         #[serde(default)]
         caption: Option<String>,
+        #[serde(default)]
+        reply_to_id: Option<String>,
+        #[serde(default)]
+        reply_to_sender: Option<String>,
+        #[serde(default)]
+        reply_to_text: Option<String>,
     },
     SendLocation {
         chat_id: String,

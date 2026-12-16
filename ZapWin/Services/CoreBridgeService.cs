@@ -207,8 +207,18 @@ public sealed class CoreBridgeService : IDisposable
             view_once = viewOnce
         });
 
-    public Task SendVoiceAsync(string chatId, string path, uint durationSecs, bool viewOnce = false) =>
-        SendCommandAsync(new { type = "send_voice", chat_id = chatId, path, duration_secs = durationSecs, view_once = viewOnce });
+    public Task SendVoiceAsync(string chatId, string path, uint durationSecs, bool viewOnce = false, QuotedPreview? replyTo = null) =>
+        SendCommandAsync(new
+        {
+            type = "send_voice",
+            chat_id = chatId,
+            path,
+            duration_secs = durationSecs,
+            reply_to_id = replyTo?.Id,
+            reply_to_sender = replyTo?.SenderName,
+            reply_to_text = replyTo?.Text,
+            view_once = viewOnce
+        });
 
     public Task SendStickerAsync(
         string chatId,
@@ -216,7 +226,8 @@ public sealed class CoreBridgeService : IDisposable
         string? audioPath = null,
         string? packName = null,
         string? publisher = null,
-        bool cropSquare = false) =>
+        bool cropSquare = false,
+        QuotedPreview? replyTo = null) =>
         SendCommandAsync(new
         {
             type = "send_sticker",
@@ -225,7 +236,10 @@ public sealed class CoreBridgeService : IDisposable
             audio_path = audioPath,
             pack_name = packName,
             publisher,
-            crop_square = cropSquare
+            crop_square = cropSquare,
+            reply_to_id = replyTo?.Id,
+            reply_to_sender = replyTo?.SenderName,
+            reply_to_text = replyTo?.Text
         });
 
     public Task SendVideoStickerAsync(
@@ -236,7 +250,8 @@ public sealed class CoreBridgeService : IDisposable
         bool includeAudio = true,
         bool cropSquare = false,
         string? packName = null,
-        string? publisher = null) =>
+        string? publisher = null,
+        QuotedPreview? replyTo = null) =>
         SendCommandAsync(new
         {
             type = "send_video_sticker",
@@ -247,11 +262,23 @@ public sealed class CoreBridgeService : IDisposable
             include_audio = includeAudio,
             crop_square = cropSquare,
             pack_name = packName,
-            publisher
+            publisher,
+            reply_to_id = replyTo?.Id,
+            reply_to_sender = replyTo?.SenderName,
+            reply_to_text = replyTo?.Text
         });
 
-    public Task SendGifAsync(string chatId, string path, string? caption = null) =>
-        SendCommandAsync(new { type = "send_gif", chat_id = chatId, path, caption });
+    public Task SendGifAsync(string chatId, string path, string? caption = null, QuotedPreview? replyTo = null) =>
+        SendCommandAsync(new
+        {
+            type = "send_gif",
+            chat_id = chatId,
+            path,
+            caption,
+            reply_to_id = replyTo?.Id,
+            reply_to_sender = replyTo?.SenderName,
+            reply_to_text = replyTo?.Text
+        });
 
     public Task SendLocationAsync(string chatId, double latitude, double longitude, string? name = null, string? address = null, QuotedPreview? replyTo = null) =>
         SendCommandAsync(new

@@ -2019,12 +2019,26 @@ impl Archive {
         Ok(())
     }
 
+    pub fn get_chat_disappearing_secs(&self, chat_id: &str) -> u32 {
+        let cid = self.canonical_chat_id(chat_id);
+        self.conn
+            .query_row(
+                "SELECT disappearing_secs FROM chats WHERE id = ?1",
+                params![cid],
+                |row| row.get::<_, i64>(0),
+            )
+            .ok()
+            .map(|v| v.max(0) as u32)
+            .unwrap_or(0)
+    }
+
     pub fn set_disappearing(&self, chat_id: &str, secs: u32) -> Result<Option<ChatDto>> {
+        let cid = self.canonical_chat_id(chat_id);
         self.conn.execute(
             "UPDATE chats SET disappearing_secs = ?2 WHERE id = ?1",
-            params![chat_id, secs as i64],
+            params![cid, secs as i64],
         )?;
-        self.get_chat(chat_id)
+        self.get_chat(&cid)
     }
 
     pub fn set_blocked(&self, chat_id: &str, blocked: bool) -> Result<Option<ChatDto>> {
@@ -2778,12 +2792,24 @@ impl Archive {
         from_me: bool,
         emoji: &str,
     ) -> Result<Option<MessageDto>> {
-        if emoji.is_empty() {
+        if from_me {
+            self.conn.execute(
+                "DELETE FROM reactions WHERE chat_id = ?1 AND message_id = ?2 AND from_me = 1",
+                params![chat_id, message_id],
+            )?;
+        } else {
             self.conn.execute(
                 "DELETE FROM reactions WHERE chat_id = ?1 AND message_id = ?2 AND sender = ?3",
                 params![chat_id, message_id, sender],
             )?;
-        } else {
+            for alias in self.related_jids(sender) {
+                let _ = self.conn.execute(
+                    "DELETE FROM reactions WHERE chat_id = ?1 AND message_id = ?2 AND sender = ?3",
+                    params![chat_id, message_id, alias],
+                );
+            }
+        }
+        if !emoji.is_empty() {
             self.conn.execute(
                 "INSERT INTO reactions (chat_id, message_id, sender, from_me, emoji)
                  VALUES (?1, ?2, ?3, ?4, ?5)
@@ -3287,6 +3313,23 @@ impl Archive {
             "UPDATE messages SET raw_proto = ?1 WHERE chat_id = ?2 AND id = ?3",
             params![raw, cid, id],
         );
+    }
+
+    pub fn set_message_link_preview(
+        &self,
+        chat_id: &str,
+        id: &str,
+        url: &str,
+        title: Option<&str>,
+        description: Option<&str>,
+    ) -> Result<Option<MessageDto>> {
+        let cid = self.canonical_chat_id(chat_id);
+        self.conn.execute(
+            "UPDATE messages SET link_url = ?3, link_title = COALESCE(?4, link_title), link_description = COALESCE(?5, link_description)
+             WHERE chat_id = ?1 AND id = ?2",
+            params![cid, id, url, title, description],
+        )?;
+        self.get_message(&cid, id)
     }
 
     pub fn get_quote_source(&self, chat_id: &str, id: &str) -> Option<(String, bool, Option<Vec<u8>>)> {

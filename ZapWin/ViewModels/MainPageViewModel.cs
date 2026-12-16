@@ -1045,8 +1045,12 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         ? "Editando mensaje"
         : (ReplyingTo is null ? string.Empty : $"Respondiendo a {ReplyingTo.SenderName}");
     public string ReplyBannerText => IsEditing
-        ? (EditingMessage?.Text ?? string.Empty)
+        ? (EditingMessage?.QuoteDisplaySummary ?? string.Empty)
         : (ReplyingTo?.Text ?? string.Empty);
+    public ImageSource? ReplyBannerThumbImage => IsEditing
+        ? EditingMessage?.BestQuoteThumbnail
+        : ReplyingTo?.ThumbImage;
+    public bool HasReplyBannerThumb => ReplyBannerThumbImage is not null;
     public bool ShowComposerContextBanner => IsReplying || IsEditing;
 
     public string SelectedChatSubtitle
@@ -1437,6 +1441,9 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
             return;
         }
 
+        var quote = ReplyingTo;
+        ReplyingTo = null;
+
         if (IsDemoMode)
         {
             var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
@@ -1456,7 +1463,8 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                 MediaDurationSecs = duration,
                 MediaSize = (ulong)new FileInfo(filePath).Length,
                 HasDownloadableMedia = true,
-                IsViewOnce = viewOnce
+                IsViewOnce = viewOnce,
+                Quoted = quote is null ? null : new QuotedDto { Id = quote.Id, SenderName = quote.SenderName, Text = quote.Text }
             };
             if (!_demoMessages.TryGetValue(chat.Id, out var list))
             {
@@ -1472,7 +1480,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
             return;
         }
 
-        await _core.SendVoiceAsync(chat.Id, filePath, duration, viewOnce);
+        await _core.SendVoiceAsync(chat.Id, filePath, duration, viewOnce, quote);
     }
 
     // --- Polls ---
@@ -2047,6 +2055,9 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         var chat = SelectedChat;
         if (chat is null || !File.Exists(filePath)) return;
 
+        var quote = ReplyingTo;
+        ReplyingTo = null;
+
         if (IsDemoMode)
         {
             var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
@@ -2065,7 +2076,8 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                 MediaPath = filePath,
                 MediaMime = isMp4 ? "video/mp4" : "image/gif",
                 MediaFilename = Path.GetFileName(filePath),
-                HasDownloadableMedia = true
+                HasDownloadableMedia = true,
+                Quoted = quote is null ? null : new QuotedDto { Id = quote.Id, SenderName = quote.SenderName, Text = quote.Text }
             };
             if (!_demoMessages.TryGetValue(chat.Id, out var list))
             {
@@ -2084,7 +2096,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
             return;
         }
 
-        await _core.SendGifAsync(chat.Id, filePath);
+        await _core.SendGifAsync(chat.Id, filePath, replyTo: quote);
     }
 
     public async Task SendLocationAsync(double latitude, double longitude, string? name, string? address)
@@ -2231,7 +2243,9 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
             });
             return;
         }
-        await _core.SendStickerAsync(chat.Id, path, audioPath, packName, publisher, cropSquare);
+        var quote = ReplyingTo;
+        ReplyingTo = null;
+        await _core.SendStickerAsync(chat.Id, path, audioPath, packName, publisher, cropSquare, quote);
     }
 
     public async Task SendVideoFileAsync(
@@ -2303,6 +2317,8 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
             return;
         }
         ClearError();
+        var quote = ReplyingTo;
+        ReplyingTo = null;
         await _core.SendVideoStickerAsync(
             chat.Id,
             videoPath,
@@ -2311,7 +2327,8 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
             includeAudio,
             cropSquare,
             packName,
-            publisher);
+            publisher,
+            quote);
     }
 
     public async Task SendStickerAsync(StickerPackItem sticker)
@@ -2321,6 +2338,9 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
             ? sticker.SendPath
             : sticker.FilePath;
         if (chat is null || !File.Exists(pathToSend)) return;
+
+        var quote = ReplyingTo;
+        ReplyingTo = null;
 
         if (IsDemoMode)
         {
@@ -2339,7 +2359,8 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                 MediaPath = sticker.FilePath,
                 MediaMime = "image/png",
                 MediaFilename = Path.GetFileName(sticker.FilePath),
-                HasDownloadableMedia = true
+                HasDownloadableMedia = true,
+                Quoted = quote is null ? null : new QuotedDto { Id = quote.Id, SenderName = quote.SenderName, Text = quote.Text }
             };
             if (!_demoMessages.TryGetValue(chat.Id, out var list))
             {
@@ -2358,7 +2379,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
             return;
         }
 
-        await _core.SendStickerAsync(chat.Id, pathToSend, sticker.AudioPath);
+        await _core.SendStickerAsync(chat.Id, pathToSend, sticker.AudioPath, replyTo: quote);
     }
 
     [RelayCommand]
@@ -4449,7 +4470,8 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
     {
         if (msg is null) return;
         EditingMessage = null;
-        ReplyingTo = new QuotedPreview(msg.Id, msg.FromMe ? "Tú" : msg.SenderName, msg.Text);
+        var senderLabel = msg.FromMe ? (Services.Loc.IsEnglish ? "You" : "Tú") : msg.SenderName;
+        ReplyingTo = new QuotedPreview(msg.Id, senderLabel, msg.QuoteDisplaySummary, msg.BestQuoteThumbnail);
     }
 
     [RelayCommand]
@@ -4459,7 +4481,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         ReplyingTo = null;
         PendingAttachment = null;
         EditingMessage = msg;
-        ComposerText = msg.Text;
+        ComposerText = msg.ShowBodyText ? msg.Text : string.Empty;
     }
 
     [RelayCommand]
@@ -5993,6 +6015,8 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(ShowComposerContextBanner));
         OnPropertyChanged(nameof(ReplyBannerTitle));
         OnPropertyChanged(nameof(ReplyBannerText));
+        OnPropertyChanged(nameof(ReplyBannerThumbImage));
+        OnPropertyChanged(nameof(HasReplyBannerThumb));
     }
 
     partial void OnEditingMessageChanged(MessageItem? value)
@@ -6001,6 +6025,8 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(ShowComposerContextBanner));
         OnPropertyChanged(nameof(ReplyBannerTitle));
         OnPropertyChanged(nameof(ReplyBannerText));
+        OnPropertyChanged(nameof(ReplyBannerThumbImage));
+        OnPropertyChanged(nameof(HasReplyBannerThumb));
     }
 
     [RelayCommand]
@@ -6949,8 +6975,17 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                                         existing.MediaPath = ev.Message.MediaPath;
                                         EnsureDocumentPreviewAsync(existing, _chatSwitchCts?.Token ?? CancellationToken.None, includeGenericDocs: false, allowAutoDownload: false);
                                     }
+                                    if (!string.IsNullOrEmpty(ev.Message.LinkUrl)) existing.LinkUrl = ev.Message.LinkUrl;
+                                    if (!string.IsNullOrEmpty(ev.Message.LinkTitle)) existing.LinkTitle = ev.Message.LinkTitle;
+                                    if (!string.IsNullOrEmpty(ev.Message.LinkDescription)) existing.LinkDescription = ev.Message.LinkDescription;
+                                    if (!string.IsNullOrEmpty(ev.Message.LinkThumbPath))
+                                    {
+                                        existing.LinkThumbPath = ev.Message.LinkThumbPath;
+                                        existing.RefreshLinkThumbImage();
+                                    }
                                     if (!string.IsNullOrEmpty(ev.Message.StickerAudioPath)) existing.StickerAudioPath = ev.Message.StickerAudioPath;
                                     if (ev.Message.Poll is not null) existing.SetPoll(ev.Message.Poll);
+                                    PropagateQuotedThumbnailFrom(existing);
                                 }
                                 existing.SetReactions(ev.Message.Reactions, (s, fm, nm) => ResolveReactionSender(s, fm, nm, existing.ChatId));
                             }
@@ -8031,6 +8066,11 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
         item.RefreshLinkThumbImage();
         item.SetPoll(dto.Poll);
         item.SetReactions(dto.Reactions, (s, fm, nm) => ResolveReactionSender(s, fm, nm, dto.ChatId));
+        if (item.Quoted is not null)
+        {
+            item.QuotedThumbImage = TryResolveQuotedThumbnail(item.ChatId, item.Quoted.Id);
+        }
+        PropagateQuotedThumbnailFrom(item);
         if (_translator is not null && item.CanTranslate)
         {
             var cachedTrans = _translator.TryGetCached(dto.ChatId, dto.Id, dto.Text, ActiveTranslationTargetLang);
@@ -8077,6 +8117,7 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                     double top = Math.Clamp(map.PinFracY * 150.0 - 24.0, 6.0, 118.0);
                     item.MapPinMargin = new Thickness(left, top, 0, 0);
                     item.HasCustomMapPinPosition = true;
+                    PropagateQuotedThumbnailFrom(item);
                 });
             }, ct);
             return;
@@ -8150,9 +8191,62 @@ public sealed partial class MainPageViewModel : ObservableObject, IDisposable
                 if (!string.IsNullOrWhiteSpace(res.ImagePath))
                 {
                     item.DocumentPreviewImage = Helpers.ImageCache.GetOrLoad(res.ImagePath, decodePixelWidth: 480, autoPlay: false);
+                    PropagateQuotedThumbnailFrom(item);
                 }
             });
         }, ct);
+    }
+
+    private static string ShortHashHex(string input)
+    {
+        Span<byte> digest = stackalloc byte[32];
+        System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(input), digest);
+        return Convert.ToHexStringLower(digest[..8]);
+    }
+
+    private ImageSource? TryResolveQuotedThumbnail(string chatId, string quotedId)
+    {
+        if (string.IsNullOrEmpty(quotedId)) return null;
+        var inMemory = Messages.FirstOrDefault(m => string.Equals(m.Id, quotedId, StringComparison.Ordinal));
+        if (inMemory?.BestQuoteThumbnail is not null)
+        {
+            return inMemory.BestQuoteThumbnail;
+        }
+
+        var dataDir = IsDemoMode
+            ? Path.Combine(Path.GetTempPath(), "ZapWinMockup")
+            : _settings.GetActiveAccountDataDir();
+        var mediaDir = Path.Combine(dataDir, "media", ShortHashHex(chatId));
+        if (!Directory.Exists(mediaDir)) return null;
+
+        var cleanId = new string(quotedId.Where(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-').ToArray());
+        if (string.IsNullOrEmpty(cleanId)) return null;
+
+        ReadOnlySpan<string> suffixes = ["_thumb.jpg", ".jpg", ".jpeg", ".png", ".webp"];
+        foreach (var suffix in suffixes)
+        {
+            var candidate = Path.Combine(mediaDir, cleanId + suffix);
+            if (File.Exists(candidate))
+            {
+                return Helpers.ImageCache.GetOrLoad(candidate, decodePixelWidth: 96, autoPlay: false);
+            }
+        }
+        return null;
+    }
+
+    private void PropagateQuotedThumbnailFrom(MessageItem source)
+    {
+        var thumb = source.BestQuoteThumbnail;
+        if (thumb is null) return;
+        foreach (var msg in Messages)
+        {
+            if (msg.Quoted is not null &&
+                msg.QuotedThumbImage is null &&
+                string.Equals(msg.Quoted.Id, source.Id, StringComparison.Ordinal))
+            {
+                msg.QuotedThumbImage = thumb;
+            }
+        }
     }
 
     private void ApplyChatInfo(ChatInfoDto info, bool isGroup)

@@ -135,6 +135,13 @@ enum InternalEvent {
         id: String,
         raw: Vec<u8>,
     },
+    SentLinkPreview {
+        chat_id: String,
+        id: String,
+        url: String,
+        title: Option<String>,
+        description: Option<String>,
+    },
     PollCreated {
         chat_id: String,
         question: String,
@@ -155,6 +162,9 @@ enum InternalEvent {
         chat_id: String,
         pack_name: Option<String>,
         publisher: Option<String>,
+        reply_to_id: Option<String>,
+        reply_to_sender: Option<String>,
+        reply_to_text: Option<String>,
         result: Result<(String, Option<String>), String>,
     },
     StickerSynced {
@@ -1554,7 +1564,13 @@ fn extract_message(msg: &wa::Message) -> Option<ExtractedMessage> {
         let is_gif = vid.gif_playback.unwrap_or(false);
         return Some(ExtractedMessage {
             text: if cap.is_empty() {
-                if is_gif { "🎞️ GIF".to_owned() } else { "🎬 Vídeo".to_owned() }
+                if is_gif {
+                    "🎞️ GIF".to_owned()
+                } else if let Some(s) = vid.seconds.filter(|&s| s > 0) {
+                    format!("🎬 Vídeo ({}:{:02})", s / 60, s % 60)
+                } else {
+                    "🎬 Vídeo".to_owned()
+                }
             } else {
                 cap
             },
@@ -1578,7 +1594,11 @@ fn extract_message(msg: &wa::Message) -> Option<ExtractedMessage> {
         let is_voice = aud.ptt.unwrap_or(false);
         return Some(ExtractedMessage {
             text: if is_voice {
-                "🎤 Nota de voz".to_owned()
+                if let Some(s) = aud.seconds.filter(|&s| s > 0) {
+                    format!("🎤 Nota de voz ({}:{:02})", s / 60, s % 60)
+                } else {
+                    "🎤 Nota de voz".to_owned()
+                }
             } else {
                 "🎵 Audio".to_owned()
             },
@@ -1905,7 +1925,9 @@ fn save_inline_jpeg_thumbnail(
         .image_message
         .as_option()
         .and_then(|m| m.jpeg_thumbnail.as_deref())
-        .or_else(|| base.video_message.as_option().and_then(|m| m.jpeg_thumbnail.as_deref()))?;
+        .or_else(|| base.video_message.as_option().and_then(|m| m.jpeg_thumbnail.as_deref()))
+        .or_else(|| base.document_message.as_option().and_then(|m| m.jpeg_thumbnail.as_deref()))
+        .or_else(|| base.location_message.as_option().and_then(|m| m.jpeg_thumbnail.as_deref()))?;
     if thumb_bytes.len() < 32 {
         return None;
     }
@@ -1918,6 +1940,9 @@ fn save_inline_jpeg_thumbnail(
         .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
         .collect();
     let target = media_dir.join(format!("{clean_id}_thumb.jpg"));
+    if target.exists() {
+        return Some(target.to_string_lossy().into_owned());
+    }
     if std::fs::write(&target, thumb_bytes).is_ok() {
         Some(target.to_string_lossy().into_owned())
     } else {
@@ -2030,16 +2055,25 @@ fn wrap_view_once(mut inner: wa::Message, is_audio: bool) -> wa::Message {
     wrapper
 }
 
-fn extract_mentioned_jids(msg: &wa::Message) -> Vec<String> {
+fn extract_any_context_info(msg: &wa::Message) -> Option<&wa::ContextInfo> {
     let base = msg.get_base_message();
-    let ctx = base
-        .extended_text_message
+    base.extended_text_message
         .as_option()
         .and_then(|m| m.context_info.as_option())
         .or_else(|| base.image_message.as_option().and_then(|m| m.context_info.as_option()))
         .or_else(|| base.video_message.as_option().and_then(|m| m.context_info.as_option()))
-        .or_else(|| base.document_message.as_option().and_then(|m| m.context_info.as_option()));
-    ctx.map(|c| c.mentioned_jid.clone()).unwrap_or_default()
+        .or_else(|| base.audio_message.as_option().and_then(|m| m.context_info.as_option()))
+        .or_else(|| base.document_message.as_option().and_then(|m| m.context_info.as_option()))
+        .or_else(|| base.sticker_message.as_option().and_then(|m| m.context_info.as_option()))
+        .or_else(|| base.location_message.as_option().and_then(|m| m.context_info.as_option()))
+        .or_else(|| base.contact_message.as_option().and_then(|m| m.context_info.as_option()))
+        .or_else(|| base.contacts_array_message.as_option().and_then(|m| m.context_info.as_option()))
+}
+
+fn extract_mentioned_jids(msg: &wa::Message) -> Vec<String> {
+    extract_any_context_info(msg)
+        .map(|c| c.mentioned_jid.clone())
+        .unwrap_or_default()
 }
 
 fn strip_device_from_jid(jid: &str) -> String {
@@ -2070,6 +2104,243 @@ fn clear_everyone_mention_flag(ctx: &mut wa::ContextInfo) {
         let cleared = flags & !1u32;
         ctx.non_jid_mentions = if cleared == 0 { None } else { Some(cleared) };
     }
+}
+
+fn collect_jid_candidates(
+    archive: &Archive,
+    me_jid: Option<&str>,
+    me_lid: Option<&str>,
+    raw_jid: &str,
+) -> Vec<Jid> {
+    let mut strings: Vec<String> = Vec::new();
+    let mut push_unique = |s: String| {
+        let clean = strip_device_from_jid(&s);
+        if !clean.is_empty() && clean != "me" && !strings.iter().any(|x| x == &clean) {
+            strings.push(clean);
+        }
+    };
+
+    let stripped_raw = strip_device_from_jid(raw_jid);
+    let is_self = raw_jid == "me"
+        || raw_jid.is_empty()
+        || me_jid.is_some_and(|m| strip_device_from_jid(m) == stripped_raw)
+        || me_lid.is_some_and(|l| strip_device_from_jid(l) == stripped_raw);
+
+    if is_self {
+        if let Some(l) = me_lid.filter(|s| !s.is_empty()) {
+            push_unique(l.to_owned());
+        }
+        if let Some(m) = me_jid.filter(|s| !s.is_empty()) {
+            for alias in archive.related_jids(&strip_device_from_jid(m)) {
+                if alias.ends_with("@lid") {
+                    push_unique(alias);
+                }
+            }
+            push_unique(m.to_owned());
+        }
+    } else {
+        let aliases = archive.related_jids(&stripped_raw);
+        for alias in &aliases {
+            if alias.ends_with("@lid") {
+                push_unique(alias.clone());
+            }
+        }
+        push_unique(stripped_raw);
+        for alias in aliases {
+            push_unique(alias);
+        }
+    }
+
+    strings.into_iter().filter_map(|s| s.parse::<Jid>().ok()).collect()
+}
+
+fn attach_chat_expiration(archive: &Archive, chat_id: &str, ctx: &mut Option<wa::ContextInfo>) {
+    let exp = archive.get_chat_disappearing_secs(chat_id);
+    if exp > 0 {
+        let c = ctx.get_or_insert_with(wa::ContextInfo::default);
+        c.expiration = Some(exp);
+    }
+}
+
+fn extract_first_http_url(text: &str) -> Option<String> {
+    for word in text.split_whitespace() {
+        let trimmed = word.trim_matches(|c: char| matches!(c, '<' | '>' | '(' | ')' | '[' | ']' | '"' | '\'' | ',' | ';'));
+        let cleaned = trimmed.trim_end_matches(|c: char| matches!(c, '.' | '!' | '?'));
+        if (cleaned.starts_with("https://") || cleaned.starts_with("http://")) && cleaned.len() > 10 {
+            return Some(cleaned.to_owned());
+        }
+    }
+    None
+}
+
+fn is_safe_public_url(url: &str) -> bool {
+    let after_scheme = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .unwrap_or("");
+    let host_port = after_scheme.split('/').next().unwrap_or("");
+    let host = host_port
+        .rsplit_once('@')
+        .map(|(_, h)| h)
+        .unwrap_or(host_port)
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .trim_matches(|c| c == '[' || c == ']')
+        .to_ascii_lowercase();
+    if host.is_empty()
+        || host == "localhost"
+        || host.ends_with(".local")
+        || host.ends_with(".internal")
+        || !host.contains('.')
+    {
+        return false;
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => {
+                !v4.is_private()
+                    && !v4.is_loopback()
+                    && !v4.is_link_local()
+                    && !v4.is_unspecified()
+                    && !v4.is_broadcast()
+            }
+            std::net::IpAddr::V6(v6) => !v6.is_loopback() && !v6.is_unspecified(),
+        };
+    }
+    true
+}
+
+struct OutgoingLinkMeta {
+    url: String,
+    title: Option<String>,
+    description: Option<String>,
+    jpeg_thumbnail: Option<Vec<u8>>,
+}
+
+fn decode_basic_html_entities(s: &str) -> String {
+    s.replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .trim()
+        .to_owned()
+}
+
+fn extract_html_meta_tag(head: &str, head_lower: &str, key_wanted: &str) -> Option<String> {
+    let mut pos = 0;
+    while let Some(idx) = head_lower[pos..].find("<meta") {
+        let start = pos + idx;
+        let Some(end_rel) = head_lower[start..].find('>') else { break };
+        let tag = &head[start..start + end_rel + 1];
+        let tag_l = &head_lower[start..start + end_rel + 1];
+        pos = start + end_rel + 1;
+
+        let needle1 = format!("property=\"{key_wanted}\"");
+        let needle2 = format!("property='{key_wanted}'");
+        let needle3 = format!("name=\"{key_wanted}\"");
+        let needle4 = format!("name='{key_wanted}'");
+        if tag_l.contains(&needle1) || tag_l.contains(&needle2) || tag_l.contains(&needle3) || tag_l.contains(&needle4) {
+            for attr in ["content=\"", "content='"] {
+                if let Some(c_idx) = tag_l.find(attr) {
+                    let quote = attr.as_bytes()[attr.len() - 1] as char;
+                    let val_start = c_idx + attr.len();
+                    if let Some(val_end) = tag[val_start..].find(quote) {
+                        let clean = decode_basic_html_entities(&tag[val_start..val_start + val_end]);
+                        if !clean.is_empty() {
+                            return Some(clean.chars().take(400).collect());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn fetch_outgoing_link_preview(url: &str) -> Option<OutgoingLinkMeta> {
+    if !is_safe_public_url(url) {
+        return None;
+    }
+    let agent = ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_millis(2500)))
+        .build()
+        .new_agent();
+    let mut resp = agent
+        .get(url)
+        .header("User-Agent", "WhatsApp/2.25.10 A")
+        .header("Accept", "text/html,application/xhtml+xml")
+        .call()
+        .ok()?;
+    let mut html_bytes = Vec::with_capacity(64 * 1024);
+    use std::io::Read;
+    let _ = resp.body_mut().as_reader().take(256 * 1024).read_to_end(&mut html_bytes);
+    let html = String::from_utf8_lossy(&html_bytes);
+    let lower = html.to_ascii_lowercase();
+    let head_end = lower.find("</head>").or_else(|| lower.find("<body")).unwrap_or(html.len());
+    let head = &html[..head_end];
+    let head_lower = &lower[..head_end];
+
+    let mut title = extract_html_meta_tag(head, head_lower, "og:title")
+        .or_else(|| extract_html_meta_tag(head, head_lower, "twitter:title"));
+    if title.is_none() {
+        if let Some(t_open) = head_lower.find("<title") {
+            if let Some(gt) = head_lower[t_open..].find('>') {
+                let body_start = t_open + gt + 1;
+                if let Some(t_close) = head_lower[body_start..].find("</title>") {
+                    let t = decode_basic_html_entities(&head[body_start..body_start + t_close]);
+                    if !t.is_empty() {
+                        title = Some(t.chars().take(300).collect());
+                    }
+                }
+            }
+        }
+    }
+    let description = extract_html_meta_tag(head, head_lower, "og:description")
+        .or_else(|| extract_html_meta_tag(head, head_lower, "twitter:description"))
+        .or_else(|| extract_html_meta_tag(head, head_lower, "description"));
+    let img_url = extract_html_meta_tag(head, head_lower, "og:image")
+        .or_else(|| extract_html_meta_tag(head, head_lower, "twitter:image"));
+
+    if title.is_none() && description.is_none() {
+        return None;
+    }
+
+    let mut jpeg_thumbnail = None;
+    if let Some(raw_img_url) = img_url {
+        let resolved_img = if raw_img_url.starts_with("https://") || raw_img_url.starts_with("http://") {
+            Some(raw_img_url)
+        } else if raw_img_url.starts_with("//") {
+            Some(format!("https:{raw_img_url}"))
+        } else {
+            None
+        };
+        if let Some(ref iurl) = resolved_img {
+            if is_safe_public_url(iurl) {
+                if let Ok(mut iresp) = agent.get(iurl).header("User-Agent", "WhatsApp/2.25.10 A").call() {
+                    let mut ibuf = Vec::with_capacity(128 * 1024);
+                    let _ = iresp.body_mut().as_reader().take(2 * 1024 * 1024).read_to_end(&mut ibuf);
+                    if let Ok(decoded_img) = image::load_from_memory(&ibuf) {
+                        let thumb = decoded_img.thumbnail(300, 300);
+                        let mut out_jpg = Vec::new();
+                        let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out_jpg, 72);
+                        if enc.encode_image(&thumb).is_ok() && !out_jpg.is_empty() {
+                            jpeg_thumbnail = Some(out_jpg);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Some(OutgoingLinkMeta {
+        url: url.to_owned(),
+        title,
+        description,
+        jpeg_thumbnail,
+    })
 }
 
 fn build_reply_context(
@@ -3127,6 +3398,9 @@ impl Worker {
         pack_name: Option<String>,
         publisher: Option<String>,
         crop_square: bool,
+        reply_to_id: Option<String>,
+        reply_to_sender: Option<String>,
+        reply_to_text: Option<String>,
     ) {
         let Some(client) = self.client.clone() else {
             emit(&OutgoingEvent::Error {
@@ -3204,6 +3478,11 @@ impl Worker {
         let file_size = webp_bytes.len() as u64;
         let has_audio = prepared_audio.is_some();
         let id = client.generate_message_id().into_string();
+        let quoted = reply_to_id.as_ref().map(|qid| QuotedDto {
+            id: qid.clone(),
+            sender_name: reply_to_sender.clone().unwrap_or_else(|| "Mensaje".to_owned()),
+            text: reply_to_text.clone().unwrap_or_default(),
+        });
         let dto = MessageDto {
             id: id.clone(),
             chat_id: chat_id.clone(),
@@ -3218,7 +3497,7 @@ impl Worker {
             },
             kind: "sticker".to_owned(),
             status: "pending".to_owned(),
-            quoted: None,
+            quoted,
             reactions: Vec::new(),
             media_path: Some(preview_path),
             media_mime: Some("image/webp".to_owned()),
@@ -3254,6 +3533,15 @@ impl Worker {
         let internal_tx = self.internal_tx.clone();
         let chat_clone = chat_id.clone();
         let id_clone = id.clone();
+        let mut ctx = build_reply_context(
+            &self.archive,
+            self.me_jid.as_deref(),
+            self.me_lid.as_deref(),
+            &chat_id,
+            reply_to_id.as_deref(),
+            reply_to_text.as_deref(),
+        );
+        attach_chat_expiration(&self.archive, &chat_id, &mut ctx);
         tokio::spawn(async move {
             let result = async {
                 let upload = client
@@ -3273,6 +3561,9 @@ impl Worker {
                 st.height = Some(h);
                 st.is_animated = Some(is_animated);
                 st.sticker_sent_ts = Some(now_unix().saturating_mul(1000));
+                if let Some(ctx) = ctx {
+                    st.context_info = MessageField::some(ctx);
+                }
 
                 let wa_msg = if let Some((aud_bytes, dur)) = prepared_audio {
                     let aud_upload = client
@@ -3305,6 +3596,12 @@ impl Worker {
                     m
                 };
 
+                let raw_bytes = wa_msg.encode_to_vec();
+                let _ = internal_tx.send(InternalEvent::SentRawProto {
+                    chat_id: chat_clone.clone(),
+                    id: id_clone.clone(),
+                    raw: raw_bytes,
+                });
                 let msg_id =
                     whatsapp_rust::MessageId::new(&id_clone).map_err(|e| e.to_string())?;
                 let options = SendOptions::default().with_message_id(msg_id);
@@ -3482,6 +3779,11 @@ impl Worker {
                         c.non_jid_mentions = Some(1);
                     }
                 }
+                attach_chat_expiration(&self.archive, &chat_id, &mut ctx);
+
+                let detected_url = extract_first_http_url(&text);
+                let text_for_send = text.clone();
+                let ctx_for_send = ctx.clone();
 
                 let wa_msg = if let Some(ctx) = ctx {
                     wa::Message::text_with_context(text.clone(), ctx)
@@ -3545,7 +3847,31 @@ impl Worker {
                 let id_clone = id.clone();
                 tokio::spawn(async move {
                     let result = async {
-                        let raw_bytes = wa_msg.encode_to_vec();
+                        let mut final_msg = wa_msg;
+                        if let Some(url_str) = detected_url {
+                            if let Ok(Some(meta)) = tokio::task::spawn_blocking(move || fetch_outgoing_link_preview(&url_str)).await {
+                                let mut ext = wa::message::ExtendedTextMessage::default();
+                                ext.text = Some(text_for_send);
+                                ext.matched_text = Some(meta.url.clone());
+                                ext.title = meta.title.clone();
+                                ext.description = meta.description.clone();
+                                ext.jpeg_thumbnail = meta.jpeg_thumbnail;
+                                if let Some(c) = ctx_for_send {
+                                    ext.context_info = MessageField::some(c);
+                                }
+                                let mut enriched = wa::Message::default();
+                                enriched.extended_text_message = MessageField::some(ext);
+                                final_msg = enriched;
+                                let _ = internal_tx.send(InternalEvent::SentLinkPreview {
+                                    chat_id: chat_clone.clone(),
+                                    id: id_clone.clone(),
+                                    url: meta.url,
+                                    title: meta.title,
+                                    description: meta.description,
+                                });
+                            }
+                        }
+                        let raw_bytes = final_msg.encode_to_vec();
                         let _ = internal_tx.send(InternalEvent::SentRawProto {
                             chat_id: chat_clone.clone(),
                             id: id_clone.clone(),
@@ -3554,7 +3880,7 @@ impl Worker {
                         let msg_id = whatsapp_rust::MessageId::new(&id_clone).map_err(|e| e.to_string())?;
                         let options = SendOptions::default().with_message_id(msg_id);
                         client
-                            .send(whatsapp_rust::SendRequest::new(&jid, wa_msg).with_options(options))
+                            .send(whatsapp_rust::SendRequest::new(&jid, final_msg).with_options(options))
                             .await
                             .map_err(|e| e.to_string())
                     }
@@ -3654,7 +3980,8 @@ impl Worker {
                 let chat_clone = chat_id.clone();
                 let id_clone = id.clone();
                 let data_dir = self.data_dir.clone();
-                let ctx = build_reply_context(&self.archive, self.me_jid.as_deref(), self.me_lid.as_deref(), &chat_id, reply_to_id.as_deref(), reply_to_text.as_deref());
+                let mut ctx = build_reply_context(&self.archive, self.me_jid.as_deref(), self.me_lid.as_deref(), &chat_id, reply_to_id.as_deref(), reply_to_text.as_deref());
+                attach_chat_expiration(&self.archive, &chat_id, &mut ctx);
                 tokio::spawn(async move {
                     let result = async {
                         let prepared = tokio::task::spawn_blocking(move || prepare_image_for_whatsapp(&bytes))
@@ -3837,7 +4164,8 @@ impl Worker {
                 let chat_clone = chat_id.clone();
                 let id_clone = id.clone();
                 let data_dir = self.data_dir.clone();
-                let ctx = build_reply_context(&self.archive, self.me_jid.as_deref(), self.me_lid.as_deref(), &chat_id, reply_to_id.as_deref(), reply_to_text.as_deref());
+                let mut ctx = build_reply_context(&self.archive, self.me_jid.as_deref(), self.me_lid.as_deref(), &chat_id, reply_to_id.as_deref(), reply_to_text.as_deref());
+                attach_chat_expiration(&self.archive, &chat_id, &mut ctx);
                 tokio::spawn(async move {
                     let result = async {
                         let prepared = tokio::task::spawn_blocking(move || {
@@ -4004,7 +4332,8 @@ impl Worker {
                 let chat_clone = chat_id.clone();
                 let id_clone = id.clone();
                 let doc_src = PathBuf::from(path.clone());
-                let ctx = build_reply_context(&self.archive, self.me_jid.as_deref(), self.me_lid.as_deref(), &chat_id, reply_to_id.as_deref(), reply_to_text.as_deref());
+                let mut ctx = build_reply_context(&self.archive, self.me_jid.as_deref(), self.me_lid.as_deref(), &chat_id, reply_to_id.as_deref(), reply_to_text.as_deref());
+                attach_chat_expiration(&self.archive, &chat_id, &mut ctx);
                 tokio::spawn(async move {
                     let result = async {
                         let wa_msg = if is_video_view_once {
@@ -4082,6 +4411,9 @@ impl Worker {
                 chat_id,
                 path,
                 duration_secs,
+                reply_to_id,
+                reply_to_sender,
+                reply_to_text,
                 view_once,
             } => {
                 let Some(client) = self.client.clone() else {
@@ -4109,6 +4441,11 @@ impl Worker {
                 };
                 let file_size = bytes.len() as u64;
                 let id = client.generate_message_id().into_string();
+                let quoted = reply_to_id.as_ref().map(|qid| QuotedDto {
+                    id: qid.clone(),
+                    sender_name: reply_to_sender.clone().unwrap_or_else(|| "Mensaje".to_owned()),
+                    text: reply_to_text.clone().unwrap_or_default(),
+                });
 
                 let dto = MessageDto {
                     id: id.clone(),
@@ -4120,7 +4457,7 @@ impl Worker {
                     text: "🎤 Nota de voz".to_owned(),
                     kind: "voice".to_owned(),
                     status: "pending".to_owned(),
-                    quoted: None,
+                    quoted,
                     reactions: Vec::new(),
                     media_path: Some(path.clone()),
                     media_mime: Some(mime.clone()),
@@ -4158,6 +4495,15 @@ impl Worker {
                 let id_clone = id.clone();
                 let data_dir = self.data_dir.clone();
                 let voice_src = PathBuf::from(path.clone());
+                let mut ctx = build_reply_context(
+                    &self.archive,
+                    self.me_jid.as_deref(),
+                    self.me_lid.as_deref(),
+                    &chat_id,
+                    reply_to_id.as_deref(),
+                    reply_to_text.as_deref(),
+                );
+                attach_chat_expiration(&self.archive, &chat_id, &mut ctx);
                 tokio::spawn(async move {
                     let result = async {
                         let prepared = tokio::task::spawn_blocking(move || {
@@ -4183,11 +4529,14 @@ impl Worker {
                             .upload(prepared.ogg_bytes, MediaType::Audio, UploadOptions::default())
                             .await
                             .map_err(|e| e.to_string())?;
-                        let opts = AudioOptions::default()
+                        let mut opts = AudioOptions::default()
                             .with_mimetype(prepared.mime)
                             .with_duration_seconds(prepared.duration_secs)
                             .with_ptt(true)
                             .with_waveform(prepared.waveform);
+                        if let Some(ctx) = ctx {
+                            opts.context_info = Some(Box::new(ctx));
+                        }
                         let mut wa_msg = audio_message(upload, opts);
                         if view_once {
                             wa_msg = wrap_view_once(wa_msg, true);
@@ -4220,8 +4569,21 @@ impl Worker {
                 pack_name,
                 publisher,
                 crop_square,
+                reply_to_id,
+                reply_to_sender,
+                reply_to_text,
             } => {
-                self.send_sticker_now(chat_id, path, audio_path, pack_name, publisher, crop_square);
+                self.send_sticker_now(
+                    chat_id,
+                    path,
+                    audio_path,
+                    pack_name,
+                    publisher,
+                    crop_square,
+                    reply_to_id,
+                    reply_to_sender,
+                    reply_to_text,
+                );
             }
             IncomingCommand::SendVideoSticker {
                 chat_id,
@@ -4232,6 +4594,9 @@ impl Worker {
                 crop_square,
                 pack_name,
                 publisher,
+                reply_to_id,
+                reply_to_sender,
+                reply_to_text,
             } => {
                 if self.client.is_none() {
                     emit(&OutgoingEvent::Error {
@@ -4255,6 +4620,9 @@ impl Worker {
                         chat_id,
                         pack_name,
                         publisher,
+                        reply_to_id,
+                        reply_to_sender,
+                        reply_to_text,
                         result,
                     });
                 });
@@ -4263,6 +4631,9 @@ impl Worker {
                 chat_id,
                 path,
                 caption,
+                reply_to_id,
+                reply_to_sender,
+                reply_to_text,
             } => {
                 let Some(client) = self.client.clone() else {
                     emit(&OutgoingEvent::Error {
@@ -4286,6 +4657,11 @@ impl Worker {
                 let id = client.generate_message_id().into_string();
                 let clean_caption = caption.filter(|c| !c.trim().is_empty());
                 let display_text = clean_caption.clone().unwrap_or_else(|| "🎞️ GIF".to_owned());
+                let quoted = reply_to_id.as_ref().map(|qid| QuotedDto {
+                    id: qid.clone(),
+                    sender_name: reply_to_sender.clone().unwrap_or_else(|| "Mensaje".to_owned()),
+                    text: reply_to_text.clone().unwrap_or_default(),
+                });
 
                 let dto = MessageDto {
                     id: id.clone(),
@@ -4297,7 +4673,7 @@ impl Worker {
                     text: display_text,
                     kind: "gif".to_owned(),
                     status: "pending".to_owned(),
-                    quoted: None,
+                    quoted,
                     reactions: Vec::new(),
                     media_path: Some(path.clone()),
                     media_mime: Some("video/mp4".to_owned()),
@@ -4335,6 +4711,15 @@ impl Worker {
                 let id_clone = id.clone();
                 let data_dir = self.data_dir.clone();
                 let gif_src = PathBuf::from(path.clone());
+                let mut ctx = build_reply_context(
+                    &self.archive,
+                    self.me_jid.as_deref(),
+                    self.me_lid.as_deref(),
+                    &chat_id,
+                    reply_to_id.as_deref(),
+                    reply_to_text.as_deref(),
+                );
+                attach_chat_expiration(&self.archive, &chat_id, &mut ctx);
                 tokio::spawn(async move {
                     let result = async {
                         let prepared = tokio::task::spawn_blocking(move || {
@@ -4370,6 +4755,9 @@ impl Worker {
                         }
                         if let Some(cap) = clean_caption {
                             opts = opts.with_caption(cap);
+                        }
+                        if let Some(ctx) = ctx {
+                            opts.context_info = Some(Box::new(ctx));
                         }
                         let mut wa_msg = video_message(upload, opts);
                         if let Some(vid) = wa_msg.video_message.as_option_mut() {
@@ -4433,7 +4821,9 @@ impl Worker {
                 loc.degrees_longitude = Some(longitude);
                 loc.name = clean_name.clone();
                 loc.address = clean_addr.clone();
-                if let Some(ctx) = build_reply_context(&self.archive, self.me_jid.as_deref(), self.me_lid.as_deref(), &chat_id, reply_to_id.as_deref(), reply_to_text.as_deref()) {
+                let mut loc_ctx = build_reply_context(&self.archive, self.me_jid.as_deref(), self.me_lid.as_deref(), &chat_id, reply_to_id.as_deref(), reply_to_text.as_deref());
+                attach_chat_expiration(&self.archive, &chat_id, &mut loc_ctx);
+                if let Some(ctx) = loc_ctx {
                     loc.context_info = MessageField::some(ctx);
                 }
                 wa_msg.location_message = MessageField::some(loc);
@@ -4493,12 +4883,6 @@ impl Worker {
                 let id_clone = id.clone();
                 tokio::spawn(async move {
                     let result = async {
-                        let raw_bytes = wa_msg.encode_to_vec();
-                        let _ = internal_tx.send(InternalEvent::SentRawProto {
-                            chat_id: chat_clone.clone(),
-                            id: id_clone.clone(),
-                            raw: raw_bytes,
-                        });
                         let msg_id = whatsapp_rust::MessageId::new(&id_clone).map_err(|e| e.to_string())?;
                         let options = SendOptions::default().with_message_id(msg_id);
                         client
@@ -4867,10 +5251,15 @@ impl Worker {
                         (self.client.clone(), chat_id.parse::<Jid>(), secret)
                     {
                         if secret_bytes.len() == 32 {
-                            let creator_str = if sender == "me" {
-                                self.me_jid.clone().unwrap_or(sender)
+                            let creator_str = if sender == "me" || self.me_jids().iter().any(|m| strip_device_from_jid(m) == strip_device_from_jid(&sender)) {
+                                self.me_lid
+                                    .as_deref()
+                                    .filter(|s| !s.is_empty())
+                                    .map(strip_device_from_jid)
+                                    .or_else(|| self.me_jid.as_deref().map(|m| prefer_lid_jid(&self.archive, m)))
+                                    .unwrap_or(sender)
                             } else {
-                                sender
+                                prefer_lid_jid(&self.archive, &sender)
                             };
                             if let Ok(creator) = creator_str.parse::<Jid>() {
                                 let mut arr = [0u8; 32];
@@ -4894,12 +5283,129 @@ impl Worker {
                 let Ok(Some(source)) = self.archive.get_message(&from_chat_id, &message_id) else {
                     return true;
                 };
+                let raw_opt = self
+                    .archive
+                    .get_quote_source(&from_chat_id, &message_id)
+                    .and_then(|(_, _, r)| r);
+
+                // Preferred native WhatsApp protocol path (mirrors ZapFast): relay existing CDN reference
+                // via prepare_for_forward() without re-uploading, preserving media, forwarding_score, and expiration.
+                if let (Some(client), Ok(dest_jid), Some(raw_bytes)) =
+                    (self.client.clone(), to_chat_id.parse::<Jid>(), raw_opt.filter(|b| !b.is_empty()))
+                {
+                    if let Ok(decoded) = wa::Message::decode_from_slice(&raw_bytes) {
+                        let mut wa_msg = decoded.get_base_message().prepare_for_forward();
+                        let dest_exp = self.archive.get_chat_disappearing_secs(&to_chat_id);
+                        let mut fwd_ctx = extract_any_context_info(&wa_msg).cloned().unwrap_or_default();
+                        fwd_ctx.expiration = (dest_exp > 0).then_some(dest_exp);
+                        fwd_ctx.ephemeral_setting_timestamp = None;
+                        fwd_ctx.ephemeral_shared_secret = None;
+                        clear_everyone_mention_flag(&mut fwd_ctx);
+                        if source.from_me {
+                            fwd_ctx.is_forwarded = None;
+                            fwd_ctx.forwarding_score = None;
+                        }
+                        let _ = wa_msg.set_context_info(fwd_ctx);
+
+                        let new_id = client.generate_message_id().into_string();
+                        let encoded = wa_msg.encode_to_vec();
+                        let dto = MessageDto {
+                            id: new_id.clone(),
+                            chat_id: to_chat_id.clone(),
+                            sender: self.me_lid.clone().or_else(|| self.me_jid.clone()).unwrap_or_else(|| "me".to_owned()),
+                            sender_name: self.me_name.clone().unwrap_or_else(|| "Tú".to_owned()),
+                            from_me: true,
+                            timestamp: now_unix(),
+                            text: source.text.clone(),
+                            kind: source.kind.clone(),
+                            status: "pending".to_owned(),
+                            quoted: None,
+                            reactions: Vec::new(),
+                            media_path: source.media_path.clone(),
+                            media_mime: source.media_mime.clone(),
+                            media_filename: source.media_filename.clone(),
+                            media_size: source.media_size,
+                            media_duration_secs: source.media_duration_secs,
+                            is_edited: false,
+                            is_starred: false,
+                            has_downloadable_media: source.has_downloadable_media,
+                            poll: None,
+                            latitude: source.latitude,
+                            longitude: source.longitude,
+                            location_name: source.location_name.clone(),
+                            location_address: source.location_address.clone(),
+                            is_deleted: false,
+                            link_title: source.link_title.clone(),
+                            link_description: source.link_description.clone(),
+                            link_url: source.link_url.clone(),
+                            link_thumb_path: source.link_thumb_path.clone(),
+                            is_view_once: false,
+                            sticker_audio_path: source.sticker_audio_path.clone(),
+                        };
+                        let _ = self.archive.upsert_message(&dto, Some(&encoded), None, false);
+                        emit(&OutgoingEvent::MessageAdded {
+                            message: dto,
+                            notify: false,
+                            preview_path: None,
+                        });
+                        if let Ok(Some(chat)) = self.archive.get_chat(&to_chat_id) {
+                            emit(&OutgoingEvent::ChatUpdated { chat });
+                        }
+
+                        let internal_tx = self.internal_tx.clone();
+                        let chat_clone = to_chat_id.clone();
+                        let id_clone = new_id.clone();
+                        tokio::spawn(async move {
+                            let result = async {
+                                let mid = whatsapp_rust::MessageId::new(&id_clone).map_err(|e| e.to_string())?;
+                                let options = SendOptions::default().with_message_id(mid);
+                                client
+                                    .send(whatsapp_rust::SendRequest::new(&dest_jid, wa_msg).with_options(options))
+                                    .await
+                                    .map_err(|e| e.to_string())
+                            }
+                            .await;
+                            let _ = internal_tx.send(InternalEvent::Sent {
+                                chat_id: chat_clone,
+                                id: id_clone,
+                                error: result.err(),
+                            });
+                        });
+                        return true;
+                    }
+                }
+
+                // Fallback when raw_proto is unavailable (legacy/local rows)
                 if let Some(ref media_path) = source.media_path {
                     if Path::new(media_path).exists() && source.kind == "image" {
                         return Box::pin(self.handle_command(IncomingCommand::SendImage {
                             chat_id: to_chat_id,
                             path: media_path.clone(),
                             caption: Some(source.text),
+                            reply_to_id: None,
+                            reply_to_sender: None,
+                            reply_to_text: None,
+                            view_once: false,
+                        }))
+                        .await;
+                    } else if Path::new(media_path).exists() && source.kind == "video" {
+                        return Box::pin(self.handle_command(IncomingCommand::SendVideo {
+                            chat_id: to_chat_id,
+                            path: media_path.clone(),
+                            caption: Some(source.text),
+                            duration_secs: source.media_duration_secs,
+                            gif_playback: false,
+                            reply_to_id: None,
+                            reply_to_sender: None,
+                            reply_to_text: None,
+                            view_once: false,
+                        }))
+                        .await;
+                    } else if Path::new(media_path).exists() && source.kind == "voice" {
+                        return Box::pin(self.handle_command(IncomingCommand::SendVoice {
+                            chat_id: to_chat_id,
+                            path: media_path.clone(),
+                            duration_secs: source.media_duration_secs.unwrap_or(1),
                             reply_to_id: None,
                             reply_to_sender: None,
                             reply_to_text: None,
@@ -4913,7 +5419,17 @@ impl Worker {
                         } else {
                             media_path.clone()
                         };
-                        self.send_sticker_now(to_chat_id, send_src, source.sticker_audio_path.clone(), None, None, false);
+                        self.send_sticker_now(
+                            to_chat_id,
+                            send_src,
+                            source.sticker_audio_path.clone(),
+                            None,
+                            None,
+                            false,
+                            None,
+                            None,
+                            None,
+                        );
                         return true;
                     } else if Path::new(media_path).exists() && source.kind == "document" {
                         return Box::pin(self.handle_command(IncomingCommand::SendDocument {
@@ -4987,7 +5503,7 @@ impl Worker {
 
                 if let (Some(client), Ok(chat_jid)) = (self.client.clone(), chat_id.parse::<Jid>()) {
                     let participant = if chat_jid.is_group() && !from_me && !sender_jid.is_empty() {
-                        Some(sender_jid)
+                        Some(prefer_lid_jid(&self.archive, &sender_jid))
                     } else {
                         None
                     };
@@ -5027,7 +5543,7 @@ impl Worker {
                         MessageId::new(message_id),
                     ) {
                         let participant = if chat_jid.is_group() && !from_me {
-                            sender.parse::<Jid>().ok()
+                            prefer_lid_jid(&self.archive, &sender).parse::<Jid>().ok()
                         } else {
                             None
                         };
@@ -5492,7 +6008,13 @@ impl Worker {
                 let Ok(Some(target)) = self.archive.get_message(&chat_id, &message_id) else {
                     return true;
                 };
-                let me = self.me_jid.clone().unwrap_or_else(|| "me".to_owned());
+                let me = self
+                    .me_lid
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .map(strip_device_from_jid)
+                    .or_else(|| self.me_jid.as_deref().map(strip_device_from_jid))
+                    .unwrap_or_else(|| "me".to_owned());
                 if let Ok(Some(updated)) =
                     self.archive
                         .set_reaction(&chat_id, &message_id, &me, true, &emoji)
@@ -5504,8 +6026,8 @@ impl Worker {
                 key.remote_jid = Some(chat_id.clone());
                 key.from_me = Some(target.from_me);
                 key.id = Some(message_id);
-                if jid.is_group() && !target.from_me {
-                    key.participant = Some(target.sender);
+                if jid.is_group() && !target.from_me && !target.sender.is_empty() {
+                    key.participant = Some(prefer_lid_jid(&self.archive, &target.sender));
                 }
                 tokio::spawn(async move {
                     let _ = client.send_reaction_raw(jid, key, &emoji).await;
@@ -5520,7 +6042,22 @@ impl Worker {
                     emit(&OutgoingEvent::MessageUpdated { message: updated });
                 }
                 if let (Some(client), Ok(jid)) = (self.client.clone(), chat_id.parse::<Jid>()) {
-                    let msg = wa::Message::text(new_text);
+                    let existing_raw = self
+                        .archive
+                        .get_quote_source(&chat_id, &message_id)
+                        .and_then(|(_, _, r)| r);
+                    let mut msg = existing_raw
+                        .as_deref()
+                        .and_then(|b| wa::Message::decode_from_slice(b).ok())
+                        .and_then(|orig| orig.media_with_caption(&new_text))
+                        .unwrap_or_else(|| wa::Message::text(new_text));
+                    let exp = self.archive.get_chat_disappearing_secs(&chat_id);
+                    if exp > 0 {
+                        let mut c = extract_any_context_info(&msg).cloned().unwrap_or_default();
+                        c.expiration = Some(exp);
+                        let _ = msg.set_context_info(c);
+                    }
+                    self.archive.update_raw_proto(&chat_id, &message_id, &msg.encode_to_vec());
                     tokio::spawn(async move {
                         let _ = client
                             .edit_message_raw(jid, message_id, msg, whatsapp_rust::EditOptions::default())
@@ -5533,6 +6070,7 @@ impl Worker {
                 message_id,
                 for_everyone,
             } => {
+                let target_before = self.archive.get_message(&chat_id, &message_id).ok().flatten();
                 if self.archive.delete_message(&chat_id, &message_id).unwrap_or(false) {
                     emit(&OutgoingEvent::MessageDeleted {
                         chat_id: chat_id.clone(),
@@ -5541,9 +6079,18 @@ impl Worker {
                 }
                 if for_everyone {
                     if let (Some(client), Ok(jid)) = (self.client.clone(), chat_id.parse::<Jid>()) {
+                        let revoke_type = match target_before {
+                            Some(ref t) if !t.from_me && jid.is_group() && !t.sender.is_empty() => {
+                                prefer_lid_jid(&self.archive, &t.sender)
+                                    .parse::<Jid>()
+                                    .map(|orig| RevokeType::Admin { original_sender: orig })
+                                    .unwrap_or(RevokeType::Sender)
+                            }
+                            _ => RevokeType::Sender,
+                        };
                         tokio::spawn(async move {
                             let _ = client
-                                .revoke_message_raw(jid, message_id, RevokeType::Sender)
+                                .revoke_message_raw(jid, message_id, revoke_type)
                                 .await;
                         });
                     }
@@ -5563,6 +6110,20 @@ impl Worker {
             IncomingCommand::SetDisappearing { chat_id, seconds } => {
                 if let Ok(Some(chat)) = self.archive.set_disappearing(&chat_id, seconds) {
                     emit(&OutgoingEvent::ChatUpdated { chat });
+                }
+                if let (Some(client), Ok(jid)) = (self.client.clone(), chat_id.parse::<Jid>()) {
+                    tokio::spawn(async move {
+                        if jid.is_group() {
+                            let _ = client.groups().set_ephemeral(jid, seconds).await;
+                        } else {
+                            let mut wa_msg = wa::Message::default();
+                            let pm = wa_msg.protocol_message.get_or_insert_default();
+                            pm.r#type = Some(wa::message::protocol_message::Type::EPHEMERAL_SETTING);
+                            pm.ephemeral_expiration = Some(seconds);
+                            pm.ephemeral_setting_timestamp = Some(now_unix());
+                            let _ = client.send_message(jid, wa_msg).await;
+                        }
+                    });
                 }
             }
             IncomingCommand::SetBlocked { chat_id, blocked } => {
@@ -6071,6 +6632,23 @@ impl Worker {
             InternalEvent::SentRawProto { chat_id, id, raw } => {
                 self.archive.update_raw_proto(&chat_id, &id, &raw);
             }
+            InternalEvent::SentLinkPreview {
+                chat_id,
+                id,
+                url,
+                title,
+                description,
+            } => {
+                if let Ok(Some(updated)) = self.archive.set_message_link_preview(
+                    &chat_id,
+                    &id,
+                    &url,
+                    title.as_deref(),
+                    description.as_deref(),
+                ) {
+                    emit(&OutgoingEvent::MessageUpdated { message: updated });
+                }
+            }
             InternalEvent::Sent { chat_id, id, error } => {
                 let updated_res = if error.is_some() {
                     self.archive.update_message_status(&chat_id, &id, "failed")
@@ -6107,7 +6685,12 @@ impl Worker {
                     let dto = MessageDto {
                         id,
                         chat_id: chat_id.clone(),
-                        sender: self.me_jid.clone().unwrap_or_else(|| "me".to_owned()),
+                        sender: self
+                            .me_lid
+                            .clone()
+                            .filter(|s| !s.is_empty())
+                            .or_else(|| self.me_jid.clone())
+                            .unwrap_or_else(|| "me".to_owned()),
                         sender_name: self.me_name.clone().unwrap_or_else(|| "Tú".to_owned()),
                         from_me: true,
                         timestamp: now_unix(),
@@ -6352,6 +6935,9 @@ impl Worker {
                 chat_id,
                 pack_name,
                 publisher,
+                reply_to_id,
+                reply_to_sender,
+                reply_to_text,
                 result,
             } => match result {
                 Ok((webp_path, audio_path)) => {
@@ -6362,6 +6948,9 @@ impl Worker {
                         pack_name,
                         publisher,
                         false,
+                        reply_to_id,
+                        reply_to_sender,
+                        reply_to_text,
                     );
                     let _ = std::fs::remove_file(&webp_path);
                     if let Some(ap) = audio_path {
@@ -7594,6 +8183,17 @@ impl Worker {
                                 .and_then(|m| m.protocol_message.as_option())
                         });
                         if let Some(pm) = proto_msg {
+                            if matches!(
+                                pm.r#type,
+                                Some(wa::message::protocol_message::Type::EPHEMERAL_SETTING)
+                                    | Some(wa::message::protocol_message::Type::EPHEMERAL_SYNC_RESPONSE)
+                            ) {
+                                let secs = pm.ephemeral_expiration.unwrap_or(0);
+                                if let Ok(Some(chat)) = archive.set_disappearing(&chat_id, secs) {
+                                    events_to_emit.push(OutgoingEvent::ChatUpdated { chat });
+                                }
+                                continue;
+                            }
                             if let Some(target_id) = pm
                                 .key
                                 .as_option()
@@ -7800,11 +8400,20 @@ impl Worker {
                             && matches!(ext.kind.as_str(), "image" | "voice" | "sticker" | "gif")
                             && ext.media_size.unwrap_or(0) <= AUTO_DOWNLOAD_LIMIT_BYTES;
 
-                        let raw = if !mask_view_once && ext.has_downloadable_media {
+                        let raw = if !mask_view_once {
                             Some(inbound.message.encode_to_vec())
                         } else {
                             None
                         };
+
+                        if let Some(in_exp) = extract_any_context_info(&inbound.message)
+                            .and_then(|c| c.expiration)
+                            .filter(|&e| e > 0)
+                        {
+                            if archive.get_chat_disappearing_secs(&chat_id) == 0 {
+                                let _ = archive.set_disappearing(&chat_id, in_exp);
+                            }
+                        }
 
                         if chat_id.ends_with("@g.us") && !from_me && avatar_seen.insert(sender.clone()) {
                             avatar_fetches.push(sender.clone());
@@ -7818,6 +8427,11 @@ impl Worker {
                                 &q.sender_name,
                                 &me_jids,
                             );
+                            if let Some(qm) = extract_any_context_info(&inbound.message)
+                                .and_then(|c| c.quoted_message.as_option())
+                            {
+                                let _ = save_inline_jpeg_thumbnail(qm, &data_dir, &chat_id, &q.id);
+                            }
                         }
                         let mentioned_jids = extract_mentioned_jids(&inbound.message);
                         let resolved_text = if mask_view_once {
@@ -7946,41 +8560,45 @@ impl Worker {
                 if !poll_vote_decrypts.is_empty() {
                     if let Some(client) = self.client.clone() {
                         let tx_poll = self.internal_tx.clone();
-                        let me_fallback = self.me_jid.clone().unwrap_or_default();
                         for (cid, target_id, enc_payload, enc_iv, secret, creator, voter_raw, voter_key) in
                             poll_vote_decrypts
                         {
-                            let client_c = client.clone();
-                            let tx_c = tx_poll.clone();
-                            let creator_str = if creator == "me" {
-                                me_fallback.clone()
-                            } else {
-                                creator
-                            };
-                            let voter_str = if voter_raw == "me" || voter_raw.is_empty() {
-                                me_fallback.clone()
-                            } else {
-                                voter_raw
-                            };
-                            if let (Ok(creator_jid), Ok(voter_jid)) =
-                                (creator_str.parse::<Jid>(), voter_str.parse::<Jid>())
-                            {
+                            let creator_cands = collect_jid_candidates(
+                                &self.archive,
+                                self.me_jid.as_deref(),
+                                self.me_lid.as_deref(),
+                                &creator,
+                            );
+                            let voter_cands = collect_jid_candidates(
+                                &self.archive,
+                                self.me_jid.as_deref(),
+                                self.me_lid.as_deref(),
+                                &voter_raw,
+                            );
+                            if !creator_cands.is_empty() && !voter_cands.is_empty() {
+                                let client_c = client.clone();
+                                let tx_c = tx_poll.clone();
                                 tokio::spawn(async move {
-                                    let ct = whatsapp_rust::PollVoteCiphertext {
-                                        enc_payload: &enc_payload,
-                                        enc_iv: &enc_iv,
-                                    };
-                                    if let Ok(hashes) = client_c
-                                        .polls()
-                                        .decrypt_vote_raw(ct, &secret, &target_id, &creator_jid, &voter_jid)
-                                        .await
-                                    {
-                                        let _ = tx_c.send(InternalEvent::PollVoteDecrypted {
-                                            chat_id: cid,
-                                            message_id: target_id,
-                                            voter_key,
-                                            option_hashes: hashes,
-                                        });
+                                    for creator_jid in &creator_cands {
+                                        for voter_jid in &voter_cands {
+                                            let ct = whatsapp_rust::PollVoteCiphertext {
+                                                enc_payload: &enc_payload,
+                                                enc_iv: &enc_iv,
+                                            };
+                                            if let Ok(hashes) = client_c
+                                                .polls()
+                                                .decrypt_vote_raw(ct, &secret, &target_id, creator_jid, voter_jid)
+                                                .await
+                                            {
+                                                let _ = tx_c.send(InternalEvent::PollVoteDecrypted {
+                                                    chat_id: cid,
+                                                    message_id: target_id,
+                                                    voter_key,
+                                                    option_hashes: hashes,
+                                                });
+                                                return;
+                                            }
+                                        }
                                     }
                                 });
                             }
@@ -8509,7 +9127,7 @@ impl Worker {
                             let _ = archive.upsert_contact_with_priority(&jid, &name, 1);
                         }
                         let mut history_unread_states: Vec<(String, Option<u32>, bool, i64)> = Vec::new();
-                        for (raw_id, name, is_group, ts, archived, pinned, muted, unread_count, marked_unread) in chats {
+                        for (raw_id, name, is_group, ts, archived, pinned, muted, unread_count, marked_unread, ephemeral_secs) in chats {
                             let id = archive.canonical_chat_id(&raw_id);
                             if let Some(ref n) = name {
                                 let _ = archive.upsert_contact_with_priority(&id, n, if is_group { 3 } else { 2 });
@@ -8523,6 +9141,9 @@ impl Worker {
                             }
                             if muted {
                                 let _ = archive.set_muted(&id, true);
+                            }
+                            if ephemeral_secs > 0 {
+                                let _ = archive.set_disappearing(&id, ephemeral_secs);
                             }
                             if marked_unread || unread_count.is_some() {
                                 history_unread_states.push((id, unread_count, marked_unread, ts));
@@ -8790,7 +9411,7 @@ type HistoryMessageItem = (
     Option<(StoredPoll, Option<Vec<u8>>)>,
 );
 
-type HistoryChatItem = (String, Option<String>, bool, i64, bool, bool, bool, Option<u32>, bool);
+type HistoryChatItem = (String, Option<String>, bool, i64, bool, bool, bool, Option<u32>, bool, u32);
 
 type HistoryReceiptItem = (String, String, String, Option<i64>, Option<i64>, Option<i64>);
 
@@ -9144,11 +9765,18 @@ fn parse_history_chunk(compressed: &[u8], data_dir: &Path) -> Result<HistoryBatc
             };
             let is_vo = body.is_view_once();
             let mask_vo = is_vo && !from_me;
-            let raw = if !mask_vo && ext.has_downloadable_media {
+            let raw = if !mask_vo {
                 Some(body.encode_to_vec())
             } else {
                 None
             };
+            if let Some(ref q) = ext.quoted {
+                if let Some(qm) = extract_any_context_info(body)
+                    .and_then(|c| c.quoted_message.as_option())
+                {
+                    let _ = save_inline_jpeg_thumbnail(qm, data_dir, &chat_id, &q.id);
+                }
+            }
             let poll_dto = if mask_vo { None } else { ext.poll.as_ref().map(|(p, _)| p.to_dto()) };
             let mut any_read = false;
             for ur in &web_msg.user_receipt {
@@ -9244,6 +9872,7 @@ fn parse_history_chunk(compressed: &[u8], data_dir: &Path) -> Result<HistoryBatc
             muted,
             unread_count,
             marked_unread,
+            conv.ephemeral_expiration.unwrap_or(0),
         ));
     }
 

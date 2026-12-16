@@ -264,29 +264,43 @@
                                 x:Load="{x:Bind HasQuoted, Mode=OneWay}"
                                 MinHeight="0"
                                 Margin="4,4,4,0"
-                                Padding="8,4"
+                                Padding="8,4,4,4"
                                 HorizontalAlignment="Stretch"
-                                HorizontalContentAlignment="Left"
+                                HorizontalContentAlignment="Stretch"
                                 Background="{ThemeResource QuotedSurfaceBrush}"
                                 BorderBrush="{ThemeResource QuotedBarAccentBrush}"
                                 BorderThickness="3,0,0,0"
                                 Click="OnQuotedReplyClick"
                                 CornerRadius="6"
                                 Tag="{x:Bind QuotedId, Mode=OneWay}">
-                                <StackPanel Spacing="1">
-                                    <TextBlock
-                                        FontSize="11"
-                                        FontWeight="SemiBold"
-                                        Foreground="{ThemeResource QuotedBarAccentBrush}"
-                                        Text="{x:Bind QuotedSender, Mode=OneWay}"
-                                        TextTrimming="CharacterEllipsis" />
-                                    <TextBlock
-                                        FontSize="12"
-                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                        MaxLines="2"
-                                        Text="{x:Bind QuotedText, Mode=OneWay}"
-                                        TextTrimming="CharacterEllipsis" />
-                                </StackPanel>
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel VerticalAlignment="Center" Spacing="1">
+                                        <TextBlock
+                                            FontSize="11"
+                                            FontWeight="SemiBold"
+                                            Foreground="{ThemeResource QuotedBarAccentBrush}"
+                                            Text="{x:Bind QuotedSender, Mode=OneWay}"
+                                            TextTrimming="CharacterEllipsis" />
+                                        <TextBlock
+                                            FontSize="12"
+                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                            MaxLines="2"
+                                            Text="{x:Bind QuotedText, Mode=OneWay}"
+                                            TextTrimming="CharacterEllipsis" />
+                                    </StackPanel>
+                                    <Border
+                                        Grid.Column="1"
+                                        Width="38"
+                                        Height="38"
+                                        CornerRadius="5"
+                                        Visibility="{x:Bind local:MainPage.BoolToVisibility(HasQuotedThumb), Mode=OneWay}">
+                                        <Image Source="{x:Bind QuotedThumbImage, Mode=OneWay}" Stretch="UniformToFill" />
+                                    </Border>
+                                </Grid>
                             </Button>
 
                             <!-- View-Once badge -->
@@ -1059,29 +1073,43 @@
                                 x:Load="{x:Bind HasQuoted, Mode=OneWay}"
                                 MinHeight="0"
                                 Margin="4,4,4,0"
-                                Padding="8,4"
+                                Padding="8,4,4,4"
                                 HorizontalAlignment="Stretch"
-                                HorizontalContentAlignment="Left"
+                                HorizontalContentAlignment="Stretch"
                                 Background="{ThemeResource QuotedSurfaceBrush}"
                                 BorderBrush="{ThemeResource QuotedBarAccentBrush}"
                                 BorderThickness="3,0,0,0"
                                 Click="OnQuotedReplyClick"
                                 CornerRadius="6"
                                 Tag="{x:Bind QuotedId, Mode=OneWay}">
-                                <StackPanel Spacing="1">
-                                    <TextBlock
-                                        FontSize="11"
-                                        FontWeight="SemiBold"
-                                        Foreground="{ThemeResource QuotedBarAccentBrush}"
-                                        Text="{x:Bind QuotedSender, Mode=OneWay}"
-                                        TextTrimming="CharacterEllipsis" />
-                                    <TextBlock
-                                        FontSize="12"
-                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                        MaxLines="2"
-                                        Text="{x:Bind QuotedText, Mode=OneWay}"
-                                        TextTrimming="CharacterEllipsis" />
-                                </StackPanel>
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel VerticalAlignment="Center" Spacing="1">
+                                        <TextBlock
+                                            FontSize="11"
+                                            FontWeight="SemiBold"
+                                            Foreground="{ThemeResource QuotedBarAccentBrush}"
+                                            Text="{x:Bind QuotedSender, Mode=OneWay}"
+                                            TextTrimming="CharacterEllipsis" />
+                                        <TextBlock
+                                            FontSize="12"
+                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                            MaxLines="2"
+                                            Text="{x:Bind QuotedText, Mode=OneWay}"
+                                            TextTrimming="CharacterEllipsis" />
+                                    </StackPanel>
+                                    <Border
+                                        Grid.Column="1"
+                                        Width="38"
+                                        Height="38"
+                                        CornerRadius="5"
+                                        Visibility="{x:Bind local:MainPage.BoolToVisibility(HasQuotedThumb), Mode=OneWay}">
+                                        <Image Source="{x:Bind QuotedThumbImage, Mode=OneWay}" Stretch="UniformToFill" />
+                                    </Border>
+                                </Grid>
                             </Button>
 
                             <!-- View-Once badge -->
@@ -3739,9 +3767,10 @@
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="*" />
                                                 <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="Auto" />
                                             </Grid.ColumnDefinitions>
 
-                                            <StackPanel Spacing="1">
+                                            <StackPanel VerticalAlignment="Center" Spacing="1">
                                                 <TextBlock
                                                     FontSize="12"
                                                     FontWeight="SemiBold"
@@ -3755,8 +3784,17 @@
                                                     TextTrimming="CharacterEllipsis" />
                                             </StackPanel>
 
-                                            <Button
+                                            <Border
                                                 Grid.Column="1"
+                                                Width="34"
+                                                Height="34"
+                                                CornerRadius="5"
+                                                Visibility="{x:Bind local:MainPage.BoolToVisibility(Vm.HasReplyBannerThumb), Mode=OneWay}">
+                                                <Image Source="{x:Bind Vm.ReplyBannerThumbImage, Mode=OneWay}" Stretch="UniformToFill" />
+                                            </Border>
+
+                                            <Button
+                                                Grid.Column="2"
                                                 Width="28"
                                                 Height="28"
                                                 Padding="0"
